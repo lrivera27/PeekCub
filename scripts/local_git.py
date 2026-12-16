@@ -1,0 +1,186 @@
+"""Read two local commits and publish one private preview in the same checkout."""
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from threading import Timer
+
+MARKER = b'<!doctype html>\n<!-- PeekCub review -->\n'
+# Bound both text and line counts before expanding a patch into Python and DOM objects.
+MAX_INPUT = 32 * 1024 * 1024
+MAX_LINES = 200_000
+
+
+class ReviewError(Exception):
+    pass
+
+
+def link(entry):
+    return stat.S_ISLNK(entry.st_mode) or (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def local_repo():
+    root = Path.cwd()
+    if os.name == "nt":
+        import ctypes
+        if sys.version_info < (3, 13):
+            raise ReviewError("Private Windows previews require Python 3.13 or newer.")
+        if root.drive.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:
+            raise ReviewError("Use a local fixed drive.")
+    store = root / ".git"
+    for path in [*root.parents, root, store]:
+        entry = path.lstat()
+        if link(entry) or not stat.S_ISDIR(entry.st_mode):
+            raise ReviewError("Run at the root of a local checkout with its own .git directory.")
+    return store
+
+
+def git_environment():
+    # In particular, discard inherited GIT_CONFIG_*, GIT_TRACE*, GIT_DIR and proxies.
+    env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
+    env.update(GIT_ALLOW_PROTOCOL="", GIT_PROTOCOL_FROM_USER="0",
+               GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+               GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1", LC_ALL="C")
+    return env
+
+
+class Repository:
+    def __init__(self, store):
+        self.store = store
+        self.remaining = MAX_INPUT
+        self.lines_left = MAX_LINES
+        self.git = shutil.which("git")
+        if not self.git or Path(self.git).resolve().is_relative_to(store.parent):
+            raise ReviewError("Use an installed Git outside the checkout.")
+        if os.name == "nt" and Path(self.git).suffix.lower() != ".exe":
+            raise ReviewError("Use the installed Git executable.")
+        for name in ("objects", "objects/info", "objects/pack", "refs", "HEAD", "config",
+                     "config.worktree", "packed-refs", "info", "info/attributes"):
+            path = store / name
+            if os.path.lexists(path) and link(path.lstat()):
+                raise ReviewError("Linked Git metadata is unsupported.")
+        # Refuse alternate object stores and config includes before running Git.
+        for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
+            if os.path.lexists(store / name):
+                raise ReviewError("Use a self-contained checkout.")
+        for path in (store / "config", store / "config.worktree"):
+            if not path.exists():
+                continue
+            config = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
+            if re.search(rb"(?im)^\s*\[\s*include(?:if)?\b", config):
+                raise ReviewError("A checkout with Git config includes is unsupported.")
+            if re.search(rb"(?im)^\s*(?:partialclone(?:filter)?|promisor)\b", config):
+                raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+        keys = self.read("config", "--local", "--no-includes", "--name-only", "-z", "--list")
+        if (any(k.lower().endswith((b".partialclone", b".promisor", b".partialclonefilter"))
+                for k in keys.split(b"\0")) or any((store / "objects/pack").glob("*.promisor"))):
+            raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+
+    def read(self, *args):
+        cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
+               "--work-tree=" + str(self.store.parent),
+               "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
+               "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
+               *args]
+        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=git_environment()) as child:
+            deadline = Timer(30, child.kill)
+            deadline.start()
+            try:
+                data = child.stdout.read(self.remaining + 1)
+                self.remaining -= len(data)
+                self.lines_left -= data.count(b"\n")
+                if self.remaining < 0 or self.lines_left < 0:
+                    child.kill()
+                    raise ReviewError("Review exceeds 32 MiB or 200,000 input lines. Compare smaller changes.")
+                if child.wait():
+                    raise ReviewError("Cannot read the requested local Git data. Check both revisions and the checkout.")
+            finally:
+                deadline.cancel()
+        return data
+
+    def commit(self, ref):
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./~^+-]*", ref) or ".." in ref:
+            raise ReviewError("Expected a local revision such as main, HEAD~1 or a commit ID.")
+        value = self.read("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+        if not re.fullmatch(b"[a-f0-9]{40}(?:[a-f0-9]{24})?", value):
+            raise ReviewError("Cannot resolve a local commit.")
+        return value.decode("ascii")
+
+    def patch(self, base, head):
+        # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
+        return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                         "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
+                         "--submodule=short",
+                         "--ignore-submodules=none", base, head, "--")
+
+    def source(self, commit, path):
+        # Only explicitly mapped functions need unchanged lines. Read the blob in memory.
+        target = commit + ":" + path
+        if int(self.read("cat-file", "-s", target)) > 8_000_000:
+            raise ReviewError("The mapped file is too large.")
+        blob = self.read("cat-file", "blob", target)
+        if b"\0" in blob:
+            raise ReviewError("Map entries must refer to text.")
+        if not blob:
+            return []
+        return [line.removesuffix(b"\r").decode("utf-8")
+                for line in blob.removesuffix(b"\n").split(b"\n")]
+
+
+def check_destination(file):
+    if not os.path.lexists(file):
+        return
+    entry = file.lstat()
+    if link(entry) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+        raise ReviewError("Refusing an unsafe preview destination.")
+    with file.open("rb") as existing:
+        if existing.read(len(MARKER)) != MARKER:
+            raise ReviewError("The preview filename is occupied by another file.")
+
+
+def clear(store):
+    target = store / "peekcub.html"
+    check_destination(target)
+    target.unlink(missing_ok=True)
+    # A killed writer cannot run finally. Only remove a marked, single-file stage.
+    for stage in store.glob("peekcub-????????"):
+        entry = stage.lstat()
+        if link(entry) or not stat.S_ISDIR(entry.st_mode):
+            continue
+        item = stage / "review"
+        if list(stage.iterdir()) != [item]:
+            continue
+        try:
+            check_destination(item)
+        except ReviewError:
+            continue
+        item.unlink()
+        stage.rmdir()
+
+
+def publish(store, html):
+    target = store / "peekcub.html"
+    check_destination(target)
+    # Python 3.13+ creates 0700 directories with a private Windows ACL too.
+    # Rename on the same volume so the staged file keeps its access rules.
+    stage = Path(tempfile.mkdtemp(prefix="peekcub-", dir=store))
+    item = stage / "review"
+    try:
+        with open(item, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
+            fp.write(MARKER + html)
+            fp.flush()
+            os.fsync(fp.fileno())
+        check_destination(target)
+        os.replace(item, target)
+    finally:
+        item.unlink(missing_ok=True)
+        stage.rmdir()
+    return target

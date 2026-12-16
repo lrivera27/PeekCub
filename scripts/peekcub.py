@@ -1,0 +1,70 @@
+"""Generate a single local HTML review from two committed revisions."""
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(SCRIPTS))
+
+from local_git import Repository, ReviewError, clear, local_repo, publish
+from snapshot import require, snapshot
+
+
+def render(model):
+    assets = SCRIPTS.parent / "assets"
+    html = (assets / "viewer.html").read_text(encoding="utf-8")
+    css = (assets / "viewer.css").read_text(encoding="utf-8")
+    js = (assets / "viewer.js").read_text(encoding="utf-8")
+    digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
+    # Insert untrusted text last, as inert JSON. No source may end the script element.
+    data = json.dumps(model, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
+    return (html.replace("__HASH__", digest).replace("__CSS__", css)
+            .replace("__JS__", js).replace("__DATA__", data)).encode()
+
+
+def read_map():
+    data = sys.stdin.buffer.read(65537)
+    require(len(data) <= 65536, "Map instructions exceed 64 KiB.")
+    spec = json.loads(data)
+    groups = [spec] if isinstance(spec, dict) else spec
+    require(isinstance(groups, list) and groups and
+            all(isinstance(g, dict) and isinstance(g.get("steps"), list) for g in groups) and
+            sum(len(g["steps"]) for g in groups) <= 128, "Expected a map with up to 128 steps.")
+    return groups
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("base", nargs="?", help="Local base revision")
+    parser.add_argument("head", nargs="?", help="Local head revision (default HEAD)")
+    parser.add_argument("--map", action="store_true", help="Read call paths as JSON on stdin")
+    parser.add_argument("--clear", action="store_true", help="Remove this checkout's preview and interrupted writes")
+    args = parser.parse_args()
+    if args.clear and (args.base or args.head or args.map) or not args.clear and not args.base:
+        parser.error("Use BASE [HEAD] [--map] or --clear.")
+    try:
+        store = local_repo()
+        if args.clear:
+            clear(store)
+            return 0
+        spec = read_map() if args.map else []
+        model = snapshot(Repository(store), args.base, args.head or "HEAD", spec)
+        publish(store, render(model))
+        print(".git/peekcub.html")
+        return 0
+    except ReviewError as exc:
+        reason = str(exc)
+    except OSError:
+        reason = "Check the repository root, installed tools and local permissions."
+    except (KeyError, TypeError, ValueError, IndexError, RecursionError):
+        reason = "Check the map format and UTF-8 source text."
+    print("PeekCub stopped. " + reason, file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

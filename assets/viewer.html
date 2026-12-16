@@ -1,0 +1,102 @@
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'sha256-__HASH__';connect-src 'none';base-uri 'none';form-action 'none'">
+<title>PeekCub · Review</title>
+<style>
+__CSS__
+</style></head>
+<body data-mode="map">
+<header class="bar">
+  <div class="project">
+    <h1 class="brand"><canvas id="mark" width="87" height="81" aria-hidden="true"></canvas>PeekCub</h1>
+    <select id="path" aria-label="Call path"></select>
+  </div>
+  <nav class="switcher" aria-label="View">
+    <button id="mapMode" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v2a3 3 0 0 0 3 3h6m3 2v1a3 3 0 0 1-3 3H6M9 13l-3 3 3 3"/><circle cx="4" cy="4" r="2"/><circle cx="16" cy="10" r="2"/></svg>Map</button>
+    <button id="diffMode" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M10 3v14M4 10h4m4 0h4m-2-2v4"/></svg>Diff <span class="fullCount"></span></button>
+  </nav>
+  <div class="access"><div class="meta" id="meta"></div><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
+</header>
+<main>  <section id="map" aria-label="Signature map" hidden>
+  <div id="mapbar">
+    <h2 id="question"></h2>
+    <span id="mapCounts"></span>
+    <div class="mapbuttons">
+      <button id="clear" title="Clear trace  Esc" hidden>Clear trace <span>×</span></button>
+      <button id="minus" title="Zoom out" aria-label="Zoom out">−</button>
+      <span id="percent"></span>
+      <button id="plus" title="Zoom in" aria-label="Zoom in">+</button>
+      <button id="fit" title="Fit all signatures  Home">Fit</button>
+    </div>
+  </div>
+  <div id="viewport" tabindex="0" role="region" aria-label="Signature map. Up and down select changed signatures, Enter opens the diff.">
+    <div id="extent"><div id="world">
+      <svg id="edges" aria-hidden="true"></svg>
+      <div id="nodes"></div></div>
+    </div>
+  </div>
+  <div id="mapfoot">
+    <div class="signKey">
+      <span class="present"><b>+</b> <span id="afterKey">After</span></span>
+      <span class="past"><b>−</b> Before</span>
+    </div>
+    <span class="sep"></span><span id="traceNote" aria-live="polite"></span>
+    <span id="activeNode"></span>
+    <button id="goCode">Open diff →</button>
+  </div>
+</section>
+<section id="diff" aria-label="File diff" hidden>
+  <div id="fileBar">
+    <button id="toggleList" title="Toggle changed files" aria-expanded="true" aria-controls="fileList">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M8 3v14"/></svg>
+      <span id="fileCount"></span>
+    </button>
+    <div class="fileNav">
+      <button id="fileBack" class="iconBtn" aria-label="Previous file" title="Previous file  ←"><svg viewBox="0 0 20 20"><path d="M12 4 6 10 12 16"/></svg></button>
+      <span id="filePosition"></span>
+      <button id="fileNext" class="iconBtn" aria-label="Next file" title="Next file  →"><svg viewBox="0 0 20 20"><path d="m8 4 6 6-6 6"/></svg></button>
+    </div>
+    <h2 id="fileName"></h2>
+    <span id="fileStats" class="numstat"></span>
+    <button id="viewFlag" title="Mark file viewed  V" aria-pressed="false"><span class="checkMark"></span>Viewed</button>
+    <div class="diffStyle">
+      <button id="sideBySide" aria-pressed="false">Split</button><button id="oneSide" aria-pressed="true">Inline</button>
+    </div>
+    <div class="changeButtons">
+      <button id="hunkBack" class="iconBtn" aria-label="Previous section" title="Previous section  ↑"><svg viewBox="0 0 20 20"><path d="M4 10 10 4 16 10M10 4V17"/></svg></button>
+      <span id="hunkPosition" aria-live="polite"></span>
+      <button id="hunkNext" class="iconBtn" aria-label="Next section" title="Next section  ↓"><svg viewBox="0 0 20 20"><path d="M4 10 10 16 16 10M10 16V3"/></svg></button>
+    </div>
+  </div>
+  <div id="fileArea">
+    <aside id="fileList" aria-label="Changed files">
+      <div class="listStats"><strong>Changed files</strong><span class="numstat" id="overallStats"></span></div>
+      <div id="changedFiles"></div>
+      <div id="progress"><span id="viewCount"></span><button id="nextUnread">Next unviewed →</button></div>
+    </aside>
+    <section id="fileContent">
+      <div id="sideNames"></div>
+      <div id="diffPanes"></div>
+      <footer id="diffStatus">
+        <span id="fileRange"></span>
+        <div class="helpKeys"><kbd>↑</kbd><kbd>↓</kbd> sections <kbd>←</kbd><kbd>→</kbd> files <kbd>Shift ↑↓</kbd> edits</div>
+
+      </footer>
+    </section>
+  </div>
+</section>
+</main><dialog id="about">
+  <h2>Signature map</h2>
+  <p id="scope"></p>
+  <p>Each numbered pair shows the full new signature first, with the old one faded underneath. A single + marks a new declaration. An = marks a signature that stayed the same, even if the body changed.</p>
+  <p>Blue curves follow calls in the newer code. A green curve shows where the caller resumes before its next call.</p>
+  <p>Click either signature to see the full method with changes inline. Green additions come first, followed by faded red removals. Click again or press Esc to collapse. Double-click or press Enter for the corresponding diff. Double-click a faded declaration to open its original source. For unchanged context, this opens a related change.</p>
+  <p>↑ and ↓ move between changed signatures. Esc clears the trace. Middle-drag pans, the wheel zooms around the pointer even with a function open, and Home fits the map.</p>
+  <p>In Diff, ↑ and ↓ jump between whole sections. ← and → switch files. Shift with ↑ or ↓ moves between edits. V marks a file viewed. Esc returns to the map.</p>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<script type="application/json" id="snapshot">__DATA__</script>
+<script>__JS__</script>
+</body></html>
