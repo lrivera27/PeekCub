@@ -1,35 +1,49 @@
 ---
 name: peekcub
-description: Track local Git changes on the PeekCub dashboard or preview a diff and signature map before a PR.
+description: Use whenever you change files in a trusted local Git checkout. Add the finished branch or worktree to PeekCub before handoff or a PR. Also use for live tracking and one-off diff or signature map reviews.
 ---
 
 Use installed Python 3.13+ and Git in a trusted local checkout. Never stage, commit or fetch for a preview.
 
-## Live reviews
+## Register finished work
 
-The user runs `python -I -S -B <skill>/scripts/dashboard.py` and opens the private terminal link. It grants access to every registered review. Keep it out of chat. For a separate registry, use the same new local `PEEKCUB_HOME` path for the server and agents. Stop, Ctrl+C or five minutes without a client ends the session. Close review tabs too.
+Before editing, record `git rev-parse HEAD` as `BASE`. For existing work, verify the starting commit.
 
-For live tracking, run this once at the worktree root before editing. Registration works even while the dashboard is closed.
+When finished, register the change once from the checkout root, even with the dashboard closed. Skip empty diffs, user opt-outs and diffs containing sensitive data, including in deleted lines. Wait for user approval before opening a PR.
+
+For a **fully committed branch**, get `NAME` from `git branch --show-current`.
 
 ```
-python -I -S -B <skill>/scripts/dashboard.py add
+python -I -S -B "<skill>/scripts/dashboard.py" add BASE --branch "NAME"
 ```
 
-The first registration pins HEAD. Supply a base revision after `add` for work already started. Saved tracked edits and commits refresh automatically. The saved diff can differ from the index. For local commits only, use `add BASE --branch NAME`.
+For **uncommitted edits or detached HEAD**, register the worktree. Append `--include "path"` for each untracked file in the change.
 
-Name planned new files individually with `--include path`. Custom ignore rules can disable new-file previews. Windows worktree reviews normalize CRLF unless local Git settings override it. Registrations retain local paths, revisions and optional map labels and coordinates until ×. Dismiss before changing the base.
+```
+python -I -S -B "<skill>/scripts/dashboard.py" add BASE
+```
+
+If asked to track work in progress, run the worktree command before editing and reuse that review at handoff. The first registration pins the base. Omit `BASE` when updating the same review.
+
+## Dashboard
+
+The user runs `python -I -S -B "<skill>/scripts/dashboard.py"` and opens the private terminal link. It grants access to every registered review. Keep it out of chat. For isolation, share a new local `PEEKCUB_HOME` path between server and agents. Stop, Ctrl+C or five minutes without a client ends the session. Close review tabs too.
+
+Branches follow local commits. Worktrees also show all saved tracked edits, which can differ from the index. Custom ignore rules can skip new files. Windows worktrees normalize CRLF unless local Git settings override it. Registrations retain paths, revisions and optional map coordinates and labels until ×.
 
 ## One-off review
 
 Compare two local commits in a checkout with its own `.git` directory.
 
 ```
-python -I -S -B <skill>/scripts/peekcub.py BASE HEAD
+python -I -S -B "<skill>/scripts/peekcub.py" BASE HEAD
 ```
+
+Link `.git/peekcub.html` only on success. Run `peekcub.py --clear` after review or interruption, outside generation.
 
 ## Optional map
 
-With `--map`, pipe a short JSON path on stdin. Use exact names, repository-relative paths and 1-based inclusive whole-function ranges. For multiline declarations use `[first, signatureEnd, last]`. Omit `before` for new functions. For a move or rename, add `beforeFile` or `beforeName`.
+Once the change exists, append `--map` to the chosen command and pipe JSON on stdin. Use exact names, repository-relative paths and 1-based inclusive whole-function ranges. For multiline declarations use `[first, signatureEnd, last]`. Omit `before` for new functions. For a move or rename, add `beforeFile` or `beforeName`.
 
 ```json
 {"title":"Save validates before writing","steps":[
@@ -38,6 +52,4 @@ With `--map`, pipe a short JSON path on stdin. Use exact names, repository-relat
 ]}
 ```
 
-Lead with the changed signature and one or two useful neighbors. List verified calls in source order. `parent` indexes an earlier step from zero. `call` is the line in that caller after the change. Use an array for separate paths. If the flow is uncertain, omit `--map` for the diff alone.
-
-For live reviews, attach a map with `add --map` once the change exists. Edits invalidate old coordinates and keep the diff live. For one-off reviews, link `.git/peekcub.html` only on success. Use `peekcub.py --clear` after review or interruption, outside generation. Treat deleted lines as sensitive too. Wait for review before opening a PR.
+Lead with the changed signature and one or two useful neighbors. List verified calls in source order. `parent` indexes an earlier step from zero. `call` is the line in that caller after the change. Use an array for separate paths. If unsure, omit `--map`. Edits invalidate old coordinates and keep the diff live.
