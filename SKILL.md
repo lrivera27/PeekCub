@@ -13,14 +13,14 @@ python -I -S -B "<skill>/scripts/dashboard.py" add --live-map --title "TASK"
 
 Replace `TASK` with a short title describing the change, such as “Prevent duplicate invoices”. Reuse an approved proposal's title when available. Keep branch names, IDs and sensitive details out. Refer to the review by title.
 
-`<skill>` is this skill's directory. The first registration pins HEAD. Append `--include "path"` for each planned untracked file. Omit `--title` on later updates to keep the name. Use a [verified map](references/map.md) when needed.
+`<skill>` is this skill's directory. The first registration pins HEAD. Append `--include "path"` for each planned untracked file. Omit `--title` on later updates to keep the name.
 
 - For work already underway, supply its starting revision after `add`.
 - For commits alone, use `add BASE --branch "NAME" --live-map --title "TASK"`.
 
 ## During review
 
-Saved tracked files and commits refresh locally. The map infers calls within changed files and shows full functions and up to two neighbors per path. Other edits still appear in the diff. The saved diff can differ from the index. Custom ignores may skip new files.
+Saved tracked files and commits refresh locally. The map shows all inferred paths together, grouped by file, with up to two neighbors per path. Use a [verified map](references/map.md) for named flows across files. Other edits still appear in the diff. The saved diff can differ from the index. Custom ignores may skip new files.
 
 The user runs `python -I -S -B "<skill>/scripts/dashboard.py"`. Keep the private terminal link out of chat. It grants access to every registered review. For isolation, use the same new local `PEEKCUB_HOME` for server and agents. Stop, Ctrl+C or five idle minutes ends the session. Close tabs too. × dismisses a row.
 

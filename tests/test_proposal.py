@@ -73,6 +73,31 @@ class ProposalTests(DashboardCase):
             self.assertEqual(summary["count"], 3)
             self.assertEqual(proposal_view(row, True, summary["version"]), summary)
 
+    def test_named_flows_share_one_proposal_and_count_only_signatures(self):
+        text = ("# Check inputs\nmath.py:2\n  + def verify(x):\n\n"
+                "# Save the total\nmath.py:2\n  util.py:3 -> def normalize(value):\n"
+                "# Report failures\nreport.py:+ def fail(message):")
+        self.command("dashboard.py", "propose", "Handle totals", data=text)
+        item, = self.reg.public()
+        row = self.reg.get(item["id"])
+        summary = proposal_view(row, False, None)
+        self.assertEqual(summary["count"], 5)
+        plan = proposal_view(row, True, None)["model"]["proposal"]
+        self.assertEqual(plan["text"], text)
+        self.assertEqual(set(plan["signatures"]), {"math.py:2", "util.py:3"})
+        self.command("peekcub.py", "HEAD", "--propose", "Handle totals", data=text)
+        html = self.preview.read_text("utf-8")
+        model = json.loads(html.split('id="snapshot">')[1].split("</script>")[0])
+        self.assertEqual(model["proposal"], plan)
+
+    def test_new_flow_needs_a_title_and_a_fresh_root(self):
+        for invalid in ("# One\n# Two\nmath.py:2", "# Only a heading", "math.py:2\n# Empty",
+                        "# Missing caller\n  util.py:3", "math.py:2\n# Two\n  + def orphan():",
+                        "# \nmath.py:2", "# " + "a" * 121 + "\nmath.py:2"):
+            with self.subTest(invalid=invalid), self.assertRaises(ReviewError):
+                self.reg.propose(self.repo, "Invalid", invalid)
+        self.assertEqual(self.reg.public(), [])
+
     def test_empty_lines_around_a_declaration_cannot_break_the_viewer(self):
         self.file("edge.py", "\n\n   def save(item):\n\n    pass\n")
         self.commit("Spaced declaration")

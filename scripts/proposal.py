@@ -25,16 +25,26 @@ def validate_plan(title, text):
     validate_title(title)
     require(isinstance(text, str) and text and len(text.encode("utf-8")) <= MAX_BYTES,
             "Supply a proposal of up to 16 KiB on stdin.")
-    lines = text.split("\n")
-    require(len(lines) <= 40, "Use at most 40 signatures per proposal.")
-    depth, locations = -1, {}
-    for i, line in enumerate(lines, 1):
+    count, depth, locations = 0, -1, {}
+    pending_title = False
+    for i, line in enumerate(text.split("\n"), 1):
+        if not line:
+            continue
         label = f"Proposal line {i}"
+        if line.startswith("# "):
+            require(not pending_title, label + " follows an empty flow.")
+            validate_title(line[2:])
+            pending_title = True
+            depth = -1
+            continue
+        pending_title = False
+        count += 1
+        require(count <= 40, "Use at most 40 signatures per proposal.")
         row = line.lstrip(" ")
         indent = len(line) - len(row)
         require(row and row.isprintable() and row == row.strip(), label + " needs a single declaration.")
         require(indent % 2 == 0 and indent <= 24 and indent // 2 <= depth + 1
-                and (i == 1 or indent), label + " needs one root and two spaces per call level.")
+                and (depth == -1 or indent), label + " needs two spaces per level or a new # Flow title.")
         depth = indent // 2
         if row.startswith("+ "):
             require(depth, label + " needs a file for the new root. Use path:+ signature.")
@@ -54,6 +64,7 @@ def validate_plan(title, text):
         if signature is not None:
             require(signature.strip() == signature and 0 < len(signature) <= 512,
                     label + " needs a short proposed signature.")
+    require(depth >= 0, "Each flow needs a root signature.")
     return locations
 
 
@@ -85,7 +96,8 @@ def proposal_view(record, detail, known):
     require(checkout.identity() == record["identity"] and str(checkout.store) == record["store"],
             "The proposal checkout moved or was replaced.")
     text = record["proposal"]
-    result = dict(state="proposal", version=version, count=text.count("\n") + 1)
+    count = sum(1 for line in text.split("\n") if line and not line.startswith("# "))
+    result = dict(state="proposal", version=version, count=count)
     if detail and version != known:
         repo = LiveRepo(checkout, working=False)
         result["model"] = proposal(repo, record["base"], record["title"], text)

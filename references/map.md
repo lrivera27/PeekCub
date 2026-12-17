@@ -9,4 +9,4 @@ Use this when requested or to show precise calls that local inference missed, in
 ]}
 ```
 
-List verified calls in order. `parent` indexes an earlier step from zero. `call` gives its new call-site line. Use an array for separate paths. Omit `--map` when unsure or if validation fails. Later edits revert to local inference for live maps.
+List verified calls in order. `parent` indexes an earlier step from zero. `call` gives its new call-site line. For multiple flows, pass an array of these objects. Name each by its goal and restart parent indexes at zero. All flows appear together. Omit `--map` when unsure or if validation fails. Later edits revert to local inference for live maps.

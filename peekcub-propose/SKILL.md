@@ -3,19 +3,21 @@ name: peekcub-propose
 description: Preview a code design before editing. Use when the user wants to see or approve proposed names, signatures or call flow in PeekCub.
 ---
 
-Use the companion `peekcub` directory as `<peekcub>` (the repo root in source). From a trusted Git root, pipe a UTF-8 outline into the shared dashboard. For example in PowerShell, adapt these five lines.
+Use the companion `peekcub` directory as `<peekcub>` (the repo root in source). From a trusted Git root, pipe a UTF-8 outline into the shared dashboard. Adapt this PowerShell example.
 
 ```powershell
 @'
+# Save an order
 src/orders.py:10
   src/orders.py:26-28 -> def save(order: Order):
     + def validate(order: Order):
-    src/store.py:42
-    src/log.py:+ def record(order: Order):
-'@ | python -I -S -B "<peekcub>/scripts/dashboard.py" propose "Validate before saving"
+# Cancel an order
+src/orders.py:50
+  src/store.py:42
+'@ | python -I -S -B "<peekcub>/scripts/dashboard.py" propose "Save and cancel orders"
 ```
 
-Verify 1-based declaration ranges at HEAD or `--base REV`. Every selected line is shown. Exclude bodies and sensitive data. Indent ordered calls by two spaces under one root. `->` replaces a signature, `+` adds a helper, and `file:+` names its file.
+Verify 1-based declaration ranges at HEAD or `--base REV`. Exclude bodies and sensitive data. Indent ordered calls by two spaces. For multiple flows, give each a `# Goal` and one root. They share a canvas. `->` replaces a signature, `+` adds a helper, and `file:+` names its file.
 
 Share the title, never the private link. If needed, the user starts `python -I -S -B "<peekcub>/scripts/dashboard.py"`. Browser edits reach you only if pasted into chat. Reuse the checkout, branch, base and title to revise. The registry keeps the outline until ×.
 

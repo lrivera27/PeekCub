@@ -120,7 +120,6 @@ function svgArrow(){
 }
 const vp=$('viewport'),world=$('world'),nodes=$('nodes'),edges=$('edges');
 const NS='http://www.w3.org/2000/svg';
-const cameras=new Map();
 let board=null,drag=null,blockClick=false,trace=null;
 const pos=(x,y,r=6)=>({x,y,r});
 const setPos=(node,x,y)=>{node.style.left=x+'px';node.style.top=y+'px'};
@@ -130,7 +129,40 @@ function svg(tag,attrs,parent=edges){
   parent.append(node);return node;
 }
 
-let route,changesInView=[];
+let changesInView=[];
+// Keep each tree's parents and diff target local when placing it on the shared canvas.
+function buildMap(){
+  const steps=[],sections=[];
+  let previousFile;
+  for(const path of routes){
+    const start=steps.length,focus=start+path.focus;
+    for(const [parent,key] of path.steps)steps.push([parent<0?-1:start+parent,key,focus]);
+    const file=model.refs[steps[focus][1]].file;
+    const heading=model.automatic?(previousFile===file?'':file):path.title;
+    sections.push({start,end:steps.length,heading});
+    previousFile=file;
+  }
+  model.steps=steps;
+  model.sections=sections;
+}
+
+function groupHeading(section){
+  const title=el('h3','mapHeading');
+  if(model.automatic){
+    const name=base(section.heading);
+    const directory=section.heading.slice(0,-name.length);
+    const mark=el('i','fileMark');
+    mark.setAttribute('aria-hidden','true');
+    title.append(mark);
+    if(directory)title.append(el('span','directory',directory));
+    title.append(name);
+  }else{
+    title.classList.add('manual');
+    title.textContent=section.heading;
+  }
+  nodes.append(title);
+  return title;
+}
 function selectable(node,n){
   if(model.proposal){
     node.onclick=e=>{
@@ -171,10 +203,10 @@ function marker(c){
 }
 
 function diffRef(i){
-  if(!route) return null;
+  if(!routes.length) return null;
   while(info(i).context){
     const parent=model.steps[i][0];
-    if(parent<0)return info(route.focus);
+    if(parent<0)return info(model.steps[i][2]);
     i=parent;
   }
   return info(i);
@@ -221,18 +253,28 @@ function drawMap(){
   nodes.replaceChildren();edges.replaceChildren();
   changesInView=visible.filter(n=>info(n).changed);
   const same=visible.filter(n=>!info(n).helper&&!info(n).changed);
-  $('question').textContent=route.title;
+  const files=new Set(visible.filter(i=>!info(i).context).map(i=>info(i).file));
+  const coverage=files.size===model.diff.length?files.size+(files.size===1?' file':' files'):
+    files.size+' of '+model.diff.length+' files';
+  $('question').textContent=model.proposal?model.proposal.title:
+    routes.length>1?coverage+' mapped':routes[0].title;
   const added=visible.length-changesInView.length-same.length;
   const bodies=same.filter(i=>info(i).edited).length,context=same.length-bodies;
-  $('mapCounts').textContent=[model.automatic?'Inferred calls':'This path',changesInView.length&&changesInView.length+' changed',bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',context&&context+' for context'].filter(Boolean).join('   ·   ');
-  const camera=cameras.get(route);
-  board={buttons:[],labels:[],wires:[],children:visible.map(()=>[]),x:0,y:0,zoom:1,fit:true};
+  $('mapCounts').textContent=[model.automatic?'Inferred calls':routes.length>1?routes.length+' flows':'',changesInView.length&&changesInView.length+' changed',bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',context&&context+' for context'].filter(Boolean).join('   ·   ');
+  const camera=board;
+  board={buttons:[],labels:[],wires:[],headings:new Map(),children:visible.map(()=>[]),x:0,y:0,zoom:1,fit:true};
   for(const [i,[p]] of model.steps.entries())if(p>=0)board.children[p].push(i);
-  for(const i of visible)renderSignature(i);
+  for(const section of model.sections){
+    if(routes.length>1&&section.heading)board.headings.set(section.start,groupHeading(section));
+    for(let i=section.start;i<section.end;i++)renderSignature(i);
+  }
+  vp.classList.toggle('reading',canScroll());
   layoutSignatures();
   if(camera&&camera.width===vp.clientWidth&&camera.height===vp.clientHeight){
-    const {x,y,zoom,fit}=camera;Object.assign(board,{x,y,zoom,fit});transform(...(expanded?.scroll||[]));
-  }else fitAll();
+    const {x,y,zoom,fit,overview}=camera;
+    Object.assign(board,{zoom,fit,overview});
+    positionView(x-camera.scroll[0],y-camera.scroll[1]);
+  }else fitAll(false);
   highlight(false);
   showMapUpdates();
 }
@@ -241,7 +283,7 @@ function layoutSignatures(){
   nodes.querySelectorAll('.junction,#inlineBody').forEach(node=>node.remove());
   board.wires=[];board.labels=[];board.body=null;
   let bottom=0;
-  function visit(n,x,parent=null){
+  function visit(n,x,end,parent=null){
     const r=info(n),button=board.buttons[n];
     const h=button.offsetHeight,head=pos(x,bottom+h/2,r.helper?7:r.changed?17:9);
     setPos(button,head.x,head.y);board.labels.push({node:button,n,c:head});
@@ -260,8 +302,8 @@ function layoutSignatures(){
     for(const i of board.children[n]){
       const delta=info(i).helper?86:117;
       bottom+=info(i).helper?6:13;
-      const tail=visit(i,x+delta,spot);
-      if(board.labels.length===visible.length)continue;
+      const tail=visit(i,x+delta,end,spot);
+      if(board.labels.length===end)continue;
       bottom=Math.max(bottom+6,tail.y+tail.r+20);
       spot=pos(x,bottom,6);
       wire(tail,spot,'back',i);
@@ -269,8 +311,18 @@ function layoutSignatures(){
     }
     return spot;
   }
-  visit(0,0);
+  for(const {start,end} of model.sections){
+    const heading=board.headings.get(start);
+    if(start)bottom+=heading?50:22;
+    if(heading){
+      setPos(heading,-16,bottom);
+      bottom+=heading.offsetHeight+5;
+    }
+    visit(start,0,end);
+  }
   board.bottom=bottom+3;
+  board.right=Math.max(0,...board.buttons.map(b=>b.offsetLeft-17+b.offsetWidth),
+    ...Array.from(board.headings.values(),h=>h.offsetLeft+h.offsetWidth));
 }
 const extent=$('extent');
 let expanded=null,clickTimer=0;
@@ -308,13 +360,13 @@ function makeBody(n){
   }
   return body;
 }
+function canScroll(){return !!expanded||routes.length>1}
 function setExtent(left,top){
-  if(!expanded||!board.body){
+  if(!canScroll()){
     extent.style.removeProperty('height');extent.style.removeProperty('width');
     return;
   }
-  const right=Math.max(board.body.offsetLeft+board.body.offsetWidth,
-    ...board.buttons.map(b=>b.offsetLeft-17+b.offsetWidth));
+  const right=Math.max(board.right,board.body?board.body.offsetLeft+board.body.offsetWidth:0);
   const height=Math.ceil(26+board.y+board.bottom*board.zoom);
   const width=Math.ceil(5+board.x+right*board.zoom);
   extent.style.height=Math.max(height,top?vp.offsetHeight+top:0)+'px';
@@ -323,11 +375,11 @@ function setExtent(left,top){
 // The map's visible origin is its translation minus the scroll position.
 // Use native scroll offsets for negative positions so all the code stays reachable.
 function positionView(x,y){
-  const left=expanded?Math.max(0,Math.ceil(17*board.zoom+5-x)):0;
-  const top=expanded?Math.max(0,Math.ceil(5-y)):0;
+  const left=canScroll()?Math.max(0,Math.ceil(17*board.zoom+5-x)):0;
+  const top=canScroll()?Math.max(0,Math.ceil(5-y)):0;
   board.x=x+left;board.y=y+top;
   transform(left,top);
-  if(!expanded)return;
+  if(!canScroll())return;
   vp.scrollTo({left,top,behavior:'instant'});
   // Native scrolling rounds to physical pixels on scaled displays.
   if(vp.scrollLeft!==left||vp.scrollTop!==top){
@@ -353,7 +405,7 @@ function framePath(){
     top=y-9>=end-22?y-9:Math.min(start,y+box.height+5);
     break;
   }
-  if(expanded.n===route.focus&&route.focus===1){
+  if(routes.length===1&&expanded.n===routes[0].focus&&routes[0].focus===1){
     top=Math.max(0,board.y-15);
   }
   const left=Math.max(0,Math.min(vp.scrollLeft,vp.scrollLeft+sig.left-rect.left-22));
@@ -369,7 +421,7 @@ function changeBody(n,open,animate){
   }else{
     expanded=null;trace=null;
   }
-  vp.classList.toggle('reading',open);
+  vp.classList.toggle('reading',canScroll());
   if(mode!=='map')return;
   layoutSignatures();
   highlight(animate);
@@ -407,7 +459,7 @@ function updateHint(){
   $('goCode').textContent=r.context?'Related diff →':'Open diff →';
   $('goCode').title='Go to '+base(focus.file)+' line '+focus.versions[1].line;
   const status=$('traceNote');
-  if(trace===null){status.textContent='Click to expand   ·   ↑ ↓ changed signatures   ·   Double-click for diff   ·   Middle-drag to pan';return}
+  if(trace===null){status.textContent='Click to expand   ·   ↑ ↓ next change   ·   Double-click for diff   ·   Middle-drag to pan';return}
   if(expanded){
     const v=r.versions[1];
     $('activeNode').textContent=base(v.file)+'  ·  '+v.line+'–'+v.end;
@@ -481,37 +533,46 @@ function transform(left=0,top=0){
   board.width=vp.clientWidth;board.height=vp.clientHeight;
   world.style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';
   vp.style.backgroundPosition=x+'px '+y+'px';vp.style.backgroundSize=22*zoom+'px '+22*zoom+'px';
-  $('percent').textContent=Math.round(zoom*100)+'%';cameras.set(route,board);
+  $('percent').textContent=Math.round(zoom*100)+'%';
+  $('fit').textContent=board.overview?'Read':'Fit all';
+  $('fit').title=board.overview?'Return to reading size':'Fit all signatures  Home';
 }
-function fitAll(){
+function fitZoom(){
+  return Math.min(1.5,Math.max(1,vp.clientWidth-58)/(board.right+17),Math.max(1,vp.clientHeight-54)/board.bottom);
+}
+function fitAll(overview=true){
   if(expanded)collapseBody();
-  const coords=board.labels.map(({node,kind,c})=>{
-    const x=kind==='early'?c.x+17-node.offsetWidth:c.x-17;
-    return [x,c.y-node.offsetHeight/2,x+node.offsetWidth,c.y+node.offsetHeight/2];
-  });
-  const x=Math.min(...coords.map(p=>p[0])),y=Math.min(...coords.map(p=>p[1]));
-  const w=Math.max(...coords.map(p=>p[2]))-x,h=board.bottom-y;
-  const z=Math.max(.05,Math.min(1.5,(vp.clientWidth-58)/w,(vp.clientHeight-42)/h));
-  board.x=(vp.clientWidth-w*z)/2-x*z;board.y=(vp.clientHeight-h*z)/2-y*z;
-  board.zoom=z;board.fit=true;transform();
+  const w=board.right+17,h=board.bottom;
+  const fit=fitZoom();
+  // Open long maps at a legible scale, with the first file at the top.
+  const reading=routes.length>1?Math.max(.85,fit):fit;
+  board.overview=overview&&reading>fit;
+  board.zoom=overview?fit:reading;
+  board.fit=true;
+  const z=board.zoom;
+  positionView(Math.max(24,(vp.clientWidth-w*z)/2)+17*z,Math.max(22,(vp.clientHeight-h*z)/2));
+  showMapUpdates();
 }
 function reveal(b){
   const a=vp.getBoundingClientRect(),p=b.getBoundingClientRect();
   const zoom=board.zoom;
   if(p.left>=a.left&&p.right<=a.right&&p.top>=a.top&&p.bottom<=a.bottom&&zoom>.65)return;
-  const x=(p.left-a.left-board.x)/zoom,y=(p.top-a.top-board.y)/zoom;
-  const next=Math.max(zoom,Math.min(1.08,(vp.clientWidth-20)/b.offsetWidth));
-  board.zoom=next;board.x=vp.clientWidth/2-next*(x+b.offsetWidth/2);
-  board.y=vp.clientHeight/2-next*(y+b.offsetHeight/2);board.fit=false;transform();
+  const next=zoom>.65?zoom:Math.max(.85,Math.min(1.08,(vp.clientWidth-20)/b.offsetWidth));
+  board.zoom=next;board.fit=false;board.overview=false;
+  const x=next===zoom&&p.left>=a.left&&p.right<=a.right?board.x-vp.scrollLeft:
+    Math.max(20,(vp.clientWidth-next*b.offsetWidth)/2)-next*(b.offsetLeft-17);
+  positionView(x,vp.clientHeight/2-next*b.offsetTop);
+  showMapUpdates();
 }
 function scaleBy(by,x=vp.clientWidth/2,y=vp.clientHeight/2){
-  const target=Math.min(3.2,Math.max(.09,board.zoom*by));
+  const target=Math.min(3.2,Math.max(Math.min(.09,fitZoom()),board.zoom*by));
   clearTimeout(clickTimer);
   const ratio=target/board.zoom;
-  board.zoom=target;board.fit=false;
+  board.zoom=target;board.fit=false;board.overview=false;
   positionView(x-(x+vp.scrollLeft-board.x)*ratio,y-(y+vp.scrollTop-board.y)*ratio);
+  showMapUpdates();
 }
-$('fit').onclick=fitAll;
+$('fit').onclick=()=>fitAll(!board.overview);
 $('plus').onclick=()=>scaleBy(1.2);$('minus').onclick=()=>scaleBy(1/1.2);
 vp.addEventListener('wheel',e=>{
   if(e.ctrlKey||e.metaKey||!e.deltaY)return;
@@ -526,7 +587,7 @@ function stopDrag(){
   if(old&&old.el.hasPointerCapture(old.id))old.el.releasePointerCapture(old.id);
 }
 vp.onpointerdown=e=>{
-  if(e.button===0&&(e.target.closest('#inlineBody')||e.target===vp&&e.offsetX>=vp.clientWidth))return;
+  if(e.button===0&&(e.target.closest('#inlineBody')||e.target===vp&&(e.offsetX>=vp.clientWidth||e.offsetY>=vp.clientHeight)))return;
   if(e.button===1)e.preventDefault();
   if((e.button!==1&&e.button!==0)||drag)return;
   clearTimeout(clickTimer);
@@ -543,6 +604,7 @@ vp.onpointermove=e=>{
   if(!blockClick&&Math.hypot(dx,dy)<3)return;
   board.fit=false;blockClick=true;vp.classList.add('moving');
   positionView(drag.ox+dx,drag.oy+dy);
+  showMapUpdates();
 };
 vp.onpointerup=vp.onpointercancel=vp.onlostpointercapture=e=>{if(drag?.id===e.pointerId)stopDrag()};
 vp.onclick=e=>{if(!e.target.closest('.decl,.plot,.hit,#inlineBody')&&!blockClick)clearTrace()};
@@ -550,8 +612,8 @@ window.addEventListener('blur',stopDrag);
 window.addEventListener('resize',()=>{if(mode==='map'&&board){
   stopDrag();
   if(board.width===vp.clientWidth&&board.height===vp.clientHeight)return;
-  if(expanded){const old=expanded;collapseBody();fitAll();toggleBody(old.n,false);framePath()}
-  else fitAll();
+  if(expanded){const old=expanded;collapseBody();fitAll(false);toggleBody(old.n,false);framePath()}
+  else fitAll(!!board.overview);
 }});
 const reviews=new Map();
 let review=null,splitView=false,listOpen=innerWidth>=1700,readers=[],firstRows=[];
@@ -905,22 +967,18 @@ $('oneSide').onclick=()=>{if(splitView){splitView=false;drawFile()}};
 function switchTo(next,force=false,side=1){
   if(model.proposal&&next!=='map')return;
   stopDrag();clearTimeout(clickTimer);
-  if(expanded&&mode==='map')expanded.scroll=[vp.scrollLeft,vp.scrollTop];
+  if(board&&mode==='map')board.scroll=[vp.scrollLeft,vp.scrollTop];
   mode=next;document.body.dataset.mode=mode;
   const map=mode==='map';
   $('map').hidden=!map;$('diff').hidden=map;
   $('mapMode').setAttribute('aria-pressed',String(map));
   $('diffMode').setAttribute('aria-pressed',String(!map));
-  $('diffMode').querySelector('.fullCount').textContent=model.diff.length+' files';
+  $('diffMode').querySelector('.fullCount').textContent=model.diff.length+(model.diff.length===1?' file':' files');
   $('meta').replaceChildren(model.labels[0],svgArrow(),model.labels[1]);
   if(model.proposal)$('meta').textContent=(model.proposal.draft?'Local draft':'Proposal')+' · '+model.labels[0];
   if(map) visible=model.steps.map((_,i)=>i);
-  if(map){
-    drawMap();
-    if(expanded?.scroll)vp.scrollTo(...expanded.scroll);
-  }else openDiff(force,side);
+  if(map)drawMap();else openDiff(force,side);
 }
-$('path').setAttribute('aria-label','Call path');
 function highlightUpdates(prior){
   const old=new Map(Object.values(prior?.refs??{}).map(ref=>[ref.key,ref]));
   model.pending=new Map();
@@ -934,32 +992,37 @@ function highlightUpdates(prior){
   showMapUpdates();
 }
 function showMapUpdates(){
-  if(!model.pending)return;
+  if(!model?.pending?.size)return;
   if(mode==='map'){
+    const bounds=vp.getBoundingClientRect();
     for(const [i,button] of board.buttons.entries()){
       const key=info(i).key,pulse=model.pending.get(key);
       if(!pulse)continue;
+      const box=button.getBoundingClientRect();
+      if(box.bottom<=bounds.top||box.top>=bounds.bottom||box.right<=bounds.left||box.left>=bounds.right)continue;
       button.classList.add(pulse);
       model.pending.delete(key);
     }
   }
-  $('path').classList.toggle('freshPath',model.pending.size>0);
-  for(const [i,path] of routes.entries()){
-    const fresh=path.steps.some(([,k])=>model.pending.has(model.refs[k].key));
-    $('path').children[i].textContent=(fresh?'● ':'')+path.name;
-  }
+  $('mapMode').classList.toggle('hasUpdates',model.pending.size>0);
+  $('mapMode').title=model.pending.size?'Jump to the next updated function':'Signature map';
 }
-function setRoute(i,view=mode){
+vp.addEventListener('scroll',showMapUpdates,{passive:true});
+function setMap(view){
   collapseBody();
   blockClick=false;
-  route=routes[i];model.steps=route.steps;
-  $('path').value=String(i);trace=null;cameras.delete(route);
-  selected=route.focus;
+  trace=board=null;
+  buildMap();
+  selected=routes[0].focus;
   if(reviews.has(model))reviews.get(model).source=-1;
   switchTo(view,true);
 }
-$('path').onchange=()=>{setRoute(Number($('path').value));$('path').blur()};
-$('mapMode').onclick=()=>{if(route&&mode!=='map')switchTo('map')};
+$('mapMode').onclick=()=>{
+  if(!routes.length)return;
+  if(mode!=='map'){switchTo('map');return}
+  const next=visible.find(i=>model.pending?.has(info(i).key));
+  if(next!==undefined)choose(next,true);
+};
 $('diffMode').onclick=()=>{if(mode!=='diff')switchTo('diff',!!expanded)};
 $('goCode').onclick=()=>switchTo('diff',true);
 $('aboutBtn').onclick=()=>{
@@ -967,7 +1030,7 @@ $('aboutBtn').onclick=()=>{
   $('about').showModal();
 };
 document.addEventListener('keydown',e=>{
-  if(!model||e.defaultPrevented||$('about').open||$('inputDialog').open||e.target.tagName==='SELECT'||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(!model||e.defaultPrevented||$('about').open||$('inputDialog').open||e.ctrlKey||e.metaKey||e.altKey)return;
   if(mode==='map'){
     const k=e.key;
     if(k==='Escape'){clearTrace();return}
@@ -986,27 +1049,31 @@ document.addEventListener('keydown',e=>{
       e.preventDefault();choose(i,true);return;
     }
     if(['ArrowUp','ArrowDown','ArrowRight','ArrowLeft'].includes(k)){
-      e.preventDefault();board.fit=false;board.x+=k==='ArrowLeft'?65:k==='ArrowRight'?-65:0;board.y+=k==='ArrowUp'?65:k==='ArrowDown'?-65:0;transform();
+      e.preventDefault();board.fit=false;
+      positionView(board.x-vp.scrollLeft+(k==='ArrowLeft'?65:k==='ArrowRight'?-65:0),
+                   board.y-vp.scrollTop+(k==='ArrowUp'?65:k==='ArrowDown'?-65:0));
+      showMapUpdates();
     }
   }else{
 
     const action={arrowup:()=>e.shiftKey?stepChange(-1):stepSection(-1),arrowdown:()=>e.shiftKey?stepChange(1):stepSection(1),
       arrowleft:()=>stepFile(-1),arrowright:()=>stepFile(1),pageup:()=>pageDiff(-1),pagedown:()=>pageDiff(1),
       j:()=>stepChange(1),k:()=>stepChange(-1),'[':()=>stepFile(-1),']':()=>stepFile(1),v:markFile,
-      escape:()=>{if(innerWidth<=930&&!$('fileList').hidden)toggleList(false);else if(route)switchTo('map')}}[e.key.toLowerCase()];
+      escape:()=>{if(innerWidth<=930&&!$('fileList').hidden)toggleList(false);else if(routes.length)switchTo('map')}}[e.key.toLowerCase()];
     if(action){e.preventDefault();action()}
   }
 });
 function releaseReview(){
   stopDrag();clearTimeout(clickTimer);
-  $('path').classList.remove('freshPath');
+  $('mapMode').classList.remove('hasUpdates');
+  $('mapMode').title='Signature map';
   if($('about').open)$('about').close();
   if($('inputDialog').open)$('inputDialog').close();
   $('planText').value='';$('formError').textContent='';
-  for(const id of ['path','nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
+  for(const id of ['nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
                    'scope','fileName','question','activeNode','fileRange','meta'])$(id).replaceChildren();
-  sources.clear();cameras.clear();reviews.clear();
-  model=review=route=trace=expanded=board=null;
+  sources.clear();reviews.clear();
+  model=review=trace=expanded=board=null;
   selected=0;readers=[];firstRows=[];visible=[];routes=[];
   vp.classList.remove('reading');vp.scrollTo(0,0);
   mode='home';document.body.dataset.mode=mode;
@@ -1014,7 +1081,7 @@ function releaseReview(){
 // Keep positions and digests only, never source text, between dashboard visits.
 function captureReview(){
   if(!model||model.proposal)return null;
-  const saved={mode,splitView,listOpen,pathIndex:routes.indexOf(route),viewed:new Map()};
+  const saved={mode,splitView,listOpen,viewed:new Map()};
   const progress=review??reviews.get(model);
   if(progress)for(const i of progress.viewed){
     const f=model.diff[i];
@@ -1046,8 +1113,9 @@ function captureReview(){
       selected,expanded:expanded?.n,fontSize:expanded?.fontSize};
     if(model.automatic){
       const button=board.buttons[selected];
-      Object.assign(saved.map,{key:info(selected).key,focusKey:info(route.focus).key,
-        fit:board.fit&&!expanded,trace:trace!==null,focus:document.activeElement===button,
+      Object.assign(saved.map,{key:info(selected).key,focusKey:info(model.steps[selected][2]).key,
+        fit:board.fit&&!expanded&&!vp.scrollLeft&&!vp.scrollTop,overview:board.overview,
+        trace:trace!==null,focus:document.activeElement===button,
         anchorX:button.offsetLeft,anchorY:button.offsetTop});
     }
   }
@@ -1064,8 +1132,6 @@ function loadReview(next,saved=null){
   $('afterKey').textContent=model.proposal?'Proposed':'After';
   $('beforeKey').textContent=model.proposal?'Current':'Before';
   if(!model.proposal)indexSources();
-  for(const [i,p] of routes.entries())$('path').add(new Option(p.name,i));
-  $('path').hidden=!!model.proposal||!routes.length;
   $('mapMode').disabled=!routes.length;
   splitView=saved?.splitView??false;listOpen=saved?.listOpen??(innerWidth>=1700);
   if(saved){
@@ -1076,27 +1142,25 @@ function loadReview(next,saved=null){
       resume:index<0||routes.length&&saved.diff?.fromMap?null:{...saved.diff,index}});
   }
   if(!routes.length){switchTo('diff',true);return}
-  // A save can insert a new route or move a function. Restore by identity, never by its old index.
+  setMap(saved?.mode==='diff'?'diff':'map');
+  // A save can insert a group or move a function. Restore by identity.
   if(saved?.map?.key){
     const old=saved.map;
-    const stepIndex=r=>r.steps.findIndex(([,k])=>model.refs[k].key===old.key);
-    let path=routes.findIndex(r=>model.refs[r.steps[r.focus][1]].key===old.focusKey&&stepIndex(r)>=0);
-    if(path<0)path=routes.findIndex(r=>stepIndex(r)>=0);
-    if(path<0){saved.pathIndex=0;saved.map=null}
+    let index=model.steps.findIndex(([,k,focus])=>model.refs[k].key===old.key&&info(focus).key===old.focusKey);
+    if(index<0)index=model.steps.findIndex(([,k])=>model.refs[k].key===old.key);
+    if(index<0)saved.map=null;
     else{
-      saved.pathIndex=path;
-      old.selected=stepIndex(routes[path]);
+      old.selected=index;
       if(old.expanded!==undefined)old.expanded=old.selected;
     }
   }
-  setRoute(routes[saved?.pathIndex]?saved.pathIndex:0,saved?.mode==='diff'?'diff':'map');
   if(saved?.map && saved.map.selected<model.steps.length){
     const old=saved.map;
     selected=old.selected;
     if(old.trace)trace=selected;
     const button=board.buttons[selected];
     if(old.focus)button.focus({preventScroll:true});
-    if(old.fit){highlight(false);return}
+    if(old.fit){if(old.overview)fitAll();highlight(false);return}
     board.zoom=old.zoom;board.fit=false;
     if(old.expanded!==undefined){
       toggleBody(old.expanded,false);
