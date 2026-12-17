@@ -1,4 +1,4 @@
-"""Synthetic Git repositories and an ephemeral numeric loopback listener only."""
+"""Synthetic Git repositories and numeric loopback listeners only."""
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import base64
@@ -8,16 +8,18 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 from threading import Thread
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_review import CLI, FLOW, RepoCase
-from dashboard import Dashboard
+from dashboard import DEFAULT_PORT, IDLE_SECONDS, Dashboard
 from live_git import scan
 from local_git import ReviewError
 from registrations import Registry
@@ -372,12 +374,74 @@ reg.register(Path.cwd(), include=["upcoming.txt"])
         self.assertEqual(self.reg.get(new["id"]), new)
 
 
+class ServeCliTests(DashboardCase):
+    def run_dashboard(self, *args, origin=None):
+        cmd = [sys.executable, "-I", "-S", "-B", str(CLI.with_name("dashboard.py")), *args]
+        env = dict(os.environ, PEEKCUB_HOME=str(self.home))
+        if origin is None:
+            return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=10)
+        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                self.assertIn("private link locally", proc.stdout.readline())
+                address, token = proc.stdout.readline().strip().split("/#")
+                if origin:
+                    self.assertEqual(address, origin)
+                else:
+                    self.assertRegex(address, r"^http://127\.0\.0\.1:[1-9][0-9]*$")
+                conn = http.client.HTTPConnection(address.removeprefix("http://"), timeout=5)
+                try:
+                    conn.request("POST", "/api/stop", headers={
+                        "Origin": address, "Authorization": "Bearer " + token,
+                    })
+                    with conn.getresponse() as resp:
+                        self.assertEqual(resp.status, 200)
+                        resp.read()
+                finally:
+                    conn.close()
+                self.assertEqual(proc.wait(timeout=5), 0)
+                return token
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+
+    def test_implicit_and_explicit_serve_restart_on_the_same_port_with_new_token(self):
+        origin = f"http://127.0.0.1:{DEFAULT_PORT}"
+        self.assertNotEqual(self.run_dashboard(origin=origin), self.run_dashboard("serve", origin=origin))
+
+    def test_ephemeral_port_is_explicit_and_invalid_values_fail(self):
+        self.assertTrue(self.run_dashboard("serve", "--port", "0", origin=""))
+        for bad in ("-1", "65536", "auto"):
+            result = self.run_dashboard("serve", "--port", bad)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("port must be an integer", result.stderr)
+
+    def test_serve_honors_a_free_port_override(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        self.assertTrue(self.run_dashboard("serve", "--port", str(port), origin=f"http://127.0.0.1:{port}"))
+
+    def test_occupied_override_fails_without_silently_choosing_another_port(self):
+        with socket.socket() as listener:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = str(listener.getsockname()[1])
+            result = self.run_dashboard("serve", "--port", port)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Cannot listen on 127.0.0.1:" + port, result.stderr)
+        self.assertIn("serve --port PORT", result.stderr)
+        self.assertNotIn("/#", result.stdout)
+
+
 class SessionTests(DashboardCase):
     def setUp(self):
         super().setUp()
         self.row = self.reg.register(self.repo, "HEAD~")
         self.path = "/api/reviews/" + self.row["id"]
-        self.server = Dashboard(self.reg)
+        self.server = Dashboard(self.reg, port=0)
         self.thread = Thread(target=self.server.run)
         self.thread.start()
         self.addCleanup(self.stop)
@@ -475,7 +539,7 @@ class SessionTests(DashboardCase):
         self.assertEqual(self.fetch(self.path + "/view")[0], 200)
 
     def test_idle_shutdown_does_not_dismiss_records(self):
-        self.server.active = 0
+        self.server.active = time.monotonic() - IDLE_SECONDS
         self.thread.join(timeout=3)
         self.assertFalse(self.thread.is_alive())
         self.assertEqual(self.reg.public()[0]["id"], self.row["id"])

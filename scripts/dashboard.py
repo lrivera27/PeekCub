@@ -1,5 +1,6 @@
 """Run the private dashboard, or register this worktree once with 'add'."""
 import argparse
+import errno
 import hmac
 from http.server import BaseHTTPRequestHandler
 import json
@@ -21,6 +22,17 @@ from live_git import scan
 from local_git import ReviewError
 
 IDLE_SECONDS = 300
+DEFAULT_PORT = 17643
+
+
+def port_number(value):
+    try:
+        port = int(value)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be an integer from 0 to 65535")
+    return port
 
 
 class Dashboard(ThreadingMixIn, TCPServer):
@@ -28,8 +40,10 @@ class Dashboard(ThreadingMixIn, TCPServer):
     request_queue_size = 16
     daemon_threads = False
     timeout = 1
+    # Rebind after a restart on Unix without weakening Windows exclusive binding.
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
-    def __init__(self, registry):
+    def __init__(self, registry, port=DEFAULT_PORT):
         self.registry = registry
         self.shell = b"<!doctype html>\n" + render(None, dashboard=True)
         self.token = secrets.token_urlsafe(32)
@@ -40,7 +54,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.cache = {}
         self.hints = {}
         self.stopping = threading.Event()
-        super().__init__(("127.0.0.1", 0), Request)
+        super().__init__(("127.0.0.1", port), Request)
         self.authority = "127.0.0.1:" + str(self.server_address[1])
         self.origin = "http://" + self.authority
 
@@ -177,7 +191,9 @@ class Request(BaseHTTPRequestHandler):
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = cli.add_subparsers(dest="action")
-    actions.add_parser("serve", help="Show the private URL and run in this terminal")
+    serve = actions.add_parser("serve", help="Show the private URL and run in this terminal", allow_abbrev=False)
+    serve.add_argument("--port", type=port_number, default=DEFAULT_PORT,
+                       help=f"Local port (default {DEFAULT_PORT}; 0 chooses a free port)")
     plan = actions.add_parser("propose", help="Register a proposed signature tree from stdin")
     plan.add_argument("title", help="Reuse checkout, branch, base and title to revise a proposal")
     plan.add_argument("--base", help="Local commit for existing signatures (default HEAD)")
@@ -200,7 +216,19 @@ def main():
                                        read_map() if args.map else None, live_map=args.live_map, title=args.title)
             print("Registered", record["id"][:8], "from", record["base"][:10])
         else:
-            with Dashboard(registry) as server:
+            port = getattr(args, "port", DEFAULT_PORT)
+            try:
+                server = Dashboard(registry, port)
+            except OSError as exc:
+                if exc.errno not in (errno.EADDRINUSE, errno.EACCES,
+                                     getattr(errno, "WSAEADDRINUSE", 10048),
+                                     getattr(errno, "WSAEACCES", 10013)):
+                    raise
+                raise ReviewError(
+                    f"Cannot listen on 127.0.0.1:{port}. If PeekCub is already running, "
+                    "use its private link or stop it first. For a separate instance, use serve --port PORT."
+                ) from exc
+            with server:
                 print("PeekCub - Open this private link locally", flush=True)
                 print(server.origin + "/#" + server.token, flush=True)
                 print("Ctrl+C stops the dashboard. It closes after five minutes without a client.", flush=True)

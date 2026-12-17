@@ -85,7 +85,7 @@ class FullReviewTests(DashboardCase):
             self.assertEqual(errors, [])
             # Exercise the actual live dashboard as well as the standalone file.
             self.reg.register(self.repo, "HEAD~", live_map=True)
-            server = Dashboard(self.reg)
+            server = Dashboard(self.reg, port=0)
             thread = Thread(target=server.run)
             thread.start()
             try:
@@ -158,7 +158,7 @@ class FullReviewTests(DashboardCase):
         self.reg.register(self.repo, live_map=True)
         changed = source.replace(": str", ": bytes")
         self.file("wide.py", changed)
-        server = Dashboard(self.reg)
+        server = Dashboard(self.reg, port=0)
         thread = Thread(target=server.run)
         thread.start()
         try:
