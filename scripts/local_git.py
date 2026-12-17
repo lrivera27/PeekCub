@@ -1,5 +1,6 @@
 """Read two local commits and publish one private preview in the same checkout."""
 import os
+from hashlib import sha256
 from pathlib import Path
 import re
 import shutil
@@ -25,19 +26,26 @@ def link(entry):
     )
 
 
-def local_repo():
-    root = Path.cwd()
+def local_directory(root):
+    """Reject remote drives and links before following any supplied directory."""
+    if not root.is_absolute() or ".." in root.parts:
+        raise ReviewError("Use an absolute local directory.")
     if os.name == "nt":
         import ctypes
         if sys.version_info < (3, 13):
             raise ReviewError("Private Windows previews require Python 3.13 or newer.")
-        if root.drive.startswith("\\\\") or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3:
+        if (root.drive.startswith("\\\\") or any(":" in s or s.endswith((" ", ".")) for s in root.parts[1:])
+                or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3):
             raise ReviewError("Use a local fixed drive.")
-    store = root / ".git"
-    for path in [*root.parents, root, store]:
+    for path in [*reversed(root.parents), root]:
         entry = path.lstat()
         if link(entry) or not stat.S_ISDIR(entry.st_mode):
-            raise ReviewError("Run at the root of a local checkout with its own .git directory.")
+            raise ReviewError("Use a local directory without links.")
+
+
+def local_repo():
+    store = Path.cwd() / ".git"
+    local_directory(store)
     return store
 
 
@@ -52,45 +60,77 @@ def git_environment():
 
 
 class Repository:
-    def __init__(self, store):
+    def __init__(self, store, *, root=None, common=None, live=False, memo=None):
         self.store = store
+        self.root = root or store.parent
+        common = common or store
         self.remaining = MAX_INPUT
         self.lines_left = MAX_LINES
+        self.options = []
+        self.working = live
         self.git = shutil.which("git")
-        if not self.git or Path(self.git).resolve().is_relative_to(store.parent):
+        if not self.git or any(Path(self.git).resolve().is_relative_to(p)
+                               for p in (self.root, common.parent)):
             raise ReviewError("Use an installed Git outside the checkout.")
+        self.git = str(Path(self.git).resolve())
         if os.name == "nt" and Path(self.git).suffix.lower() != ".exe":
             raise ReviewError("Use the installed Git executable.")
-        for name in ("objects", "objects/info", "objects/pack", "refs", "HEAD", "config",
-                     "config.worktree", "packed-refs", "info", "info/attributes"):
-            path = store / name
-            if os.path.lexists(path) and link(path.lstat()):
-                raise ReviewError("Linked Git metadata is unsupported.")
+        for directory in {store, common}:
+            for name in ("objects", "objects/info", "objects/pack", "refs", "HEAD", "config",
+                         "config.worktree", "packed-refs", "info", "info/attributes",
+                         "info/exclude", "commondir", "index"):
+                path = directory / name
+                if os.path.lexists(path) and link(path.lstat()):
+                    raise ReviewError("Linked Git metadata is unsupported.")
         # Refuse alternate object stores and config includes before running Git.
         for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
-            if os.path.lexists(store / name):
+            if os.path.lexists(common / name):
                 raise ReviewError("Use a self-contained checkout.")
-        for path in (store / "config", store / "config.worktree"):
+        config_id = sha256()
+        for path in dict.fromkeys((common / "config", common / "config.worktree", store / "config.worktree")):
             if not path.exists():
                 continue
             config = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
+            config_id.update(os.fsencode(path)+b"\0"+config+b"\0")
             if re.search(rb"(?im)^\s*\[\s*include(?:if)?\b", config):
                 raise ReviewError("A checkout with Git config includes is unsupported.")
             if re.search(rb"(?im)^\s*(?:partialclone(?:filter)?|promisor)\b", config):
                 raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
-        keys = self.read("config", "--local", "--no-includes", "--name-only", "-z", "--list")
-        if (any(k.lower().endswith((b".partialclone", b".promisor", b".partialclonefilter"))
-                for k in keys.split(b"\0")) or any((store / "objects/pack").glob("*.promisor"))):
+        # Amortize config parsing across live refreshes. Recheck actual config bytes
+        # every time and retain only validation flags, never config values or names.
+        if memo is None:
+            memo = {}
+        if memo.get("config") != config_id.digest():
+            keys = self.read("config", "--no-includes", "--name-only", "-z", "--list").lower().split(b"\0")
+            if any(k.endswith((b".partialclone", b".promisor", b".partialclonefilter")) for k in keys):
+                raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+            memo.clear()
+            memo.update(config=config_id.digest(), excludes=b"core.excludesfile" in keys,
+                        autocrlf=b"core.autocrlf" in keys,
+                        filters=any(k.startswith(b"filter.") and k.endswith((b".clean", b".process"))
+                                    for k in keys))
+        self.custom_excludes = memo["excludes"]
+        self.options.extend(("-c", "core.excludesFile=" + os.devnull))
+        if live and os.name == "nt" and not memo["autocrlf"]:
+            # Global config is isolated. Keep Windows checkouts from reporting every CRLF as an edit.
+            self.options.extend(("-c", "core.autocrlf=true"))
+        if any((common / "objects/pack").glob("*.promisor")):
             raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+        # Git can execute clean filters even when external diffs and textconv are off.
+        if live and memo["filters"]:
+            raise ReviewError("Live review unavailable with Git clean or process filters.")
 
     def read(self, *args):
+        # Keep commit-only diffs independent of unstaged and indexed .gitattributes.
+        cwd = self.root if self.working else self.store
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
-               "--work-tree=" + str(self.store.parent),
+               "--work-tree=" + str(self.root) if self.working else "--bare", "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
+               "-c", "core.untrackedCache=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
-               *args]
+               *self.options, *args]
         with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_environment()) as child:
+                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=cwd) as child:
             deadline = Timer(30, child.kill)
             deadline.start()
             try:
@@ -114,12 +154,17 @@ class Repository:
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def patch(self, base, head):
+    def patch(self, base, head, *, staged=False):
+        if staged:
+            refs = ("--cached", "--ignore-submodules=dirty", base)
+        elif head is None:
+            refs = ("--ignore-submodules=all", base)
+        else:
+            refs = ("--ignore-submodules=none", base, head)
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
         return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                          "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
-                         "--submodule=short",
-                         "--ignore-submodules=none", base, head, "--")
+                         "--submodule=short", *refs, "--")
 
     def source(self, commit, path):
         # Only explicitly mapped functions need unchanged lines. Read the blob in memory.

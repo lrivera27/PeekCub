@@ -14,11 +14,17 @@ from local_git import Repository, ReviewError, clear, local_repo, publish
 from snapshot import require, snapshot
 
 
-def render(model):
+def render(model, *, dashboard=False):
     assets = SCRIPTS.parent / "assets"
     html = (assets / "viewer.html").read_text(encoding="utf-8")
     css = (assets / "viewer.css").read_text(encoding="utf-8")
     js = (assets / "viewer.js").read_text(encoding="utf-8")
+    if dashboard:
+        panel = (assets / "dashboard.html").read_text(encoding="utf-8")
+        html = html.replace('data-mode="map">', 'data-mode="home">' + panel)
+        html = html.replace("connect-src 'none'", "connect-src 'self'")
+        css += (assets / "dashboard.css").read_text(encoding="utf-8")
+        js += (assets / "dashboard.js").read_text(encoding="utf-8")
     digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
     # Insert untrusted text last, as inert JSON. No source may end the script element.
     data = json.dumps(model, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")

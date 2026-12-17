@@ -1,22 +1,24 @@
 'use strict';
-const model = JSON.parse(document.getElementById('snapshot').textContent);
+let model = null, routes = [];
 const sources = new Map();
-for (const file of [...model.diff, ...model.context]) {
-  const pair = [Object.create(null), Object.create(null)];
-  for (const [a,b,left,right] of file.rows) {
-    if (a) pair[0][a] = left;
-    if (b) pair[1][b] = right ?? left;
+function indexSources(){
+  for (const file of [...model.diff, ...model.context]) {
+    const pair = [Object.create(null), Object.create(null)];
+    for (const [a,b,left,right] of file.rows) {
+      if (a) pair[0][a] = left;
+      if (b) pair[1][b] = right ?? left;
+    }
+    sources.set(file.path, pair);
   }
-  sources.set(file.path, pair);
-}
-for (const ref of Object.values(model.refs)) {
-  ref.versions.forEach((v,side) => {
-    if (!v) return;
-    const lines = sources.get(v.file)[side];
-    const signature = [];
-    for (let n=v.line; n<=v.sigEnd; n++) signature.push(lines[n].trim());
-    v.code = signature.join(' ');
-  });
+  for (const ref of Object.values(model.refs)) {
+    ref.versions.forEach((v,side) => {
+      if (!v) return;
+      const lines = sources.get(v.file)[side];
+      const signature = [];
+      for (let n=v.line; n<=v.sigEnd; n++) signature.push(lines[n].trim());
+      v.code = signature.join(' ');
+    });
+  }
 }
 const $=id=>document.getElementById(id);
 const el=(tag,cls='',text=null)=>{const x=document.createElement(tag);x.className=cls;if(text!=null)x.textContent=text;return x};
@@ -438,7 +440,7 @@ function highlight(animate){
     const chosen=trace===n;
     node.classList.toggle('selected',chosen);
     node.setAttribute('aria-pressed',String(chosen));
-    node.tabIndex=n===selected||info(n).helper?0:-1;
+    node.tabIndex=0;
   }
   for(const {g,d,n} of board.wires){
     const focus=lit.has(n);
@@ -541,36 +543,42 @@ window.addEventListener('resize',()=>{if(mode==='map'&&board){
 const reviews=new Map();
 let review=null,splitView=false,listOpen=innerWidth>=1700,readers=[],firstRows=[];
 function sectionAt(f,line){
-  return Math.max(0,f.sections.findLastIndex(([start])=>start<=line));
+  return f.rows[line]?.section??0;
 }
 function prepare(file){
   const groups=[],triple=[false,false];
   if(file.note){
     const row={text:[file.note,file.note],numbers:[null,null],literal:[false,false],ranges:[[],[]],changed:false};
-    return {...file,rows:[row],groups:[{start:0,end:0}],sections:[[0,0,file.note]]};
+    return {...file,rows:[row],groups:[{start:0,end:0}],sections:[[0,0,file.note]],edits:[{first:0,count:1}]};
   }
+  let section=0;
+  const edits=file.sections.map(()=>({first:0,count:0}));
   const rows=file.rows.map(([a,b,left,right],n)=>{
+    while(section+1<file.sections.length&&file.sections[section+1][0]<=n)section++;
+    if(n===file.sections[section][0])edits[section].first=groups.length;
     const changed=!a||!b||right!==undefined;
     const text=[a?left:null,b?right??left:null];
     if(changed){
-      if(!groups.length||n-groups.at(-1).end>1||sectionAt(file,n)!==sectionAt(file,groups.at(-1).end))groups.push({start:n,end:n});
+      if(!groups.length||n-groups.at(-1).end>1||!edits[section].count){
+        groups.push({start:n,end:n});
+        edits[section].count++;
+      }
       else groups.at(-1).end=n;
     }
     const literal=text.map((s,i)=>{
       if(s?.includes('"""')){triple[i]=!triple[i];return false}
       return triple[i];
     });
-    return {text,changed,numbers:[a||null,b||null],literal,ranges:changed?changes(...text):[[],[]]};
+    return {text,section,changed,numbers:[a||null,b||null],literal,ranges:changed?changes(...text):[[],[]]};
   });
-  return {...file,rows,groups};
+  return {...file,rows,groups,edits};
 }
 const currentFile=()=>review.files[review.file];
 function selectSection(index){
   const f=currentFile();
   review.section=index;
   review.line=f.sections[index][0];
-  const next=f.groups.findIndex(g=>g.end>=review.line);
-  review.group=next<0?f.groups.length-1:next;
+  review.group=Math.min(f.edits[index].first,f.groups.length-1);
 }
 function selectChange(index){
   review.line=null;
@@ -581,13 +589,53 @@ function stats(target,added,removed){
   target.replaceChildren(el('span','added','+'+added),el('span','removed','−'+removed));
 }
 function fileKind(f){return f.kind}
+function refreshDiff(next){
+  if(mode!=='diff'||!review||routes.length||next.routes.length)return false;
+  const path=currentFile().path,index=next.diff.findIndex(f=>f.path===path);
+  if(index<0||!currentFile().version||currentFile().version!==next.diff[index].version)return false;
+  // A change elsewhere should not disturb this selection, focus, scroll, or help dialog.
+  const old=new Map(review.files.map((f,i)=>[f.path,{file:f,seen:review.viewed.has(i)}]));
+  const viewed=new Set();
+  const files=next.diff.map((file,i)=>{
+    const previous=old.get(file.path);
+    if(previous&&previous.file.version===file.version){
+      if(previous.seen)viewed.add(i);
+      return previous.file;
+    }
+    return prepare(file);
+  });
+  reviews.clear();sources.clear();model=next;
+  Object.assign(review,{files,file:index,viewed});reviews.set(model,review);
+  $('diffMode').querySelector('.fullCount').textContent=files.length+' files';
+  $('filePosition').textContent=(index+1)+' / '+files.length;
+  $('meta').replaceChildren(...[model.labels[0],svgArrow(),model.labels[1]]);
+  for(const tag of $('sideNames').querySelectorAll('code')){
+    const heading=tag.parentElement.classList;
+    tag.textContent=heading.contains('before')?model.labels[0]:heading.contains('after')?model.labels[1]:model.labels.join('  →  ');
+  }
+  drawFileList();updateViewed();showPosition();
+  return true;
+}
 function openDiff(force,side=1){
   if(!reviews.has(model)){
     const files=model.diff.map(prepare);
     reviews.set(model,{files,file:0,group:0,source:-1,viewed:new Set()});
   }
   review=reviews.get(model);
-  if(force||review.source!==selected){
+  const resume=review.resume;
+  review.resume=null;
+  if(resume){
+    review.source=selected;
+    review.file=resume.index;
+    const f=currentFile();
+    const target=f.rows.findIndex(r=>r.numbers[resume.selectedSide]===resume.selectedLine);
+    selectSection(target>=0?sectionAt(f,target):Math.min(resume.section,f.sections.length-1));
+    if(target>=0){
+      const edit=f.groups.findIndex(g=>g.start<=target&&target<=g.end);
+      if(edit>=0)selectChange(edit);
+      else review.line=target;
+    }
+  }else if(force||review.source!==selected){
     const ref=diffRef(selected);
     review.source=selected;
     if(!ref){
@@ -601,6 +649,18 @@ function openDiff(force,side=1){
       if(start>=0)review.line=start;
     }
   }
+  drawFileList();
+  drawFile();
+  if(resume && !resume.fromMap){
+    const file=currentFile();
+    const index=file.rows.findIndex(r=>r.numbers[resume.side]===resume.number);
+    const view=readers[0];
+    const line=view.sides[resume.side]?.[index]??view.anchors[index];
+    const y=line&&Number.isFinite(resume.offset)?line.offsetTop+resume.offset:resume.top;
+    readers.forEach((v,i)=>v.scrollTo(resume.left[i]??0,y));
+  }
+}
+function drawFileList(){
   const list=$('changedFiles');list.replaceChildren();
   let plus=0,minus=0;
   for(const [i,file] of review.files.entries()){
@@ -616,7 +676,6 @@ function openDiff(force,side=1){
   stats($('overallStats'),plus,minus);
   $('fileCount').textContent=review.files.length+' files';
   toggleList(listOpen);
-  drawFile();
 }
 function updateViewed(){
   const seen=review.viewed,viewed=seen.has(review.file),total=review.files.length;
@@ -729,35 +788,54 @@ function drawFile(){
     const view=el('div','reader '+(unified?'unified':columns[i]));
     view.tabIndex=0;view.setAttribute('aria-label',label+' '+f.path);
     const table=el('div','lines');
+    view.anchors=[];
+    view.sides=[[],[]];
+    view.lines=[];
+    function appendLine(index,side){
+      const line=makeLine(f.rows[index],index,side,unified);
+      line.dataset.side=side;
+      view.sides[side][index]=line;
+      view.anchors[index]??=line;
+      view.lines.push(line);
+      table.append(line);
+    }
     if(fresh)table.classList.add('newFile');
     for(let p=0;p<layout.length;p++){
       const item=layout[p];
       if(typeof item!=='number'){table.append(renderGap(item));continue}
       const row=f.rows[item];
-      if(!unified||!row.changed)table.append(makeLine(row,item,i,unified));
+      if(!unified||!row.changed)appendLine(item,i);
       else{
         let end=p;
         while(typeof layout[end+1]==='number'&&f.rows[layout[end+1]].changed&&sectionAt(f,layout[end+1])===sectionAt(f,item))end++;
         for(const side of [1,0])for(let k=p;k<=end;k++){
           const j=layout[k];
-          if(f.rows[j].text[side]!==null)table.append(makeLine(f.rows[j],j,side,true));
+          if(f.rows[j].text[side]!==null)appendLine(j,side);
         }
         p=end;
       }
     }
     view.append(table);lower.append(view);return view;
   });
-  firstRows=f.groups.map(g=>readers[0].querySelector('[data-line="'+g.start+'"]'));
+  firstRows=f.groups.map(g=>readers[0].anchors[g.start]);
   for(const v of readers)v.onscroll=()=>{
     if(mode!=='diff'||!readers.includes(v))return;
     for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-v.scrollTop)>1)peer.scrollTop=v.scrollTop;
-    const y=v.scrollTop,here=v.querySelector('.current').offsetTop;
+    const y=v.scrollTop,here=v.current.offsetTop;
     if(here>=y-4&&here<y+v.clientHeight-8)return;
-    const pos=firstRows.findIndex(line=>line.offsetTop>y+v.clientHeight*.45);
-    const next=pos<0?firstRows.length-1:Math.max(0,pos-1);
+    const next=rowAt(firstRows,y+v.clientHeight*.45);
     if(next!==review.group){selectChange(next);showPosition()}
   };
   moveToChange();
+}
+function rowAt(lines,y){
+  let lo=0,hi=lines.length;
+  while(lo<hi){
+    const mid=(lo+hi)>>>1;
+    if(lines[mid].offsetTop<=y)lo=mid+1;
+    else hi=mid;
+  }
+  return Math.max(0,lo-1);
 }
 function showPosition(){
   const f=currentFile(),g=f.groups[review.group];
@@ -769,17 +847,22 @@ function showPosition(){
     $(id).title=(k<0?'↑  ':'↓  ')+label;
     $(id).setAttribute('aria-label',(k<0?'Previous section, ':'Next section, ')+label);
   }
-  const edits=f.groups.filter(change=>sectionAt(f,change.start)===review.section);
-  const position=review.line===null?'Edit '+(edits.indexOf(g)+1)+' / '+edits.length:edits.length+(edits.length===1?' edit':' edits');
+  const {first,count}=f.edits[review.section];
+  const position=review.line===null?'Edit '+(review.group-first+1)+' / '+count:count+(count===1?' edit':' edits');
   $('fileRange').textContent=f.note||f.sections[review.section][2]+'   ·   '+(f.kind==='D'?'Deleted file':f.kind==='A'?'New file':position);
+  if(f.noNewline){
+    const [before,after]=f.noNewline;
+    $('fileRange').append(' · No final newline '+(before&&after?'on either side':before?'before':'after'));
+  }
   for(const v of readers){
-    v.querySelectorAll('.current').forEach(e=>e.classList.remove('current'));
-    v.querySelector('[data-line="'+(review.line??g.start)+'"]')?.classList.add('current');
+    v.current?.classList.remove('current');
+    v.current=v.anchors[review.line??g.start];
+    v.current.classList.add('current');
   }
 }
 function moveToChange(){
   showPosition();
-  const anchor=readers[0].querySelector('.current');
+  const anchor=readers[0].current;
   let start=anchor;
   if(review.line===null){
     for(let i=0;i<3&&start.previousElementSibling&&Number(start.previousElementSibling.dataset.line)>=currentFile().sections[review.section][0];i++)start=start.previousElementSibling;
@@ -802,8 +885,8 @@ $('nextUnread').onclick=()=>{
 };
 $('fileBack').onclick=()=>stepFile(-1);$('fileNext').onclick=()=>stepFile(1);
 $('hunkBack').onclick=()=>stepSection(-1);$('hunkNext').onclick=()=>stepSection(1);
-$('sideBySide').onclick=()=>{splitView=true;drawFile()};
-$('oneSide').onclick=()=>{splitView=false;drawFile()};
+$('sideBySide').onclick=()=>{if(!splitView){splitView=true;drawFile()}};
+$('oneSide').onclick=()=>{if(splitView){splitView=false;drawFile()}};
 
 
 function switchTo(next,force=false,side=1){
@@ -822,8 +905,6 @@ function switchTo(next,force=false,side=1){
     if(expanded?.scroll)vp.scrollTo(...expanded.scroll);
   }else openDiff(force,side);
 }
-const routes=model.routes;
-for(const [i,p] of routes.entries())$('path').add(new Option(p.name,i));
 $('path').setAttribute('aria-label','Call path');
 function setRoute(i,view=mode){
   collapseBody();
@@ -832,7 +913,15 @@ function setRoute(i,view=mode){
   selected=route.focus;
   if(reviews.has(model))reviews.get(model).source=-1;
   switchTo(view,true);
-  if(view==='map'){toggleBody(route.focus,false);framePath()}
+  if(view==='map'){
+    if(board.zoom<.8){
+      board.zoom=.8;
+      board.x=25-board.buttons[route.focus].offsetLeft*board.zoom;
+      board.y=50-board.buttons[route.focus].offsetTop*board.zoom;
+      transform();
+    }
+    toggleBody(route.focus,false);framePath();
+  }
 }
 $('path').onchange=()=>{setRoute(Number($('path').value));$('path').blur()};
 $('mapMode').onclick=()=>{if(route&&mode!=='map')switchTo('map')};
@@ -843,7 +932,7 @@ $('aboutBtn').onclick=()=>{
   $('about').showModal();
 };
 document.addEventListener('keydown',e=>{
-  if(e.defaultPrevented||$('about').open||e.target.tagName==='SELECT'||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(!model||e.defaultPrevented||$('about').open||e.target.tagName==='SELECT'||e.ctrlKey||e.metaKey||e.altKey)return;
   if(mode==='map'){
     const k=e.key;
     if(k==='Escape'){clearTrace();return}
@@ -856,7 +945,7 @@ document.addEventListener('keydown',e=>{
     if(k==='Home'){e.preventDefault();fitAll();return}
     if(k==='+'||k==='='||k==='-'){e.preventDefault();scaleBy(k==='-'?1/1.2:1.2);return}
     if(!e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown')){
-      const down=k==='ArrowDown',targets=changesInView.length?changesInView:[route.focus],ids=down?targets:targets.slice().reverse();
+      const down=k==='ArrowDown',targets=visible.filter(i=>!info(i).context),ids=down?targets:targets.slice().reverse();
       const i=trace===null?ids[0]:ids.find(j=>down?j>selected:j<selected)??ids[0];
       e.preventDefault();choose(i,true);return;
     }
@@ -872,8 +961,81 @@ document.addEventListener('keydown',e=>{
     if(action){e.preventDefault();action()}
   }
 });
+function releaseReview(){
+  stopDrag();clearTimeout(clickTimer);
+  if($('about').open)$('about').close();
+  for(const id of ['path','nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
+                   'scope','fileName','question','activeNode','fileRange','meta'])$(id).replaceChildren();
+  sources.clear();cameras.clear();reviews.clear();
+  model=review=route=trace=expanded=board=null;
+  selected=0;readers=[];firstRows=[];visible=[];routes=[];
+  vp.classList.remove('reading');vp.scrollTo(0,0);
+  mode='home';document.body.dataset.mode=mode;
+}
+// Keep positions and digests only, never source text, between dashboard visits.
+function captureReview(){
+  if(!model)return null;
+  const saved={mode,splitView,listOpen,pathIndex:routes.indexOf(route),viewed:new Map()};
+  const progress=review??reviews.get(model);
+  if(progress)for(const i of progress.viewed){
+    const f=model.diff[i];
+    saved.viewed.set(f.path,f.version);
+  }
+  if(mode==='diff'){
+    const view=readers[0],top=view.scrollTop;
+    const anchor=view.lines[rowAt(view.lines,top)];
+    const nums=currentFile().rows[anchor.dataset.line].numbers;
+    const rendered=Number(anchor.dataset.side);
+    const side=nums[rendered]?rendered:1-rendered;
+    const chosen=currentFile().rows[review.line??currentFile().groups[review.group].start].numbers;
+    const selectedSide=chosen[0]?0:1;
+    saved.diff={path:currentFile().path,section:review.section,top,side,number:nums[side],
+      selectedSide,selectedLine:chosen[selectedSide],
+      left:readers.map(v=>v.scrollLeft),offset:top-anchor.offsetTop};
+  }else if(board){
+    const ref=diffRef(selected),v=ref.versions[1];
+    const file=model.diff.find(f=>f.path===v.file);
+    const edit=file?.rows.find(row=>{
+      const [a,b]=row;
+      if(a&&b&&row.length===3)return false;
+      const old=ref.versions[0];
+      return (b>=v.line&&b<=v.end)||(old&&old.file===v.file&&a>=old.line&&a<=old.end);
+    });
+    saved.diff={path:v.file,selectedSide:edit&&!edit[1]?0:1,
+      selectedLine:edit?(edit[1]||edit[0]):v.line,section:0,fromMap:true};
+    saved.map={x:board.x-vp.scrollLeft,y:board.y-vp.scrollTop,zoom:board.zoom,
+      selected,expanded:expanded?.n,fontSize:expanded?.fontSize};
+  }
+  return saved;
+}
+function loadReview(next,saved=null){
+  releaseReview();
+  model=next;routes=model.routes;
+  indexSources();
+  for(const [i,p] of routes.entries())$('path').add(new Option(p.name,i));
+  $('path').hidden=!routes.length;
+  $('mapMode').disabled=!routes.length;
+  splitView=saved?.splitView??false;listOpen=saved?.listOpen??(innerWidth>=1700);
+  if(saved){
+    const seen=new Set();
+    const index=model.diff.findIndex(f=>f.path===saved.diff?.path);
+    model.diff.forEach((f,i)=>{if(f.version&&saved.viewed.get(f.path)===f.version)seen.add(i)});
+    reviews.set(model,{files:model.diff.map(prepare),file:0,group:0,source:-1,viewed:seen,
+      resume:index<0||routes.length&&saved.diff?.fromMap?null:{...saved.diff,index}});
+  }
+  if(!routes.length){switchTo('diff',true);return}
+  setRoute(routes[saved?.pathIndex]?saved.pathIndex:0,saved?.mode==='diff'?'diff':'map');
+  if(saved?.map && saved.map.selected<model.steps.length){
+    const old=saved.map;
+    collapseBody();board.zoom=old.zoom;selected=old.selected;
+    if(old.expanded!==undefined){
+      toggleBody(old.expanded,false);
+      expanded.fontSize=old.fontSize;
+      layoutSignatures();
+    }else highlight(false);
+    positionView(old.x,old.y);
+  }
+}
 marks();
-$('path').hidden=!routes.length;
-$('mapMode').disabled=!routes.length;
-if(routes.length)setRoute(0);
-else switchTo('diff',true);
+const initial=JSON.parse($('snapshot').textContent);
+if(initial)loadReview(initial);

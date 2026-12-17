@@ -1,0 +1,26 @@
+<section id="dashboard" aria-label="Live reviews">
+  <div class="watchBar">
+    <h1><svg viewBox="0 0 32 30" class="cub" aria-hidden="true"><path d="M5 13C-3 8 3-3 10 6Q16 3 22 6C29-3 35 8 27 13C32 24 24 27 16 27S0 24 5 13Z"/><path d="M10 14h.1M22 14h.1M14 19h4l-2 1v2"/></svg>PeekCub</h1>
+    <span class="liveState" id="status" role="status">Connecting</span>
+    <button id="stopServer" type="button" title="Stop this local session and keep registrations">Stop server</button>
+  </div>
+  <div class="watchContent">
+    <div class="watchHeading">
+      <h2>Reviews<span id="total"></span></h2>
+      <span id="checked"></span>
+    </div>
+    <div id="watchList"></div>
+    <div id="emptyPanel" hidden>
+      <h3>No reviews yet</h3>
+      <p>Ask your agent to track a worktree with PeekCub, or run this from a checkout.</p>
+      <code>python -I -S -B &lt;skill&gt;/scripts/dashboard.py add</code>
+    </div>
+    <p id="watchNotice" role="status"></p>
+    <div id="watchLegend">Worktree includes saved tracked edits and named new files. Branch follows local commits. × stops tracking.</div>
+  </div>
+</section>
+<div id="liveBar">
+  <button type="button" id="backHome">← Reviews</button>
+  <span id="liveName"></span>
+  <span id="liveDetail" role="status"></span>
+</div>

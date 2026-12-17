@@ -23,7 +23,7 @@ FLOW = {"title": "Compute via normalize", "steps": [
 ]}
 
 
-class ReviewTests(unittest.TestCase):
+class RepoCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -57,6 +57,8 @@ class ReviewTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", subject)
 
+
+class ReviewTests(RepoCase):
     def run_cli(self, *args, data=None, ok=True, env=None):
         result = subprocess.run([sys.executable, "-I", "-S", "-B", str(CLI), *args],
                                 cwd=self.repo, env=env, capture_output=True,

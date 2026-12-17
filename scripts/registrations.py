@@ -1,0 +1,255 @@
+"""A private local directory with one small, atomic registration per review."""
+from contextlib import contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import tempfile
+import time
+
+from live_git import safe_path, scan, target
+from local_git import ReviewError, link, local_directory
+from snapshot import require
+
+RECORD_PREFIX = b'{"peekcub":"registration","format":1,'
+
+
+def windows_permissions(path):
+    """Read only the owner and DACL. Do not change existing Windows permissions."""
+    import ctypes
+    size = ctypes.c_ulong()
+    data = ctypes.create_string_buffer(65536)
+    # OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+    ok = ctypes.windll.advapi32.GetFileSecurityW(str(path), 5, data, len(data), ctypes.byref(size))
+    if not ok:
+        raise ReviewError("Cannot verify private dashboard access.")
+    return data.raw[:size.value]
+
+
+def default_directory():
+    if os.environ.get("PEEKCUB_HOME"):
+        return Path(os.environ["PEEKCUB_HOME"])
+    if os.name == "nt":
+        return Path(os.environ["LOCALAPPDATA"]) / "PeekCub"
+    return Path.home() / ".peekcub"
+
+
+def regular(path):
+    if os.path.lexists(path):
+        entry = path.lstat()
+        require(not link(entry) and stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1,
+                "Unsafe dashboard metadata.")
+
+
+def map_fields(spec):
+    # The registry stores coordinates and labels, never arbitrary extra agent fields.
+    paths = []
+    for group in spec:
+        fields = ("file", "name", "after", "before", "parent", "call", "beforeFile", "beforeName")
+        require(isinstance(group["title"], str) and len(group["title"]) <= 180
+                and group["title"].isprintable(), "Use a short one-line map title.")
+        steps = []
+        for source in group["steps"]:
+            step = {k: source[k] for k in fields if k in source}
+            if not step.get("before"):
+                step.pop("beforeFile", None)
+                step.pop("beforeName", None)
+            for field in ("name", "beforeName"):
+                if field in step:
+                    name = step[field]
+                    require(isinstance(name, str) and 0 < len(name) <= 180 and name.isprintable(),
+                            "Use a short function name.")
+            steps.append(step)
+        paths.append(dict(title=group["title"], steps=steps))
+    return paths
+
+
+class Registry:
+    def __init__(self, home=None):
+        self.home = home or default_directory()
+        local_directory(self.home.parent)
+        self.home.mkdir(mode=0o700, exist_ok=True)
+        local_directory(self.home)
+        if os.name == "nt":
+            # Compare to Python's own 0700 descriptor on this machine. Reject a
+            # pre-existing or inherited ACL rather than modifying the folder.
+            with tempfile.TemporaryDirectory(dir=self.home) as reference:
+                self.private_acl = windows_permissions(reference)
+            # SE_DACL_PROTECTED on the self-relative descriptor.
+            require(int.from_bytes(self.private_acl[2:4], "little") & 0x1000,
+                    "The dashboard needs a filesystem with private Windows permissions.")
+        with self.locked():
+            self.recover()
+
+    def verify_home(self):
+        local_directory(self.home)
+        if os.name == "nt":
+            require(windows_permissions(self.home) == self.private_acl,
+                    "Choose a new PEEKCUB_HOME so PeekCub can create it privately.")
+        else:
+            entry = self.home.stat()
+            require(entry.st_uid == os.getuid() and not entry.st_mode & 0o077,
+                    "Use a private dashboard directory.")
+
+    def recover(self):
+        # A writer can be killed between writing and publishing its record.
+        # Under the writer lock, remove only our own marked temporary files.
+        for item in self.home.glob(".peekcub-*.pending"):
+            if not re.fullmatch(r"\.peekcub-[a-f0-9]{32}\.pending", item.name):
+                continue
+            regular(item)
+            with item.open("rb") as file:
+                header = file.read(len(RECORD_PREFIX))
+            if header == RECORD_PREFIX:
+                item.unlink()
+
+    @contextmanager
+    def locked(self):
+        # OS locks are released on process exit. Hold only for the metadata mutation.
+        self.verify_home()
+        path = self.home / "registry.lock"
+        regular(path)
+        with path.open("a+b") as file:
+            if os.name == "nt":
+                import msvcrt
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+
+    def read(self, path):
+        regular(path)
+        with path.open("rb") as fp:
+            data = fp.read(131073)
+        require(len(data) <= 131072, "Registration is too large.")
+        record = json.loads(data)
+        require(record["peekcub"] == "registration" and record["format"] == 1 and isinstance(record["identity"], list)
+                and re.fullmatch("[0-9a-f]{32}", record["id"])
+                and re.fullmatch("[0-9a-f]{16}", record["revision"])
+                and re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", record["base"])
+                and isinstance(record["root"], str) and isinstance(record["store"], str)
+                and isinstance(record["project"], str) and isinstance(record["binding"], str)
+                and type(record["created"]) is int and isinstance(record["include"], list)
+                and (record["branch"] is None or isinstance(record["branch"], str)
+                     and not record["include"]), "Invalid dashboard registration.")
+        return record
+
+    def records(self):
+        self.verify_home()
+        for path in self.home.glob("review-*.json"):
+            if not re.fullmatch(r"review-[0-9a-f]{64}\.json", path.name):
+                continue
+            try:
+                yield path, self.read(path)
+            except (OSError, ReviewError, ValueError, KeyError, TypeError, RecursionError):
+                try:
+                    regular(path)
+                    entry = path.lstat()
+                except (OSError, ReviewError):
+                    continue
+                # Never follow paths from a damaged record. Allow dropping only
+                # this precise file via its own fresh, non-reusable identity.
+                stamp = str((path.name, entry.st_ino, entry.st_size, entry.st_mtime_ns))
+                yield path, dict(id=sha256(stamp.encode()).hexdigest()[:32], damaged=True,
+                                 project="Needs attention", created=entry.st_mtime_ns)
+
+    def public(self):
+        result = []
+        records = sorted(self.records(), key=lambda pair: pair[1]["created"])
+        roots = {}
+        for _, r in records:
+            if not r.get("damaged"):
+                project = Path(r["store"])
+                if project.parent.name == "worktrees":
+                    project = project.parent.parent
+                roots.setdefault(r["project"], set()).add(project.parent)
+                r["project_root"] = project.parent
+        for _, r in records:
+            if r.get("damaged"):
+                result.append(dict(id=r["id"], project=r["project"], group="broken", label="Unreadable registration",
+                                   kind="Unavailable", folder="", base="", included=0))
+                continue
+            project = r["project"]
+            others = roots[project] - {r["project_root"]}
+            if others:
+                parts = r["project_root"].parts
+                depth = 2
+                while depth < len(parts) and any(p.parts[-depth:] == parts[-depth:] for p in others):
+                    depth += 1
+                project = "/".join(parts[-depth:])
+            group = sha256(os.fsencode(r["project_root"])).hexdigest()[:16]
+            result.append(dict(id=r["id"], project=project, group=group, base=r["base"][:10],
+                               label=r["binding"] or "Detached HEAD", folder=Path(r["root"]).name,
+                               kind="Branch" if r["branch"] else "Worktree",
+                               included=len(r["include"])))
+        return result
+
+    def get(self, identity):
+        return next((r for _, r in self.records() if r["id"] == identity), None)
+
+    def dismiss(self, identity):
+        with self.locked():
+            self.recover()
+            for path, r in self.records():
+                if r["id"] == identity:
+                    path.unlink()
+                    return True
+        return False
+
+    def register(self, root, base=None, branch=None, include=(), spec=None):
+        require(not branch or not include, "A branch follows commits. Register a worktree for new files.")
+        for path in include:
+            safe_path(path)
+        repo, binding, tip = target(root, branch)
+        key = json.dumps([os.path.normcase(repo.root), branch, binding]).encode()
+        path = self.home / ("review-" + sha256(key).hexdigest() + ".json")
+        require(len(include) <= 64, "Select up to 64 new files.")
+        self.verify_home()
+        try:
+            prior = self.read(path) if path.exists() else None
+        except (ReviewError, ValueError, KeyError, TypeError, RecursionError):
+            raise ReviewError("Dismiss the unreadable dashboard registration before registering again.")
+        if prior:
+            require(prior["store"] == str(repo.store) and prior["identity"] == repo.checkout.identity(),
+                    "Dismiss the moved or replaced checkout before registering it again.")
+            if base:
+                require(repo.commit(base) == prior["base"], "Base already pinned. Dismiss to change it.")
+            if not spec and not include:
+                return prior
+            record = dict(prior)
+        else:
+            record = dict(peekcub="registration", format=1, id=secrets.token_hex(16), created=time.time_ns(),
+                          project=repo.checkout.common.parent.name, root=str(repo.root),
+                          store=str(repo.store), identity=repo.checkout.identity(), branch=branch, binding=binding,
+                          base=repo.commit(base) if base else tip, include=[])
+        record["include"] = sorted(set(record["include"]).union(include))
+        require(len(record["include"]) <= 64, "Select up to 64 new files.")
+        if spec:
+            record["map"] = map_fields(spec)
+            record["mapped"] = scan(record, attach=True)["version"]
+        record["revision"] = secrets.token_hex(8)
+        data = json.dumps(record, allow_nan=False, separators=(",", ":")).encode()
+        require(len(data) <= 131072, "Registration is too large.")
+        with self.locked():
+            self.recover()
+            current = self.read(path) if path.exists() else None
+            if current != prior:
+                if current and not prior and not spec and not include:
+                    return current
+                raise ReviewError("Registration changed concurrently. Check the dashboard.")
+            item = self.home / (".peekcub-" + secrets.token_hex(16) + ".pending")
+            stage = item.open("xb")
+            try:
+                with stage:
+                    stage.write(data)
+                    stage.flush()
+                    os.fsync(stage.fileno())
+                os.replace(item, path)
+            finally:
+                item.unlink(missing_ok=True)
+        return record

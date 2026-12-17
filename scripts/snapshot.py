@@ -18,16 +18,32 @@ def parse_patch(raw):
     metadata, sep, patch = raw.partition(b"\0\0")
     fields = metadata.split(b"\0")
     parts = re.split(rb"(?m)^diff --git ", patch)[1:]
-    require(sep and len(fields) == len(parts) * 2, "Unexpected Git patch format.")
+    # A type change is one raw record but Git renders a deletion and an addition.
+    require(sep and len(fields) % 2 == 0 and
+            len(parts) == len(fields)//2 + sum(h.endswith(b" T") for h in fields[::2]),
+            "Unexpected Git patch format.")
     files = {}
-    for header, path, part in zip(fields[::2], fields[1::2], parts):
+    patches = iter(parts)
+    for header, path in zip(fields[::2], fields[1::2]):
+        part = next(patches)
         path = path.decode("utf-8")
         old_mode, new_mode, _, _, status = header[1:].split()
+        if status == b"T":
+            next(patches)
         hunks = []
         note = None
+        missing_newline = [False, False]
         if {old_mode, new_mode} - {b"100644", b"100755", b"000000"}:
             note = "Link or submodule · content omitted"
+        elif b"\0" in part:
+            note = "Binary content omitted"
         else:
+            try:
+                part.decode("utf-8")
+            except UnicodeDecodeError:
+                files[path] = dict(path=path, kind=status.decode("ascii"),
+                                   hunks=[], note="Non-UTF-8 content omitted")
+                continue
             for chunk in re.split(rb"(?m)^@@ ", part)[1:]:
                 label, _, body = chunk.partition(b"\n")
                 match = re.match(rb"-(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", label)
@@ -36,15 +52,20 @@ def parse_patch(raw):
                 # Git numbers empty ranges by the preceding line.
                 start = (a + (removed == 0), b + (added == 0))
                 rows = [[], []]
+                side = None
                 for line in body.split(b"\n"):
                     if line.startswith((b"+", b"-")):
                         side = 1 if line.startswith(b"+") else 0
                         rows[side].append(line[1:].removesuffix(b"\r").decode("utf-8"))
+                    elif line.startswith(b"\\ ") and side is not None:
+                        missing_newline[side] = True
                 require([len(x) for x in rows] == [removed, added], "Git hunk size mismatch.")
                 hunks.append((start, rows))
             if not hunks:
                 note = "Binary content omitted" if b"Binary files " in part else "Empty file or mode change"
         files[path] = dict(path=path, kind=status.decode("ascii"), hunks=hunks, note=note)
+        if any(missing_newline):
+            files[path]["noNewline"] = missing_newline
     return files
 
 
@@ -199,10 +220,17 @@ def project(file, kept):
 def snapshot(repo, base, head, spec):
     commits = (repo.commit(base), repo.commit(head))
     files = parse_patch(repo.patch(*commits))
+    return build_model(repo, commits, files, spec)
+
+
+def build_model(repo, commits, files, spec):
     selected = defaultdict(lambda: [{}, {}])
     refs, routes = add_maps(spec, files, repo, commits, selected)
     diff = [project(f, selected[path]) for path, f in files.items()]
+    for file in diff:
+        if "noNewline" in files[file["path"]]:
+            file["noNewline"] = files[file["path"]]["noNewline"]
     context = [project(dict(path=p, hunks=[], kind="=", note=None), spans)
                for p, spans in selected.items() if p not in files]
-    return dict(labels=[x[:10] for x in commits], diff=diff, context=context,
+    return dict(labels=[x[:10] if x else "Working tree" for x in commits], diff=diff, context=context,
                 refs=refs, routes=routes)
