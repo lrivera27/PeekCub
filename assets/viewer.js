@@ -283,7 +283,8 @@ function layoutSignatures(){
   nodes.querySelectorAll('.junction,#inlineBody').forEach(node=>node.remove());
   board.wires=[];board.labels=[];board.body=null;
   let bottom=0;
-  function visit(n,x,end,parent=null){
+  function visit(n,depth,end,parent=null){
+    const x=depth*117;
     const r=info(n),button=board.buttons[n];
     const h=button.offsetHeight,head=pos(x,bottom+h/2,r.helper?7:r.changed?17:9);
     setPos(button,head.x,head.y);board.labels.push({node:button,n,c:head});
@@ -300,9 +301,8 @@ function layoutSignatures(){
     }
     let spot=head;
     for(const i of board.children[n]){
-      const delta=info(i).helper?86:117;
       bottom+=info(i).helper?6:13;
-      const tail=visit(i,x+delta,end,spot);
+      const tail=visit(i,depth+1,end,spot);
       if(board.labels.length===end)continue;
       bottom=Math.max(bottom+6,tail.y+tail.r+20);
       spot=pos(x,bottom,6);
