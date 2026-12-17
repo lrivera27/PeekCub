@@ -38,7 +38,10 @@ def render(model, *, dashboard=False):
 def read_map():
     data = sys.stdin.buffer.read(65537)
     require(len(data) <= 65536, "Map instructions exceed 64 KiB.")
-    spec = json.loads(data)
+    text = data.decode("utf-8-sig").replace("\r\n", "\n").strip("\n")
+    if text.lstrip().startswith("#"):
+        return text
+    spec = json.loads(text)
     groups = [spec] if isinstance(spec, dict) else spec
     require(isinstance(groups, list) and groups and
             all(isinstance(g, dict) and isinstance(g.get("steps"), list) for g in groups) and
@@ -50,7 +53,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("base", nargs="?", help="Local base revision")
     parser.add_argument("head", nargs="?", help="Local head revision (default HEAD)")
-    parser.add_argument("--map", action="store_true", help="Read call paths as JSON on stdin")
+    parser.add_argument("--map", action="store_true", help="Read a named outline or JSON call paths from stdin")
     parser.add_argument("--propose", metavar="TITLE", help="Preview proposed signatures from stdin at BASE")
     parser.add_argument("--clear", action="store_true", help="Remove this checkout's preview and interrupted writes")
     args = parser.parse_args()

@@ -27,6 +27,7 @@ class Function:
     last: int
     calls: list
     scope: int = 0
+    owner: str = ""
 
     def span(self):
         return [self.first, self.signature, self.last]
@@ -75,7 +76,8 @@ def python_functions(text, lines):
                         calls.append((name.end_lineno, name.col_offset, name.attr))
                 todo.extend(ast.iter_child_nodes(child))
             yield Function(node.name, node.lineno, end, node.end_lineno,
-                           [(line, name) for line, _, name in sorted(calls) if name not in local])
+                           [(line, name) for line, _, name in sorted(calls) if name not in local],
+                           owner=scope.name if scope is not root else "")
 
 
 VB_HEAD = re.compile(r"^\s*(?:(?:Public|Private|Protected|Friend|Shared|Overloads|Overrides|Overridable|"
@@ -103,10 +105,12 @@ def calls(lines, first, begin, end, *, ignore_case=False):
 
 def vb_functions(text):
     clean = VB_IGNORE.sub("", text).split("\n")
-    pending, scope = None, 0
+    pending, scope, owner = None, 0, ""
     for i, line in enumerate(clean, 1):
         if re.search(r"^\s*(?:(?:Public|Private|Friend|Partial|Protected|End)\s+)*(?:Class|Module|Structure)\b", line, re.I):
             scope = i
+            match = re.search(r"\b(?:Class|Module|Structure)\s+(\w+)", line, re.I)
+            owner = match[1] if match else ""
             pending = None
             continue
         head = VB_HEAD.match(line)
@@ -124,7 +128,7 @@ def vb_functions(text):
         if end:
             kind, name, start = pending
             if sig and sig < i and end[1].lower() == kind:
-                yield Function(name, start, sig, i, calls(clean, start, sig, i-1, ignore_case=True), scope)
+                yield Function(name, start, sig, i, calls(clean, start, sig, i-1, ignore_case=True), scope, owner)
             pending = None
 
 
@@ -133,14 +137,15 @@ CONTROL = {"if", "catch", "for", "foreach", "while", "switch", "lock", "using", 
            "class", "record", "struct", "interface", "enum", "namespace"}
 HEAD = re.compile(r"(?<![\w$])([a-zA-Z_$][\w$]*)(?:<[^;{}()]{1,120}>)?\s*\(")
 ARROW = re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s+)?\(")
-BLOCK = re.compile(r"\s*+(?:(?:(?:->|:)\s*+[^;{}=\n]{1,160}|=>)\s*+)?\{")
+BLOCK = re.compile(r"\s*+(?:(?:(?:->|:)\s*+[^;{}=\n]{1,160}|=>|where\s+\w+\s*:[^;{}=]{1,240})\s*+)?\{")
+TYPE = re.compile(r"\b(?:class|struct|interface|record(?:\s+(?:class|struct))?)\s+([\w$]+)")
 
 
 def brace_functions(text):
     from bisect import bisect_right
 
     clean = IGNORE.sub(lambda m: "\n"*m[0].count("\n"), text)
-    pairs, scopes, stack = {}, {}, []
+    pairs, scopes, stack, owners = {}, {}, [], {}
     for mark in re.finditer(r"[{}()]", clean):
         if mark[0] in "({":
             stack.append((mark[0], mark.start()))
@@ -185,7 +190,13 @@ def brace_functions(text):
             continue
         if lines[sig-1].strip() == "{":
             sig -= 1
-        yield Function(match[1], number, sig, last, calls(lines, number, sig, last-1), scopes.get(left, 0))
+        scope = scopes.get(left, 0)
+        if scope and scope not in owners:
+            header = clean[max(0, scope-4097):scope-1]
+            start = max(header.rfind(c) for c in ";{}")
+            owner = TYPE.search(header, start+1)
+            owners[scope] = owner[1] if owner else ""
+        yield Function(match[1], number, sig, last, calls(lines, number, sig, last-1), scope, owners.get(scope, ""))
 
 
 def declarations(lines, ext):
@@ -326,9 +337,19 @@ def automatic_model(repo, commits, files):
     model = build_model(reader, commits, files, groups, sources=sources)
     if groups:
         model["automatic"] = True
-        for ref in model["refs"].values():
-            ref["key"] = sha256((ref["file"]+"\0"+ref["method"]).encode()).hexdigest()[:24]
+        track_edits(model, sources)
+    return model
+
+
+def track_edits(model, sources):
+    """Identify a visible declaration independently of its line numbers."""
+    for route in model["routes"]:
+        for i, (_, key) in enumerate(route["steps"]):
+            ref = model["refs"][key]
+            identity = ref["file"]+"\0"+ref["method"]
+            if model.get("named"):
+                identity += "\0"+route["title"]+"\0"+str(i)
+            ref["key"] = sha256(identity.encode()).hexdigest()[:24]
             v = ref["versions"][1]
             lines = sources[1, ref["file"]][v["line"]-1:v["end"]]
             ref["stamp"] = sha256("\n".join(lines).encode()).hexdigest()[:24]
-    return model

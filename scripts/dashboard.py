@@ -186,7 +186,7 @@ def main():
     add.add_argument("--title", help="Name or rename this review without changing its Git target")
     add.add_argument("--branch", help="Follow local branch commits instead of working files")
     add.add_argument("--include", action="append", default=[], help="An exact, non-ignored new file")
-    add.add_argument("--map", action="store_true", help="Attach a signature map from stdin")
+    add.add_argument("--map", action="store_true", help="Read a named outline or JSON call paths from stdin")
     add.add_argument("--live-map", action="store_true",
                      help="Infer calls in changed files on save. Includes whole functions and nearby callers.")
     args = cli.parse_args()

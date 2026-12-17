@@ -20,7 +20,9 @@ Replace `TASK` with a short title describing the change, such as “Prevent dupl
 
 ## During review
 
-Saved tracked files and commits refresh locally. The map shows all inferred paths together, grouped by file, with up to two neighbors per path. Use a [verified map](references/map.md) for named flows across files. Other edits still appear in the diff. The saved diff can differ from the index. Custom ignores may skip new files.
+Saved files and commits refresh locally. Calls within changed files are inferred automatically. For requested flows, approved designs or calls across files, pipe a [named outline](references/map.md) to the same registration with `--map` once the calls exist. Reuse the flow names. PeekCub follows line shifts. Reserve JSON for unresolved cases.
+
+Other edits appear in the diff. The saved diff can differ from the index. Custom ignores may skip new files.
 
 The user runs `python -I -S -B "<skill>/scripts/dashboard.py"`. Keep the private terminal link out of chat. It grants access to every registered review. For isolation, use the same new local `PEEKCUB_HOME` for server and agents. Stop, Ctrl+C or five idle minutes ends the session. Close tabs too. × dismisses a row.
 

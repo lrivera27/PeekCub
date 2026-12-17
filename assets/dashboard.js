@@ -15,6 +15,7 @@
 
   function message(text, alert=false) {
     $('liveDetail').textContent = text;
+    $('liveDetail').title = text;
     $('liveDetail').dataset.alert = alert ? 'yes' : 'no';
   }
 
@@ -189,6 +190,7 @@
       else if (proposal) message('Proposed · '+row.base.slice(0,7));
       else if (s.indexOnly)message('Staged only · Worktree matches base',true);
       else if (s.skipped)message('Named files skipped · Custom ignores',true);
+      else if (model.mapIssue)message(model.mapIssue,true);
       else if (model.automatic)message(s.staged?s.staged+' staged · Saved files · Inferred map':'Live · Inferred map');
       else if (s.staged)message(s.staged+' staged · Showing saved files only'+(s.stale?' · Map outdated':''),true);
       else if (s.liveMap&&!model.routes.length)message('Live diff · No matching functions');
@@ -223,11 +225,11 @@
         const prior=opening?null:model;
         const previous=opening?row.saved:captureReview();
         if(previous && row.visible!==summary.version){
-          if(!snapshot.automatic||!previous.map?.key)previous.map=null;
+          if(!(snapshot.automatic||snapshot.named)||!previous.map?.key)previous.map=null;
           if(snapshot.liveMap&&snapshot.routes.length&&!model?.routes.length&&!opening)previous.mode='map';
         }
         loadReview(snapshot,previous);
-        if(!opening&&snapshot.automatic)highlightUpdates(prior);
+        if(!opening&&(snapshot.automatic||snapshot.named))highlightUpdates(prior);
       }
       row.visible = summary.version;
       update(row,summary);

@@ -12,6 +12,7 @@ import time
 
 from live_git import Checkout, LiveRepo, safe_path, scan, target
 from local_git import ReviewError, link, local_directory
+from named_map import parse_outline
 from proposal import proposal, validate_plan, validate_title
 from snapshot import require
 
@@ -144,6 +145,9 @@ class Registry:
             require(record["branch"] is None and not record["include"], "Invalid proposal.")
         else:
             require("proposal" not in record, "Invalid review.")
+            if "outline" in record:
+                require("map" not in record and "mapped" not in record, "Conflicting map formats.")
+                parse_outline(record["outline"])
             if "title" in record:
                 validate_title(record["title"])
         return record
@@ -269,7 +273,14 @@ class Registry:
         if live_map:
             record["liveMap"] = True
         require(len(record["include"]) <= 64, "Select up to 64 new files.")
-        if spec:
+        if isinstance(spec, str):
+            parse_outline(spec)
+            record.pop("map", None)
+            record.pop("mapped", None)
+            record["outline"] = spec
+            scan(record, attach=True)
+        elif spec:
+            record.pop("outline", None)
             record["map"] = map_fields(spec)
             record["mapped"] = scan(record, attach=True)["version"]
         if prior == record:

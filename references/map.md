@@ -1,6 +1,30 @@
-# Verified call paths
+# Named call flows
 
-Use this when requested or to show precise calls that local inference missed, including across files. Append `--map` to the same registration or one-off command once the changes exist. Pipe JSON on stdin. Use exact names, repository-relative paths and 1-based inclusive whole-function ranges. For multiline declarations use `[first, signatureEnd, last]`. Omit `before` for new functions. For a move or rename, add `beforeFile` or `beforeName`.
+Once the code exists, pipe a UTF-8 outline to `--map`. Use the same worktree or repeat the branch option. For a one-off, use `peekcub.py BASE HEAD --map`.
+
+```powershell
+@'
+# Save an order
+orders.save
+  validate
+  store.write
+
+# Cancel an order
+orders.cancel
+  store.remove
+'@ | python -I -S -B "<skill>/scripts/dashboard.py" add --map
+```
+
+- Use one root per heading. Indent each call by two spaces in source order. Include at least one changed function per flow.
+- Use `Owner.method` or `fileStem.function` across files. A bare child resolves in its caller’s file. Name new files with `--include` as usual.
+- For moves or renames, write `old.save -> orders.persist`. For repeated calls, `store.write[2]` selects the second matching site in that caller.
+- Check the calls yourself. PeekCub matches source and order without running code. If a name or call is ambiguous, clarify the flagged line or use verified coordinates. Never guess.
+
+The dashboard rechecks names after saves. If a flow stops matching, its warning stays alongside the remaining flows and diff until it resolves. Resend the full outline only to change it. The limit is 128 steps and 64 KiB.
+
+## Explicit coordinates
+
+For unsupported syntax or overloads, pipe JSON to the same `--map` command. Use repository-relative paths and 1-based inclusive whole-function ranges. For multiline declarations use `[first, signatureEnd, last]`. Omit `before` for new functions. Use `beforeFile` and `beforeName` for moves and renames.
 
 ```json
 {"title":"Save validates before writing","steps":[
@@ -9,4 +33,4 @@ Use this when requested or to show precise calls that local inference missed, in
 ]}
 ```
 
-List verified calls in order. `parent` indexes an earlier step from zero. `call` gives its new call-site line. For multiple flows, pass an array of these objects. Name each by its goal and restart parent indexes at zero. All flows appear together. Omit `--map` when unsure or if validation fails. Later edits revert to local inference for live maps.
+`parent` indexes an earlier step from zero. `call` is the new call-site line. Use an array for multiple flows. Coordinates apply only to that diff. On further edits, `--live-map` resumes inference.

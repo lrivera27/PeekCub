@@ -1111,7 +1111,7 @@ function captureReview(){
       selectedLine:edit?(edit[1]||edit[0]):v.line,section:0,fromMap:true};
     saved.map={x:board.x-vp.scrollLeft,y:board.y-vp.scrollTop,zoom:board.zoom,
       selected,expanded:expanded?.n,fontSize:expanded?.fontSize};
-    if(model.automatic){
+    if(model.automatic||model.named){
       const button=board.buttons[selected];
       Object.assign(saved.map,{key:info(selected).key,focusKey:info(model.steps[selected][2]).key,
         fit:board.fit&&!expanded&&!vp.scrollLeft&&!vp.scrollTop,overview:board.overview,

@@ -220,6 +220,9 @@ def project(file, kept):
 def snapshot(repo, base, head, spec):
     commits = (repo.commit(base), repo.commit(head))
     files = parse_patch(repo.patch(*commits))
+    if isinstance(spec, str):
+        from named_map import named_model
+        return named_model(repo, commits, files, spec)
     return build_model(repo, commits, files, spec)
 
 

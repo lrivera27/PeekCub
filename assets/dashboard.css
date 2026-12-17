@@ -57,7 +57,7 @@ body[data-mode=waiting] :is(header.bar,main),body:not([data-mode=waiting]) #wait
 #liveBar{height:34px;flex:none;gap:16px;padding:0 var(--side);background:#172a39;border-bottom:1px solid #304b60;color:#cae6ff}
 #backHome{font-size:13px;flex:none;padding:4px 0;color:#9bd2ff}
 #liveName{font:13px var(--mono)}
-#liveDetail{margin-left:auto;flex:none}
+#liveDetail{margin-left:auto;flex:none;max-width:70%;white-space:nowrap;overflow:auto;scrollbar-width:thin}
 @media(max-width:740px){
   .watchOpen{padding-left:10px;gap:9px}
   .watchOpen .revision{display:none}
