@@ -132,6 +132,13 @@ function svg(tag,attrs,parent=edges){
 
 let route,changesInView=[];
 function selectable(node,n){
+  if(model.proposal){
+    node.onclick=e=>{
+      if(e.detail&&(blockClick||e.detail>1))return;
+      if(trace===n)clearTrace();else choose(n);
+    };
+    return;
+  }
   node.onclick=e=>{
     if(e.detail&&blockClick)return;
     if(e.detail>1)return;
@@ -198,14 +205,14 @@ function renderSignature(n){
   group.append(signatureLine(b.code,mode==='same'?'context':'after',diff[1]));
   if(r.changed){
     const old=signatureLine(a.code,'before',diff[0]);
-    old.title='Click for inline changes · Double-click for '+base(a.file)+' in the diff';
+    old.title=model.proposal?'Current · '+r.source:'Click for inline changes · Double-click for '+base(a.file)+' in the diff';
     group.append(old);
   }
   item.append(group);
   const status=r.helper?'New helper':r.changed?'Changed signature':r.edited?'Body changed':'Unchanged';
 
-  item.setAttribute('aria-expanded','false');
-  item.title=name+' · '+status+' · Click to expand · Double-click for diff';
+  item.title=model.proposal?(r.source||'New in '+r.file)+' · Click to trace calls':
+    name+' · '+status+' · Click to expand · Double-click for diff';
   selectable(item,n);
   nodes.append(item);board.buttons[n]=item;
   return item;
@@ -217,7 +224,7 @@ function drawMap(){
   $('question').textContent=route.title;
   const added=visible.length-changesInView.length-same.length;
   const bodies=same.filter(i=>info(i).edited).length,context=same.length-bodies;
-  $('mapCounts').textContent=['This path',changesInView.length&&changesInView.length+' changed',bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',context&&context+' for context'].filter(Boolean).join('   ·   ');
+  $('mapCounts').textContent=[model.automatic?'Inferred calls':'This path',changesInView.length&&changesInView.length+' changed',bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',context&&context+' for context'].filter(Boolean).join('   ·   ');
   const camera=cameras.get(route);
   board={buttons:[],labels:[],wires:[],children:visible.map(()=>[]),x:0,y:0,zoom:1,fit:true};
   for(const [i,[p]] of model.steps.entries())if(p>=0)board.children[p].push(i);
@@ -227,6 +234,7 @@ function drawMap(){
     const {x,y,zoom,fit}=camera;Object.assign(board,{x,y,zoom,fit});transform(...(expanded?.scroll||[]));
   }else fitAll();
   highlight(false);
+  showMapUpdates();
 }
 function layoutSignatures(){
   edges.replaceChildren();
@@ -240,7 +248,7 @@ function layoutSignatures(){
     if(parent)wire(parent,head,'into',n);
     bottom+=h;
     const opened=expanded?.n===n;
-    button.setAttribute('aria-expanded',String(opened));
+    if(!model.proposal)button.setAttribute('aria-expanded',String(opened));
     if(opened){
       const body=makeBody(n);
       button.after(body);
@@ -390,6 +398,11 @@ function updateHint(){
   $('clear').hidden=trace===null;
   $('clear').firstChild.textContent=expanded?'Collapse ':'Clear trace ';
   $('clear').title=expanded?'Collapse function  Esc':'Clear trace  Esc';
+  if(model.proposal){
+    $('activeNode').textContent=trace===null?'':r.source||'New in '+r.file;
+    $('traceNote').textContent=trace===null?'Dashed arrows show planned calls   ·   Click to trace   ·   Wheel to zoom   ·   Middle-drag to pan':'Esc clears the trace';
+    return;
+  }
   $('activeNode').textContent=trace===null?'':base(r.file)+'  ·  '+r.versions[1].line;
   $('goCode').textContent=r.context?'Related diff →':'Open diff →';
   $('goCode').title='Go to '+base(focus.file)+' line '+focus.versions[1].line;
@@ -890,6 +903,7 @@ $('oneSide').onclick=()=>{if(splitView){splitView=false;drawFile()}};
 
 
 function switchTo(next,force=false,side=1){
+  if(model.proposal&&next!=='map')return;
   stopDrag();clearTimeout(clickTimer);
   if(expanded&&mode==='map')expanded.scroll=[vp.scrollLeft,vp.scrollTop];
   mode=next;document.body.dataset.mode=mode;
@@ -899,6 +913,7 @@ function switchTo(next,force=false,side=1){
   $('diffMode').setAttribute('aria-pressed',String(!map));
   $('diffMode').querySelector('.fullCount').textContent=model.diff.length+' files';
   $('meta').replaceChildren(model.labels[0],svgArrow(),model.labels[1]);
+  if(model.proposal)$('meta').textContent=(model.proposal.draft?'Local draft':'Proposal')+' · '+model.labels[0];
   if(map) visible=model.steps.map((_,i)=>i);
   if(map){
     drawMap();
@@ -906,8 +921,37 @@ function switchTo(next,force=false,side=1){
   }else openDiff(force,side);
 }
 $('path').setAttribute('aria-label','Call path');
+function highlightUpdates(prior){
+  const old=new Map(Object.values(prior?.refs??{}).map(ref=>[ref.key,ref]));
+  model.pending=new Map();
+  for(const ref of Object.values(model.refs)){
+    if(ref.context)continue;
+    const unseen=prior?.pending?.get(ref.key);
+    if(unseen)model.pending.set(ref.key,unseen);
+    else if(old.get(ref.key)?.stamp!==ref.stamp)
+      model.pending.set(ref.key,ref.helper&&!old.has(ref.key)?'savedNew':'savedEdit');
+  }
+  showMapUpdates();
+}
+function showMapUpdates(){
+  if(!model.pending)return;
+  if(mode==='map'){
+    for(const [i,button] of board.buttons.entries()){
+      const key=info(i).key,pulse=model.pending.get(key);
+      if(!pulse)continue;
+      button.classList.add(pulse);
+      model.pending.delete(key);
+    }
+  }
+  $('path').classList.toggle('freshPath',model.pending.size>0);
+  for(const [i,path] of routes.entries()){
+    const fresh=path.steps.some(([,k])=>model.pending.has(model.refs[k].key));
+    $('path').children[i].textContent=(fresh?'● ':'')+path.name;
+  }
+}
 function setRoute(i,view=mode){
   collapseBody();
+  blockClick=false;
   route=routes[i];model.steps=route.steps;
   $('path').value=String(i);trace=null;cameras.delete(route);
   selected=route.focus;
@@ -923,11 +967,11 @@ $('aboutBtn').onclick=()=>{
   $('about').showModal();
 };
 document.addEventListener('keydown',e=>{
-  if(!model||e.defaultPrevented||$('about').open||e.target.tagName==='SELECT'||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(!model||e.defaultPrevented||$('about').open||$('inputDialog').open||e.target.tagName==='SELECT'||e.ctrlKey||e.metaKey||e.altKey)return;
   if(mode==='map'){
     const k=e.key;
     if(k==='Escape'){clearTrace();return}
-    if(k==='Enter'&&(e.target===document.body||e.target.closest('#viewport,#mapMode'))){
+    if(!model.proposal&&k==='Enter'&&(e.target===document.body||e.target.closest('#viewport,#mapMode'))){
       e.preventDefault();
       const item=e.target.closest('.plot');
       if(item)selected=Number(item.dataset.index);
@@ -937,6 +981,7 @@ document.addEventListener('keydown',e=>{
     if(k==='+'||k==='='||k==='-'){e.preventDefault();scaleBy(k==='-'?1/1.2:1.2);return}
     if(!e.shiftKey&&(k==='ArrowUp'||k==='ArrowDown')){
       const down=k==='ArrowDown',targets=visible.filter(i=>!info(i).context),ids=down?targets:targets.slice().reverse();
+      if(!ids.length)return;
       const i=trace===null?ids[0]:ids.find(j=>down?j>selected:j<selected)??ids[0];
       e.preventDefault();choose(i,true);return;
     }
@@ -954,7 +999,10 @@ document.addEventListener('keydown',e=>{
 });
 function releaseReview(){
   stopDrag();clearTimeout(clickTimer);
+  $('path').classList.remove('freshPath');
   if($('about').open)$('about').close();
+  if($('inputDialog').open)$('inputDialog').close();
+  $('planText').value='';$('formError').textContent='';
   for(const id of ['path','nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
                    'scope','fileName','question','activeNode','fileRange','meta'])$(id).replaceChildren();
   sources.clear();cameras.clear();reviews.clear();
@@ -965,7 +1013,7 @@ function releaseReview(){
 }
 // Keep positions and digests only, never source text, between dashboard visits.
 function captureReview(){
-  if(!model)return null;
+  if(!model||model.proposal)return null;
   const saved={mode,splitView,listOpen,pathIndex:routes.indexOf(route),viewed:new Map()};
   const progress=review??reviews.get(model);
   if(progress)for(const i of progress.viewed){
@@ -996,15 +1044,28 @@ function captureReview(){
       selectedLine:edit?(edit[1]||edit[0]):v.line,section:0,fromMap:true};
     saved.map={x:board.x-vp.scrollLeft,y:board.y-vp.scrollTop,zoom:board.zoom,
       selected,expanded:expanded?.n,fontSize:expanded?.fontSize};
+    if(model.automatic){
+      const button=board.buttons[selected];
+      Object.assign(saved.map,{key:info(selected).key,focusKey:info(route.focus).key,
+        fit:board.fit&&!expanded,trace:trace!==null,focus:document.activeElement===button,
+        anchorX:button.offsetLeft,anchorY:button.offsetTop});
+    }
   }
   return saved;
 }
 function loadReview(next,saved=null){
   releaseReview();
+  if(next.proposal)Object.assign(next,proposalMap(next.proposal,next.proposal.text));
   model=next;routes=model.routes;
-  indexSources();
+  document.body.dataset.proposal=String(!!model.proposal);
+  vp.setAttribute('aria-label',model.proposal?
+    'Proposed calls. Select a signature to trace. Up and down select changes. Home fits the map.':
+    'Signature map. Up and down select changed signatures. Enter opens the diff.');
+  $('afterKey').textContent=model.proposal?'Proposed':'After';
+  $('beforeKey').textContent=model.proposal?'Current':'Before';
+  if(!model.proposal)indexSources();
   for(const [i,p] of routes.entries())$('path').add(new Option(p.name,i));
-  $('path').hidden=!routes.length;
+  $('path').hidden=!!model.proposal||!routes.length;
   $('mapMode').disabled=!routes.length;
   splitView=saved?.splitView??false;listOpen=saved?.listOpen??(innerWidth>=1700);
   if(saved){
@@ -1015,16 +1076,36 @@ function loadReview(next,saved=null){
       resume:index<0||routes.length&&saved.diff?.fromMap?null:{...saved.diff,index}});
   }
   if(!routes.length){switchTo('diff',true);return}
+  // A save can insert a new route or move a function. Restore by identity, never by its old index.
+  if(saved?.map?.key){
+    const old=saved.map;
+    const stepIndex=r=>r.steps.findIndex(([,k])=>model.refs[k].key===old.key);
+    let path=routes.findIndex(r=>model.refs[r.steps[r.focus][1]].key===old.focusKey&&stepIndex(r)>=0);
+    if(path<0)path=routes.findIndex(r=>stepIndex(r)>=0);
+    if(path<0){saved.pathIndex=0;saved.map=null}
+    else{
+      saved.pathIndex=path;
+      old.selected=stepIndex(routes[path]);
+      if(old.expanded!==undefined)old.expanded=old.selected;
+    }
+  }
   setRoute(routes[saved?.pathIndex]?saved.pathIndex:0,saved?.mode==='diff'?'diff':'map');
   if(saved?.map && saved.map.selected<model.steps.length){
     const old=saved.map;
-    board.zoom=old.zoom;selected=old.selected;
+    selected=old.selected;
+    if(old.trace)trace=selected;
+    const button=board.buttons[selected];
+    if(old.focus)button.focus({preventScroll:true});
+    if(old.fit){highlight(false);return}
+    board.zoom=old.zoom;board.fit=false;
     if(old.expanded!==undefined){
       toggleBody(old.expanded,false);
       expanded.fontSize=old.fontSize;
       layoutSignatures();
     }else highlight(false);
-    positionView(old.x,old.y);
+    const dx=old.key?(old.anchorX-button.offsetLeft)*board.zoom:0;
+    const dy=old.key?(old.anchorY-button.offsetTop)*board.zoom:0;
+    positionView(old.x+dx,old.y+dy);
   }
 }
 marks();

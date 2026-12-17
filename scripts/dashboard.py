@@ -15,6 +15,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from peekcub import read_map, render
+from proposal import proposal_view, read_plan
 from registrations import Registry
 from live_git import scan
 from local_git import ReviewError
@@ -88,10 +89,13 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 if self.stopping.is_set():
                     return None
                 try:
-                    result = scan(record, detail=detail, memo=memo, known=known)
-                    result["version"] += stamp
-                    if record["branch"] or result["indexOnly"]:
-                        result["version"] += result["tip"]
+                    if "proposal" in record:
+                        result = proposal_view(record, detail, known)
+                    else:
+                        result = scan(record, detail=detail, memo=memo, known=known)
+                        result["version"] += stamp
+                        if record["branch"] or result["indexOnly"]:
+                            result["version"] += result["tip"]
                 except ReviewError as exc:
                     result = dict(state="unavailable", reason=str(exc))
                 except (OSError, ValueError, TypeError, KeyError, IndexError):
@@ -174,17 +178,25 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = cli.add_subparsers(dest="action")
     actions.add_parser("serve", help="Show the private URL and run in this terminal")
+    plan = actions.add_parser("propose", help="Register a proposed signature tree from stdin")
+    plan.add_argument("title", help="Reuse checkout, branch, base and title to revise a proposal")
+    plan.add_argument("--base", help="Local commit for existing signatures (default HEAD)")
     add = actions.add_parser("add", help="Register this saved worktree or one local branch")
     add.add_argument("base", nargs="?", help="Pin the comparison base once (default current tip)")
     add.add_argument("--branch", help="Follow local branch commits instead of working files")
     add.add_argument("--include", action="append", default=[], help="An exact, non-ignored new file")
     add.add_argument("--map", action="store_true", help="Attach a signature map from stdin")
+    add.add_argument("--live-map", action="store_true",
+                     help="Infer calls in changed files on save. Includes whole functions and nearby callers.")
     args = cli.parse_args()
     try:
         registry = Registry()
-        if args.action == "add":
+        if args.action == "propose":
+            record = registry.propose(Path.cwd(), args.title, read_plan(), args.base)
+            print("Proposed", record["id"][:8], "from", record["base"][:10])
+        elif args.action == "add":
             record = registry.register(Path.cwd(), args.base, args.branch, args.include,
-                                       read_map() if args.map else None)
+                                       read_map() if args.map else None, live_map=args.live_map)
             print("Registered", record["id"][:8], "from", record["base"][:10])
         else:
             with Dashboard(registry) as server:

@@ -101,14 +101,14 @@
     const target = el('span','watchTarget');
     row.hint=el('span','watchHint');
     target.append(el('span','watchLabel',item.label),row.hint);
-    const glyph = item.kind === 'Worktree'
+    const glyph = item.kind === 'Proposal' ? 'M3 15L14 4l3 3L6 18H3z M12 6l3 3 M10 17h7' : item.kind === 'Worktree'
       ? 'M3 3h14v11H3z M7 17h6 M10 14v3 M6 6l2 2-2 2 M10 10h3'
       : 'M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4v6 M5 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4 M15 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4q0 5-10 5';
     row.open.append(icon(glyph),target,row.issue,row.count,row.delta,row.tip);
     row.close.title = 'Dismiss ' + item.project + ' / ' + item.label + ' · '+item.id.slice(0,6)+' · Keep all files';
     row.close.setAttribute('aria-label',row.close.title);
     row.open.onclick = () => {
-      if (row.summary?.state!=='changed'||row.closing||stopped||active===row) return;
+      if (!row.ready||row.closing||stopped||active===row) return;
       active = row;
       selection++;
       details(row);
@@ -122,7 +122,8 @@
   }
 
   function update(row, s) {
-    const changed = s.state==='changed';
+    const waiting=s.liveMap&&s.state==='clean';
+    const proposal = s.state==='proposal',changed = s.state==='changed',ready=proposal||changed||waiting;
     if (row.summary?.version && s.version && row.summary.version !== s.version) {
       row.node.classList.remove('updated');
       void row.node.offsetHeight;
@@ -130,55 +131,85 @@
     }
     row.summary = s;
     row.node.dataset.state = s.state;
-    const hint = [row.kind==='Worktree'?'Worktree · '+row.folder:'Branch · commits',
+    const hint = [row.kind==='Proposal'?'Proposal · '+row.binding:row.kind==='Worktree'?'Worktree · '+row.folder:'Branch · commits',
       'from '+row.base.slice(0,7)];
     if(row.included)hint.push(row.included+' named');
+    if(s.liveMap)hint.push('Live map');
     if(s.staged)hint.push(s.staged+' staged');
     hint.push(row.id.slice(0,6));
     row.hint.textContent=hint.join(' · ');
-    row.open.setAttribute('aria-disabled',String(!changed));
+    row.ready=ready;
+    row.open.setAttribute('aria-disabled',String(!ready));
     row.issue.textContent = s.reason || (s.skipped?'Named files skipped':s.indexOnly?'Staged only':
       s.staged?'Saved files only':
-      s.state==='clean'?'No changes':changed?'':'Checking…');
+      waiting?'Waiting for changes':s.state==='clean'?'No changes':ready?'':'Checking…');
     row.tip.textContent = s.tip || '';
-    row.count.textContent = changed ? s.count+(s.count===1?' file':' files') : '';
+    row.count.textContent = proposal ? s.count+(s.count===1?' signature':' signatures') :
+      changed ? s.count+(s.count===1?' file':' files') : '';
     row.delta.hidden = !changed;
     if (changed) stats(row.delta,s.added,s.removed);
     else row.delta.replaceChildren();
     row.open.title = [row.project,row.label,row.hint.textContent,'Base '+row.base,row.issue.textContent].join(' · ');
     if (active===row) {
-      if (s.state==='clean') home(row.label+' has no changes.');
-      else if (!changed) {
-        if(!model) $('watchNotice').textContent=row.issue.textContent;
+      if(waiting){
+        if(mode!=='waiting'){
+          releaseReview();row.saved=null;row.visible='';
+          mode='waiting';document.body.dataset.mode=mode;
+          $('liveName').textContent=row.project+' / '+row.label+' · '+row.kind;
+          document.title=row.label+' · '+row.project+' · PeekCub';
+          $('watchNotice').textContent='';
+          $('backHome').focus();
+        }
+        message(s.skipped?'Named files skipped · Check ignore settings':'Watching for changes',s.skipped);
+      }
+      else if (s.state==='clean') home(row.label+' has no changes.');
+      else if (!ready) {
+        if(!model&&mode!=='waiting') $('watchNotice').textContent=row.issue.textContent;
         else message('Paused · '+row.issue.textContent,true);
       }
       else if (!model || s.version !== row.visible) details(row);
+      else if (proposal) message('Proposed · '+row.base.slice(0,7));
       else if (s.indexOnly)message('Staged only · Worktree matches base',true);
       else if (s.skipped)message('Named files skipped · Custom ignores',true);
+      else if (model.automatic)message(s.staged?s.staged+' staged · Saved files · Inferred map':'Live · Inferred map');
       else if (s.staged)message(s.staged+' staged · Showing saved files only'+(s.stale?' · Map outdated':''),true);
+      else if (s.liveMap&&!model.routes.length)message('Live diff · No matching functions');
       else message(s.stale?'Diff live · Map needs refresh':'Live',s.stale);
     }
   }
 
   async function details(row) {
     if (row.loading===selection || stopped || active!==row) return;
-    const seq=selection,opening=!model;
+    const seq=selection,opening=!model&&mode!=='waiting';
     row.loading=seq;
     if(opening)$('watchNotice').textContent='Opening '+row.label+'…';
     const timer=setTimeout(()=>{if(!opening&&selection===seq&&row.loading===seq)message('Updating…')},500);
     try {
-      const data = await request('reviews/' + row.id + '/view','GET',opening?'':row.visible);
+      const editing=()=>model?.proposal&&(model.proposal.draft||$('inputDialog').open);
+      // A local draft must survive polling. Only check metadata until it closes.
+      const summaryOnly=!!editing();
+      const data = await request('reviews/' + row.id + (summaryOnly?'':'/view'),'GET',
+                                 opening||summaryOnly?'':row.visible);
       if (active!==row || selection!==seq || row.closing || stopped) return;
       if (!data) {forget(row); return}
       const {model: snapshot, ...summary} = data;
+      if (summary.state==='proposal' && summary.version!==row.visible && (summaryOnly||editing())){
+        message('Proposal updated · Reopen to load',true);
+        return;
+      }
       if (!snapshot) {
         update(row,summary);
         return;
       }
-      if(opening || !refreshDiff(snapshot)){
+      if(opening || snapshot.proposal || !refreshDiff(snapshot)){
+        const prior=opening?null:model;
         const previous=opening?row.saved:captureReview();
-        if(previous && row.visible!==summary.version)previous.map=null;
+        if(previous && row.visible!==summary.version){
+          if(!snapshot.automatic||!previous.map?.key)previous.map=null;
+          if(snapshot.liveMap&&snapshot.routes.length&&!model?.routes.length&&!opening)previous.mode='map';
+        }
         loadReview(snapshot,previous);
+        if(!opening&&snapshot.automatic)highlightUpdates(prior);
       }
       row.visible = summary.version;
       $('liveName').textContent = row.project+' / '+row.label+' · '+row.kind+' · '+row.id.slice(0,6);

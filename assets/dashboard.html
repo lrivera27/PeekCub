@@ -13,10 +13,10 @@
     <div id="emptyPanel" hidden>
       <h3>No reviews yet</h3>
       <p>Ask your agent to track a worktree with PeekCub, or run this from a checkout.</p>
-      <code>python -I -S -B &lt;skill&gt;/scripts/dashboard.py add</code>
+      <code>python -I -S -B "&lt;skill&gt;/scripts/dashboard.py" add --live-map</code>
     </div>
     <p id="watchNotice" role="status"></p>
-    <div id="watchLegend">Worktree includes saved tracked edits and named new files. Branch follows local commits. × stops tracking.</div>
+    <div id="watchLegend">Proposals show planned calls. Worktrees include saved edits and named new files. Branches follow commits. × dismisses a row.</div>
   </div>
 </section>
 <div id="liveBar">
@@ -24,3 +24,7 @@
   <span id="liveName"></span>
   <span id="liveDetail" role="status"></span>
 </div>
+<section id="waitingPanel" role="status">
+  <h2>Waiting for saved changes</h2>
+  <p>The diff and any inferred calls will appear here when changes arrive.</p>
+</section>

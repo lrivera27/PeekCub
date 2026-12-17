@@ -10,8 +10,9 @@ import stat
 import tempfile
 import time
 
-from live_git import safe_path, scan, target
+from live_git import Checkout, LiveRepo, safe_path, scan, target
 from local_git import ReviewError, link, local_directory
+from proposal import proposal, validate_plan
 from snapshot import require
 
 RECORD_PREFIX = b'{"peekcub":"registration","format":1,'
@@ -135,14 +136,20 @@ class Registry:
                 and isinstance(record["root"], str) and isinstance(record["store"], str)
                 and isinstance(record["project"], str) and isinstance(record["binding"], str)
                 and type(record["created"]) is int and isinstance(record["include"], list)
+                and type(record.get("liveMap", False)) is bool
                 and (record["branch"] is None or isinstance(record["branch"], str)
                      and not record["include"]), "Invalid dashboard registration.")
+        if path.name.startswith("proposal-"):
+            validate_plan(record["title"], record["proposal"])
+            require(record["branch"] is None and not record["include"], "Invalid proposal.")
+        else:
+            require("proposal" not in record, "Invalid review.")
         return record
 
     def records(self):
         self.verify_home()
-        for path in self.home.glob("review-*.json"):
-            if not re.fullmatch(r"review-[0-9a-f]{64}\.json", path.name):
+        for path in self.home.glob("*.json"):
+            if not re.fullmatch(r"(?:review|proposal)-[0-9a-f]{64}\.json", path.name):
                 continue
             try:
                 yield path, self.read(path)
@@ -183,10 +190,13 @@ class Registry:
                     depth += 1
                 project = "/".join(parts[-depth:])
             group = sha256(os.fsencode(r["project_root"])).hexdigest()[:16]
-            result.append(dict(id=r["id"], project=project, group=group, base=r["base"][:10],
-                               label=r["binding"] or "Detached HEAD", folder=Path(r["root"]).name,
-                               kind="Branch" if r["branch"] else "Worktree",
-                               included=len(r["include"])))
+            binding = r["binding"] or "Detached HEAD"
+            item = dict(id=r["id"], project=project, group=group, base=r["base"][:10],
+                        label=binding, folder=Path(r["root"]).name,
+                        kind="Branch" if r["branch"] else "Worktree", included=len(r["include"]))
+            if "proposal" in r:
+                item.update(kind="Proposal", label=r["title"], binding=binding)
+            result.append(item)
         return result
 
     def get(self, identity):
@@ -201,7 +211,31 @@ class Registry:
                     return True
         return False
 
-    def register(self, root, base=None, branch=None, include=(), spec=None):
+    def propose(self, root, title, text, base=None):
+        repo = LiveRepo(Checkout.locate(root), working=False)
+        binding = repo.branch()
+        pin = repo.commit(base or "HEAD")
+        # Validate against Git now, then discard the resolved source. Older
+        # dashboards must never mistake a proposal for a live worktree review.
+        proposal(repo, pin, title, text)
+        key = json.dumps([os.path.normcase(root), binding, pin, title]).encode()
+        path = self.home / ("proposal-" + sha256(key).hexdigest() + ".json")
+        self.verify_home()
+        prior = self.read(path) if path.exists() else None
+        if prior:
+            require(prior["identity"] == repo.checkout.identity() and prior["store"] == str(repo.store),
+                    "Dismiss the replaced proposal checkout before trying again.")
+            if prior["proposal"] == text:
+                return prior
+            record = dict(prior, proposal=text)
+        else:
+            record = dict(peekcub="registration", format=1, id=secrets.token_hex(16), created=time.time_ns(),
+                          project=repo.checkout.common.parent.name, root=str(root), store=str(repo.store),
+                          identity=repo.checkout.identity(), branch=None, binding=binding, base=pin,
+                          include=[], title=title, proposal=text)
+        return self.publish(path, record, prior)
+
+    def register(self, root, base=None, branch=None, include=(), spec=None, *, live_map=False):
         require(not branch or not include, "A branch follows commits. Register a worktree for new files.")
         for path in include:
             safe_path(path)
@@ -219,7 +253,7 @@ class Registry:
                     "Dismiss the moved or replaced checkout before registering it again.")
             if base:
                 require(repo.commit(base) == prior["base"], "Base already pinned. Dismiss to change it.")
-            if not spec and not include:
+            if not spec and not include and (not live_map or prior.get("liveMap")):
                 return prior
             record = dict(prior)
         else:
@@ -228,10 +262,15 @@ class Registry:
                           store=str(repo.store), identity=repo.checkout.identity(), branch=branch, binding=binding,
                           base=repo.commit(base) if base else tip, include=[])
         record["include"] = sorted(set(record["include"]).union(include))
+        if live_map:
+            record["liveMap"] = True
         require(len(record["include"]) <= 64, "Select up to 64 new files.")
         if spec:
             record["map"] = map_fields(spec)
             record["mapped"] = scan(record, attach=True)["version"]
+        return self.publish(path, record, prior, reuse=not spec and not include and not live_map)
+
+    def publish(self, path, record, prior, *, reuse=False):
         record["revision"] = secrets.token_hex(8)
         data = json.dumps(record, allow_nan=False, separators=(",", ":")).encode()
         require(len(data) <= 131072, "Registration is too large.")
@@ -239,7 +278,7 @@ class Registry:
             self.recover()
             current = self.read(path) if path.exists() else None
             if current != prior:
-                if current and not prior and not spec and not include:
+                if current and not prior and reuse:
                     return current
                 raise ReviewError("Registration changed concurrently. Check the dashboard.")
             item = self.home / (".peekcub-" + secrets.token_hex(16) + ".pending")

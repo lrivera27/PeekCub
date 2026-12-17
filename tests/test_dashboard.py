@@ -405,6 +405,22 @@ class SessionTests(DashboardCase):
         self.thread.join(timeout=3)
         self.assertFalse(self.thread.is_alive())
 
+    def test_proposal_and_live_review_share_a_private_session(self):
+        row = self.reg.propose(self.repo, "Preview", "math.py:2\n  + def normalize(value):")
+        url = "/api/reviews/" + row["id"]
+        self.assertEqual(self.fetch(url + "/view", Authorization="")[0], 403)
+        self.assertNotIn(b"math.py", self.fetch("/api/reviews")[1])
+        summary = json.loads(self.fetch(url)[1])
+        self.assertEqual((summary["state"], summary["count"]), ("proposal", 2))
+        self.assertNotIn("model", summary)
+        self.assertIn(b"def compute", self.fetch(url + "/view")[1])
+        known = {"X-PeekCub-Version": summary["version"]}
+        self.assertEqual(json.loads(self.fetch(url + "/view", **known)[1]), summary)
+        self.reg.propose(self.repo, "Preview", "math.py:2 -> def check(x):")
+        self.assertIn(b"def check", self.fetch(url + "/view", **known)[1])
+        self.assertEqual(self.fetch(url, "DELETE")[0], 200)
+        self.assertEqual(self.fetch(self.path + "/view")[0], 200)
+
     def test_idle_shutdown_does_not_dismiss_records(self):
         self.server.active = 0
         self.thread.join(timeout=3)

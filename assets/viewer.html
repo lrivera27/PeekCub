@@ -17,7 +17,7 @@ __CSS__
     <button id="mapMode" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v2a3 3 0 0 0 3 3h6m3 2v1a3 3 0 0 1-3 3H6M9 13l-3 3 3 3"/><circle cx="4" cy="4" r="2"/><circle cx="16" cy="10" r="2"/></svg>Map</button>
     <button id="diffMode" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M10 3v14M4 10h4m4 0h4m-2-2v4"/></svg>Diff <span class="fullCount"></span></button>
   </nav>
-  <div class="access"><div class="meta" id="meta"></div><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
+  <div class="access"><div class="meta" id="meta"></div><button id="editPlan" aria-haspopup="dialog">Model input</button><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
 </header>
 <main>  <section id="map" aria-label="Signature map" hidden>
   <div id="mapbar">
@@ -40,7 +40,7 @@ __CSS__
   <div id="mapfoot">
     <div class="signKey">
       <span class="present"><b>+</b> <span id="afterKey">After</span></span>
-      <span class="past"><b>−</b> Before</span>
+      <span class="past"><b>−</b> <span id="beforeKey">Before</span></span>
     </div>
     <span class="sep"></span><span id="traceNote" aria-live="polite"></span>
     <span id="activeNode"></span>
@@ -96,6 +96,18 @@ __CSS__
   <p>↑ and ↓ move between changed signatures. Esc clears the trace. Middle-drag pans, the wheel zooms around the pointer even with a function open, and Home fits the map.</p>
   <p>In Diff, ↑ and ↓ jump between whole sections. ← and → switch files. Shift with ↑ or ↓ moves between edits. V marks a file viewed. Esc returns to the map.</p>
   <form method="dialog"><button>Close</button></form>
+</dialog>
+<dialog id="inputDialog" aria-labelledby="inputTitle">
+  <h2 id="inputTitle">Model input</h2>
+  <p>Indent calls by two spaces. Reuse only the included <code>file:line</code> locations. <code>-&gt;</code> changes a signature. <code>+</code> adds a helper. <code>file:+ signature</code> starts a new file.</p>
+  <textarea id="planText" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="16384" aria-label="Proposed calls and signatures"></textarea>
+  <p id="formError" role="alert"></p>
+  <div class="inputActions">
+    <button id="resetInput">Reset input</button>
+    <small>Edits stay in this view. To share a revision, paste the outline in chat before leaving.</small>
+    <button id="cancelInput">Cancel</button>
+    <button id="applyInput" title="Update map  Ctrl+Enter">Update map</button>
+  </div>
 </dialog>
 <script type="application/json" id="snapshot">__DATA__</script>
 <script>__JS__</script>

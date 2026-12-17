@@ -94,8 +94,8 @@ def body_rows(old, new, offsets):
     return result
 
 
-def add_maps(spec, files, repo, commits, selected):
-    sources, refs, routes = {}, {}, []
+def add_maps(spec, files, repo, commits, selected, sources):
+    refs, routes = {}, []
     mapped_lines = 0
 
     def source(side, path):
@@ -223,9 +223,9 @@ def snapshot(repo, base, head, spec):
     return build_model(repo, commits, files, spec)
 
 
-def build_model(repo, commits, files, spec):
+def build_model(repo, commits, files, spec, *, sources=None):
     selected = defaultdict(lambda: [{}, {}])
-    refs, routes = add_maps(spec, files, repo, commits, selected)
+    refs, routes = add_maps(spec, files, repo, commits, selected, sources if sources is not None else {})
     diff = [project(f, selected[path]) for path, f in files.items()]
     for file in diff:
         if "noNewline" in files[file["path"]]:

@@ -1,4 +1,4 @@
-"""Generate a single local HTML review from two committed revisions."""
+"""Generate a local Git review or a signature proposal at a single revision."""
 import argparse
 import base64
 import hashlib
@@ -11,6 +11,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
 
 from local_git import Repository, ReviewError, clear, local_repo, publish
+from proposal import proposal, read_plan
 from snapshot import require, snapshot
 
 
@@ -19,6 +20,8 @@ def render(model, *, dashboard=False):
     html = (assets / "viewer.html").read_text(encoding="utf-8")
     css = (assets / "viewer.css").read_text(encoding="utf-8")
     js = (assets / "viewer.js").read_text(encoding="utf-8")
+    if dashboard or model and "proposal" in model:
+        js += (assets / "proposal.js").read_text(encoding="utf-8")
     if dashboard:
         panel = (assets / "dashboard.html").read_text(encoding="utf-8")
         html = html.replace('data-mode="map">', 'data-mode="home">' + panel)
@@ -48,8 +51,11 @@ def main():
     parser.add_argument("base", nargs="?", help="Local base revision")
     parser.add_argument("head", nargs="?", help="Local head revision (default HEAD)")
     parser.add_argument("--map", action="store_true", help="Read call paths as JSON on stdin")
+    parser.add_argument("--propose", metavar="TITLE", help="Preview proposed signatures from stdin at BASE")
     parser.add_argument("--clear", action="store_true", help="Remove this checkout's preview and interrupted writes")
     args = parser.parse_args()
+    if args.propose is not None and (args.clear or args.map or args.head):
+        parser.error("Use BASE --propose TITLE without a head revision, --map or --clear.")
     if args.clear and (args.base or args.head or args.map) or not args.clear and not args.base:
         parser.error("Use BASE [HEAD] [--map] or --clear.")
     try:
@@ -57,8 +63,11 @@ def main():
         if args.clear:
             clear(store)
             return 0
-        spec = read_map() if args.map else []
-        model = snapshot(Repository(store), args.base, args.head or "HEAD", spec)
+        repo = Repository(store)
+        if args.propose is not None:
+            model = proposal(repo, repo.commit(args.base), args.propose, read_plan())
+        else:
+            model = snapshot(repo, args.base, args.head or "HEAD", read_map() if args.map else [])
         publish(store, render(model))
         print(".git/peekcub.html")
         return 0

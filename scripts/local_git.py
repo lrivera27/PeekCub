@@ -60,6 +60,8 @@ def git_environment():
 
 
 class Repository:
+    source_limit = 8_000_000
+
     def __init__(self, store, *, root=None, common=None, live=False, memo=None):
         self.store = store
         self.root = root or store.parent
@@ -169,7 +171,7 @@ class Repository:
     def source(self, commit, path):
         # Only explicitly mapped functions need unchanged lines. Read the blob in memory.
         target = commit + ":" + path
-        if int(self.read("cat-file", "-s", target)) > 8_000_000:
+        if int(self.read("cat-file", "-s", target)) > self.source_limit:
             raise ReviewError("The mapped file is too large.")
         blob = self.read("cat-file", "blob", target)
         if b"\0" in blob:

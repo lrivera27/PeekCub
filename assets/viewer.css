@@ -331,3 +331,49 @@ option{background:#292929}
 #mapfoot #traceNote .bodyAdded{color:#8adca9}#mapfoot #traceNote .bodyRemoved{color:#efa3a9}
 .contextGap span{align-self:center}
 #mapMode:disabled{opacity:.5;cursor:default}
+#path.freshPath{color:#9de9bc;box-shadow:inset 0 -2px #68c795}
+.savedNew{--pulse:#7ce8ab}
+.savedEdit{--pulse:#83c4ff}
+.plot:is(.savedNew,.savedEdit) .methodGroup:after{
+  content:'';position:absolute;inset:-2px;border:2px solid var(--pulse);border-radius:6px;
+  pointer-events:none;animation:savePulse 1.8s ease-out both;
+}
+@keyframes savePulse{
+  0%{opacity:0}
+  13%{opacity:1;box-shadow:0 0 14px -2px var(--pulse)}
+  35%{opacity:.48}
+  50%{opacity:.95}
+  100%{opacity:0}
+}
+@media(prefers-reduced-motion:reduce){
+  .plot:is(.savedNew,.savedEdit) .methodGroup:after{animation:saveStill 2s step-end both}
+  @keyframes saveStill{from{opacity:.8}to{opacity:0}}
+}
+body:not([data-proposal=true]) #editPlan,
+body[data-proposal=true] :is(.switcher,#goCode,#aboutBtn),
+body[data-proposal=true] #map .plot .methodLabel:before{display:none}
+body[data-proposal=true] #meta{display:flex;color:#f2ce89}
+body[data-proposal=true] .wire.into:not(.lit) .road{stroke-dasharray:7 5}
+body[data-proposal=true] #activeNode{overflow-x:auto;scrollbar-width:thin}
+#editPlan,#inputDialog button{padding:6px 12px;font-size:13px;color:#dbdbe0;background:#303034;border:1px solid #53545a;border-radius:4px;white-space:nowrap}
+#editPlan:before{content:'</>';color:#97cfff;font:14px var(--mono);margin-right:9px}
+#editPlan:hover,#inputDialog button:hover{background:#393d43}
+#inputDialog{width:min(1020px,95vw);max-width:95vw;max-height:92dvh;padding:20px;overflow:auto}
+#inputDialog code{color:#98d3ff}
+#planText{display:block;width:100%;height:clamp(180px,28vh,480px);resize:vertical;border:1px solid #52565d;border-radius:3px;padding:14px;white-space:pre;tab-size:2;overflow:auto;font:15px/1.65 var(--mono);background:#191b1f;color:#d3e6f6;scrollbar-color:#5c6065 #242527}
+#planText:focus{outline:1px solid #619ed0}
+#inputDialog #formError{color:#ffaaa5}
+#formError:empty{display:none}
+.inputActions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px}
+#inputDialog #resetInput{margin-right:auto;color:#a5d2ff;border-color:transparent;background:transparent;padding-left:0}
+#inputDialog #applyInput{background:#155281;color:#e4f4ff;border-color:#3c7eb1}
+#inputDialog #applyInput:hover{background:#22669b}
+.inputActions small{color:#aeb4bd;font-size:12.5px}
+@media(max-width:785px){
+ body[data-proposal=true] .bar{padding-block:8px;gap:8px}
+ body[data-proposal=true] .project{width:auto;flex:1}
+ body[data-proposal=true] .access{gap:8px;flex-wrap:wrap}
+ body[data-proposal=true] #meta{font-size:12px}
+ #inputDialog{padding:12px}
+ .inputActions small{order:-1;width:100%}
+}

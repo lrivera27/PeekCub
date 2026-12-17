@@ -8,6 +8,7 @@ import re
 import stat
 import time
 
+from auto_map import automatic_model
 from local_git import Repository, ReviewError, link, local_directory
 from snapshot import build_model, parse_patch, require
 
@@ -279,7 +280,8 @@ def scan(record, *, detail=False, attach=False, memo=None, known=None):
     fingerprint = digest.hexdigest()
     spec = record.get("map", [])
     stale = bool(spec) and not attach and fingerprint != record.get("mapped")
-    result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(files),
+    live_map = record.get("liveMap", False)
+    result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(files), liveMap=live_map,
                   added=0, removed=0, version=fingerprint, stale=stale, staged=staged,
                   indexOnly=index_only, skipped=skipped)
     for f in files.values():
@@ -291,7 +293,18 @@ def scan(record, *, detail=False, attach=False, memo=None, known=None):
         require(not index_only, "The staged-only preview shows a diff without a map.")
     view_version = fingerprint + record.get("revision", "") + (tip[:10] if branch or index_only else "")
     if files and (detail and known != view_version or attach):
-        model = build_model(repo, (base, head), files, [] if stale or index_only else spec)
+        active = [] if stale or index_only else spec
+        model = None
+        if live_map and not active and not index_only:
+            try:
+                model = automatic_model(repo, (base, head), files)
+            except (ReviewError, ValueError, RecursionError, IndexError):
+                # A partial save or ambiguous declaration must never hide the Git diff.
+                pass
+        if model is None:
+            model = build_model(repo, (base, head), files, active)
+        if live_map:
+            model["liveMap"] = True
         for file in model["diff"]:
             file["version"] = versions[file["path"]]
         if working:
