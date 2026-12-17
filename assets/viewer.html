@@ -24,6 +24,7 @@ __CSS__
     <span id="mapCounts"></span>
     <div class="mapbuttons">
       <button id="clear" title="Clear trace  Esc" hidden>Clear trace <span>×</span></button>
+      <button id="pauseTrace" title="Pause path animation" hidden>Pause</button>
       <button id="minus" title="Zoom out" aria-label="Zoom out">−</button>
       <span id="percent"></span>
       <button id="plus" title="Zoom in" aria-label="Zoom in">+</button>
@@ -90,9 +91,9 @@ __CSS__
   <h2>Signature map</h2>
   <p id="scope"></p>
   <p>Each numbered pair shows the full new signature first, with the old one faded underneath. A single + marks a new declaration. An = marks a signature that stayed the same, even if the body changed.</p>
-  <p>Each group starts a separate call tree. Blue curves follow calls in the newer code. Green curves show where the caller resumes. Files without mapped functions are still in Diff.</p>
+  <p>Each group starts a separate call tree. Calls from the same function share a vertical guide in source order. Click a blue arrow to trace its path. Pause stops the animation. Files without mapped functions are still in Diff.</p>
   <p>Click either signature to see the full method with changes inline. Green additions come first, followed by faded red removals. Click again or press Esc to collapse. Double-click or press Enter for the corresponding diff. Double-click a faded declaration to open its original source. For unchanged context, this opens a related change.</p>
-  <p>↑ and ↓ move through changes across the map. Esc clears the trace. Middle-drag pans, the wheel zooms, and Home fits the map. Use Read to return to normal size.</p>
+  <p>The path continues alongside expanded code. A dot at the bottom marks the end of a path. ↑ and ↓ move through changes. Esc clears the trace. Middle-drag pans, the wheel zooms, and Home fits the map. Use Read to return to normal size.</p>
   <p>In Diff, ↑ and ↓ jump between whole sections. ← and → switch files. Shift with ↑ or ↓ moves between edits. V marks a file viewed. Esc returns to the map.</p>
   <form method="dialog"><button>Close</button></form>
 </dialog>

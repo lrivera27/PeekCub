@@ -58,6 +58,7 @@ function editProposal(){
   $('planText').value=plan.draft??plan.text;
   $('formError').textContent='';
   $('inputDialog').showModal();
+  syncPulse();
   $('planText').focus();
   $('planText').setSelectionRange(0,0);
   $('planText').scrollLeft=0;

@@ -179,27 +179,38 @@ function selectable(node,n){
       if(e.detail)clickTimer=setTimeout(()=>toggleBody(n),210);
       else toggleBody(n);
     }
-    else choose(n);
+    else if(expanded&&callPath(n).includes(expanded.n)){
+      expanded.target=n;
+      highlight();
+    }else choose(n);
   };
   node.ondblclick=e=>{
     if((!e.detail||!blockClick)&&e.button===0){clearTimeout(clickTimer);selected=n;switchTo('diff',true,e.target.closest('.decl.before')?0:1)}
   };
 }
-function wire(a,b,kind,n){
-  const dir=b.x>a.x?1:-1,margin=b.r+4;
-  const y=a.y+a.r,x=b.x-dir*margin;
-  const bend=Math.max(0,Math.min(37,b.y-y-2,Math.abs(b.x-a.x)*.55));
-  const d='M'+a.x+' '+y+' V'+(b.y-bend)+' Q'+a.x+' '+b.y+' '+(a.x+dir*bend)+' '+b.y+' H'+(x-dir*6);
-  const g=svg('g',{class:'wire '+kind,'data-edge':n});
-  svg('path',{class:'road',d},g);
-  svg('path',{class:'tip',d:'M'+x+' '+b.y+' l'+(-11*dir)+' -6 v12 z'},g);
-  const hit=svg('path',{class:'hit',d},g);
+// Each caller has one vertical guide. Only the horizontal branches are clickable.
+function wire(a,b,n){
+  const bend=15,end=b.x-b.r-7,turn=b.y-bend;
+  const stem='M'+a.x+' '+(a.y+a.r+4)+' V'+turn;
+  const curve='q0 '+bend+' '+bend+' '+bend+' H'+(end-8);
+  const g=svg('g',{class:'wire into','data-edge':n});
+  svg('path',{class:'stem',d:stem},g);
+  svg('path',{class:'road',d:'M'+a.x+' '+turn+' '+curve},g);
+  svg('path',{class:'tip',d:'M'+end+' '+b.y+' l-10 -5.4 v10.8 z'},g);
+  const hit=svg('path',{class:'hit',d:'M'+(a.x+bend)+' '+b.y+' H'+end},g);
   selectable(hit,n);
-  board.wires.push({g,d,kind,n});
+  board.wires.push({g,n,kind:'into',d:stem+' '+curve,target:b});
+  const parent=model.steps[n][0];
+  if(board.children[parent].at(-1)===n)svg('path',{class:'rail',d:stem},board.rails);
 }
-function marker(c){
-  const node=el('i','junction');
-  setPos(node,c.x,c.y);nodes.append(node);
+function endOfBody(a,n){
+  const y=Math.max(a.y+a.r+13,board.body.offsetTop+board.body.offsetHeight-10);
+  const d='M'+a.x+' '+(a.y+a.r+4)+' V'+(y-8)+' q0 8 8 8 h10';
+  const target=pos(a.x+18,y,3.2);
+  const g=svg('g',{class:'wire terminal'});
+  svg('path',{class:'road',d},g);
+  svg('circle',{class:'tip',cx:target.x,cy:target.y,r:target.r},g);
+  board.wires.push({g,n,kind:'end',d,target});
 }
 
 function diffRef(i){
@@ -250,7 +261,7 @@ function renderSignature(n){
   return item;
 }
 function drawMap(){
-  nodes.replaceChildren();edges.replaceChildren();
+  nodes.replaceChildren();
   changesInView=visible.filter(n=>info(n).changed);
   const same=visible.filter(n=>!info(n).helper&&!info(n).changed);
   const files=new Set(visible.filter(i=>!info(i).context).map(i=>info(i).file));
@@ -275,12 +286,14 @@ function drawMap(){
     Object.assign(board,{zoom,fit,overview});
     positionView(x-camera.scroll[0],y-camera.scroll[1]);
   }else fitAll(false);
-  highlight(false);
+  highlight();
   showMapUpdates();
 }
 function layoutSignatures(){
+  stopPulse();
   edges.replaceChildren();
-  nodes.querySelectorAll('.junction,#inlineBody').forEach(node=>node.remove());
+  nodes.querySelectorAll('#inlineBody').forEach(node=>node.remove());
+  board.rails=svg('g',{class:'guides'});
   board.wires=[];board.labels=[];board.body=null;
   let bottom=0;
   function visit(n,depth,end,parent=null){
@@ -288,7 +301,7 @@ function layoutSignatures(){
     const r=info(n),button=board.buttons[n];
     const h=button.offsetHeight,head=pos(x,bottom+h/2,r.helper?7:r.changed?17:9);
     setPos(button,head.x,head.y);board.labels.push({node:button,n,c:head});
-    if(parent)wire(parent,head,'into',n);
+    if(parent)wire(parent,head,n);
     bottom+=h;
     const opened=expanded?.n===n;
     if(!model.proposal)button.setAttribute('aria-expanded',String(opened));
@@ -298,18 +311,13 @@ function layoutSignatures(){
       setPos(body,x+button.querySelector('.methodGroup').offsetLeft-17,bottom-3);
       board.body=body;
       bottom+=body.offsetHeight;
+      if(!board.children[n].length&&r.bodyRows.length)endOfBody(head,n);
     }
-    let spot=head;
     for(const i of board.children[n]){
       bottom+=info(i).helper?6:13;
-      const tail=visit(i,depth+1,end,spot);
-      if(board.labels.length===end)continue;
-      bottom=Math.max(bottom+6,tail.y+tail.r+20);
-      spot=pos(x,bottom,6);
-      wire(tail,spot,'back',i);
-      marker(spot);
+      visit(i,depth+1,end,head);
+      if(board.labels.length<end)bottom+=board.children[i].length?26:6;
     }
-    return spot;
   }
   for(const {start,end} of model.sections){
     const heading=board.headings.get(start);
@@ -411,20 +419,28 @@ function framePath(){
   const left=Math.max(0,Math.min(vp.scrollLeft,vp.scrollLeft+sig.left-rect.left-22));
   vp.scrollTo({top,left,behavior:'instant'});
 }
-function changeBody(n,open,animate){
+function callPath(n){
+  const path=[];
+  for(let i=n;i!=null&&i>=0;i=model.steps[i][0])path.push(i);
+  return path.reverse();
+}
+function changeBody(n,open,animate,restore=null){
   clearTimeout(clickTimer);
   const button=board.buttons[n],before=button.getBoundingClientRect();
   const anchor=expanded?.anchor;
   if(open){
+    const previous=restore?.target??expanded?.target??trace;
+    const target=previous!==n&&callPath(previous).includes(n)?previous:board.children[n][0]??n;
+    const fontSize=restore?.fontSize??expanded?.fontSize??Math.min(17,13/board.zoom);
     selected=trace=n;
-    expanded={n,anchor:{left:before.left,top:before.top},fontSize:expanded?.fontSize??Math.min(17,13/board.zoom)};
+    expanded={n,target,anchor:{left:before.left,top:before.top},fontSize};
   }else{
     expanded=null;trace=null;
   }
   vp.classList.toggle('reading',canScroll());
   if(mode!=='map')return;
   layoutSignatures();
-  highlight(animate);
+  highlight();
   // Compensate for the previous body disappearing above this button, including
   // scroll offset changes when the expanded content no longer needs scrollbars.
   const after=button.getBoundingClientRect(),bounds=vp.getBoundingClientRect();
@@ -445,7 +461,7 @@ function toggleBody(n,animate=true){
   changeBody(n,expanded?.n!==n,animate);
 }
 
-function updateHint(){
+function updateHint(path){
   const r=info(selected),focus=diffRef(selected);
   $('clear').hidden=trace===null;
   $('clear').firstChild.textContent=expanded?'Collapse ':'Clear trace ';
@@ -459,72 +475,125 @@ function updateHint(){
   $('goCode').textContent=r.context?'Related diff →':'Open diff →';
   $('goCode').title='Go to '+base(focus.file)+' line '+focus.versions[1].line;
   const status=$('traceNote');
-  if(trace===null){status.textContent='Click to expand   ·   ↑ ↓ next change   ·   Double-click for diff   ·   Middle-drag to pan';return}
+  if(trace===null){status.textContent='Click to expand   ·   Click an arrow to trace   ·   ↑ ↓ next change   ·   Double-click for diff';return}
+  status.replaceChildren();
+  for(const [index,i] of path.entries()){
+    if(index)status.append('  →  ');
+    status.append(el('code',i===selected?'currentName':'',info(i).method));
+  }
   if(expanded){
     const v=r.versions[1];
     $('activeNode').textContent=base(v.file)+'  ·  '+v.line+'–'+v.end;
-    const method=r.method;
-    const location=el('code','',v.owner+'.'+method);
     const plus=r.bodyRows.filter(row=>!row[0]).length,minus=r.bodyRows.filter(row=>!row[1]).length;
-    status.replaceChildren(location);
     if(plus||minus)status.append('   ·   ',el('code','bodyAdded','+'+plus),'  ',el('code','bodyRemoved','−'+minus));
     status.append('   ·   Wheel to zoom   ·   Middle-drag to pan   ·   Esc to collapse');
     return;
   }
-  const parent=model.steps[selected][0];
-  const before=parent<0?[]:[parent],next=board.children[selected];
-  const spans=[];
-  function labelOf(i){
-    const a=info(i);
-    return a.method;
+  const next=board.children[selected];
+  if(path.length===1&&next.length){
+    status.append('  →  ');
+    next.forEach((j,k)=>{if(k)status.append(', then ');status.append(el('code','',info(j).method))});
   }
-  for(const i of [...before,selected]){
-    if(spans.length)spans.push('  →  ');
-    spans.push(el('code',i===selected?'currentName':'',labelOf(i)));
-  }
-  if(next.length){
-    spans.push('  →  ');
-    next.forEach((j,k)=>{if(k)spans.push(', then ');spans.push(el('code','',labelOf(j)))});
-  }
-  if(!next.length&&r.context)spans.push('   ·   unchanged');
-  status.replaceChildren(...spans);
+  if(!next.length&&r.context)status.append('   ·   unchanged');
 }
-function highlight(animate){
-  const lit=new Set();
-  if(trace!==null){
-    const parent=model.steps[selected][0];
-    lit.add(selected);
-    for(const n of board.children[selected])lit.add(n);
-    if(parent>=0){
-      const siblings=board.children[parent], index=siblings.indexOf(selected);
-      const previous=index>0?siblings[index-1]:null;
-      if(previous!==null&&!board.children[previous].length)lit.add(previous);
-    }
+const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)');
+let paused=reducedMotion.matches,pulse=null;
+const trail=[64,49,24,.1];
+
+// Only the traced edges get a moving highlight. One pulse travels down the
+// path in order, with a short ring at each destination.
+function makePulse(wires){
+  const layer=svg('g',{class:'pulseLayer','pointer-events':'none'});
+  let time=0;
+  const parts=wires.map(({d,target})=>{
+    const group=svg('g',{class:'runner',opacity:0},layer);
+    const paths=trail.map(()=>svg('path',{d},group));
+    const length=paths[0].getTotalLength();
+    for(const [i,path] of paths.entries())path.setAttribute('stroke-dasharray',trail[i]+' '+(length+65));
+    const ring=svg('circle',{cx:target.x,cy:target.y,class:'arrival',opacity:0},layer);
+    const duration=Math.min(1600,Math.max(315,105+length*1.48));
+    const start=time;
+    time+=duration+35;
+    return {group,paths,ring,length,radius:target.r,start,duration};
+  });
+  return {layer,parts,cycle:time+310,elapsed:0,previous:null,frame:0};
+}
+function advancePulse(now){
+  const p=pulse;
+  if(!p)return;
+  if(p.previous!==null)p.elapsed=(p.elapsed+Math.min(85,now-p.previous))%p.cycle;
+  p.previous=now;
+  for(const part of p.parts){
+    const dt=p.elapsed-part.start,t=dt/part.duration;
+    const moving=t>=0&&t<1;
+    if(moving){
+      part.group.style.opacity=String(Math.min(1,t*12,(1-t)*21));
+      for(const [i,path] of part.paths.entries())path.setAttribute('stroke-dashoffset',trail[i]-t*part.length);
+    }else if(part.moving)part.group.style.opacity='0';
+    part.moving=moving;
+    const u=(dt-part.duration+35)/265;
+    const arriving=u>=0&&u<1;
+    if(arriving){
+      part.ring.style.opacity=String(Math.min(1,u*6)*(1-u));
+      part.ring.setAttribute('r',part.radius+1.8+9*u);
+    }else if(part.arriving)part.ring.style.opacity='0';
+    part.arriving=arriving;
+  }
+  p.frame=requestAnimationFrame(advancePulse);
+}
+function stopPulse(){
+  if(!pulse)return;
+  if(pulse.frame)cancelAnimationFrame(pulse.frame);
+  pulse.layer.remove();
+  pulse=null;
+}
+function syncPulse(){
+  const button=$('pauseTrace');
+  const active=mode==='map'&&board?.active?.length;
+  button.hidden=!active;
+  button.textContent=paused?'Play':'Pause';
+  button.title=paused?'Play path animation':'Pause path animation';
+  if(!active||paused||document.hidden||$('about').open||$('inputDialog').open){
+    if(pulse?.frame)cancelAnimationFrame(pulse.frame);
+    if(pulse){pulse.frame=0;pulse.previous=null}
+    return;
+  }
+  pulse??=makePulse(board.active);
+  if(!pulse.frame)pulse.frame=requestAnimationFrame(advancePulse);
+}
+$('pauseTrace').onclick=()=>{paused=!paused;syncPulse()};
+reducedMotion.addEventListener?.('change',e=>{if(e.matches){paused=true;syncPulse()}});
+document.addEventListener('visibilitychange',syncPulse);
+for(const dialog of [$('about'),$('inputDialog')])dialog.addEventListener('close',syncPulse);
+
+function highlight(){
+  stopPulse();
+  const path=callPath(expanded?.target??trace);
+  const lit=new Set(path.slice(1));
+  if(trace!==null&&(path.length===1||model.proposal)){
+    for(const child of board.children[trace])lit.add(child);
   }
   for(const {node,n} of board.labels){
-    const chosen=trace===n;
+    const chosen=path.at(-1)===n;
     node.classList.toggle('selected',chosen);
+    node.classList.toggle('upstream',!chosen&&path.includes(n));
     node.setAttribute('aria-pressed',String(chosen));
-    node.tabIndex=0;
   }
-  for(const {g,d,n} of board.wires){
-    const focus=lit.has(n);
-    g.classList.toggle('lit',focus);
-    g.querySelector('.glint')?.remove();
-    if(animate&&focus&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
-      const flash=svg('path',{class:'glint',d,pathLength:100,'pointer-events':'none'},g);
-      flash.addEventListener('animationend',()=>flash.remove(),{once:true});
-    }
-  }
-  updateHint();
+  board.active=board.wires.filter(({g,n,kind})=>{
+    const active=kind==='end'?trace===n:lit.has(n);
+    g.classList.toggle('lit',active);
+    return active;
+  });
+  syncPulse();
+  updateHint(path);
 }
 function choose(n,focus=false){
   collapseBody();
   selected=trace=n;
-  highlight(true);
+  highlight();
   if(focus){const b=board.buttons[n];b.focus({preventScroll:true});reveal(b)}
 }
-function clearTrace(){if(expanded){collapseBody();return}trace=null;highlight(false)}
+function clearTrace(){if(expanded){collapseBody();return}trace=null;highlight()}
 $('clear').onclick=clearTrace;
 
 function transform(left=0,top=0){
@@ -612,7 +681,7 @@ window.addEventListener('blur',stopDrag);
 window.addEventListener('resize',()=>{if(mode==='map'&&board){
   stopDrag();
   if(board.width===vp.clientWidth&&board.height===vp.clientHeight)return;
-  if(expanded){const old=expanded;collapseBody();fitAll(false);toggleBody(old.n,false);framePath()}
+  if(expanded){const old=expanded;collapseBody();fitAll(false);changeBody(old.n,true,false,old);framePath()}
   else fitAll(!!board.overview);
 }});
 const reviews=new Map();
@@ -966,6 +1035,7 @@ $('oneSide').onclick=()=>{if(splitView){splitView=false;drawFile()}};
 
 function switchTo(next,force=false,side=1){
   if(model.proposal&&next!=='map')return;
+  stopPulse();
   stopDrag();clearTimeout(clickTimer);
   if(board&&mode==='map')board.scroll=[vp.scrollLeft,vp.scrollTop];
   mode=next;document.body.dataset.mode=mode;
@@ -976,7 +1046,11 @@ function switchTo(next,force=false,side=1){
   $('diffMode').querySelector('.fullCount').textContent=model.diff.length+(model.diff.length===1?' file':' files');
   $('meta').replaceChildren(model.labels[0],svgArrow(),model.labels[1]);
   if(model.proposal)$('meta').textContent=(model.proposal.draft?'Local draft':'Proposal')+' · '+model.labels[0];
-  if(map) visible=model.steps.map((_,i)=>i);
+  if(map){
+    visible=model.steps.map((_,i)=>i);
+    // A double-click can target a different diff while a body stays open.
+    if(expanded)selected=trace=expanded.n;
+  }
   if(map)drawMap();else openDiff(force,side);
 }
 function highlightUpdates(prior){
@@ -1028,6 +1102,7 @@ $('goCode').onclick=()=>switchTo('diff',true);
 $('aboutBtn').onclick=()=>{
   $('scope').textContent=model.labels.join(' → ')+'. This snapshot contains changed lines and the selected functions. Other lines are omitted.';
   $('about').showModal();
+  syncPulse();
 };
 document.addEventListener('keydown',e=>{
   if(!model||e.defaultPrevented||$('about').open||$('inputDialog').open||e.ctrlKey||e.metaKey||e.altKey)return;
@@ -1064,6 +1139,7 @@ document.addEventListener('keydown',e=>{
   }
 });
 function releaseReview(){
+  stopPulse();
   stopDrag();clearTimeout(clickTimer);
   $('mapMode').classList.remove('hasUpdates');
   $('mapMode').title='Signature map';
@@ -1110,12 +1186,12 @@ function captureReview(){
     saved.diff={path:v.file,selectedSide:edit&&!edit[1]?0:1,
       selectedLine:edit?(edit[1]||edit[0]):v.line,section:0,fromMap:true};
     saved.map={x:board.x-vp.scrollLeft,y:board.y-vp.scrollTop,zoom:board.zoom,
-      selected,expanded:expanded?.n,fontSize:expanded?.fontSize};
+      selected,expanded:expanded?.n,fontSize:expanded?.fontSize,target:expanded?.target,trace:trace!==null};
     if(model.automatic||model.named){
       const button=board.buttons[selected];
       Object.assign(saved.map,{key:info(selected).key,focusKey:info(model.steps[selected][2]).key,
         fit:board.fit&&!expanded&&!vp.scrollLeft&&!vp.scrollTop,overview:board.overview,
-        trace:trace!==null,focus:document.activeElement===button,
+        targetKey:expanded?info(expanded.target).key:null,focus:document.activeElement===button,
         anchorX:button.offsetLeft,anchorY:button.offsetTop});
     }
   }
@@ -1151,7 +1227,10 @@ function loadReview(next,saved=null){
     if(index<0)saved.map=null;
     else{
       old.selected=index;
-      if(old.expanded!==undefined)old.expanded=old.selected;
+      if(old.expanded!==undefined){
+        old.expanded=old.selected;
+        old.target=model.steps.findIndex(([,k],i)=>model.refs[k].key===old.targetKey&&callPath(i).includes(index));
+      }
     }
   }
   if(saved?.map && saved.map.selected<model.steps.length){
@@ -1160,13 +1239,10 @@ function loadReview(next,saved=null){
     if(old.trace)trace=selected;
     const button=board.buttons[selected];
     if(old.focus)button.focus({preventScroll:true});
-    if(old.fit){if(old.overview)fitAll();highlight(false);return}
+    if(old.fit){if(old.overview)fitAll();highlight();return}
     board.zoom=old.zoom;board.fit=false;
-    if(old.expanded!==undefined){
-      toggleBody(old.expanded,false);
-      expanded.fontSize=old.fontSize;
-      layoutSignatures();
-    }else highlight(false);
+    if(old.expanded!==undefined)changeBody(old.expanded,true,false,old);
+    else highlight();
     const dx=old.key?(old.anchorX-button.offsetLeft)*board.zoom:0;
     const dy=old.key?(old.anchorY-button.offsetTop)*board.zoom:0;
     positionView(old.x+dx,old.y+dy);
