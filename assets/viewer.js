@@ -317,7 +317,7 @@ function drawMap(){
     const {x,y,zoom,fit,overview}=camera;
     Object.assign(board,{zoom,fit,overview});
     positionView(x-camera.scroll[0],y-camera.scroll[1]);
-  }else fitAll(false);
+  }else fitAll();
   highlight();
   showMapUpdates();
 }
@@ -639,13 +639,13 @@ function transform(left=0,top=0){
   $('fit').title=board.overview?'Return to reading size':'Fit all signatures  Home';
 }
 function fitZoom(){
-  return Math.min(1.5,Math.max(1,vp.clientWidth-58)/(board.right+17),Math.max(1,vp.clientHeight-54)/board.bottom);
+  return Math.min(1,Math.max(1,vp.clientWidth-58)/(board.right+17),Math.max(1,vp.clientHeight-54)/board.bottom);
 }
 function fitAll(overview=true){
   if(expanded)collapseBody();
   const w=board.right+17,h=board.bottom;
   const fit=fitZoom();
-  // Open long maps at a legible scale, with the first file at the top.
+  // Fit the whole map by default; Read is an explicit switch to larger text.
   const reading=routes.length>1?Math.max(.85,fit):fit;
   board.overview=overview&&reading>fit;
   board.zoom=overview?fit:reading;
@@ -714,10 +714,11 @@ window.addEventListener('resize',()=>{if(mode==='map'&&board){
   stopDrag();
   if(board.width===vp.clientWidth&&board.height===vp.clientHeight)return;
   if(expanded){const old=expanded;collapseBody();fitAll(false);changeBody(old.n,true,false,old);framePath()}
-  else fitAll(!!board.overview);
+  else if(board.fit)fitAll(!!board.overview);
+  else positionView(board.x-vp.scrollLeft,board.y-vp.scrollTop);
 }});
 const reviews=new Map();
-let review=null,splitView=false,listOpen=innerWidth>=1700,readers=[],groupOffsets=[];
+let review=null,splitView=false,listOpen=true,readers=[],groupOffsets=[];
 function sectionAt(f,line){
   return f.rows[line]?.section??0;
 }
@@ -1238,7 +1239,7 @@ function loadReview(next,saved=null){
   $('beforeKey').textContent=model.proposal?'Current':'Before';
   if(!model.proposal&&routes.length)indexSources();
   $('mapMode').disabled=!routes.length;
-  splitView=saved?.splitView??false;listOpen=saved?.listOpen??(innerWidth>=1700);
+  splitView=saved?.splitView??false;listOpen=saved?.listOpen??true;
   if(saved&&model.diff.length){
     const seen=new Set();
     const index=model.diff.findIndex(f=>f.path===saved.diff?.path);
@@ -1268,7 +1269,7 @@ function loadReview(next,saved=null){
     if(old.trace)trace=selected;
     const button=board.buttons[selected];
     if(old.focus)button.focus({preventScroll:true});
-    if(old.fit){if(old.overview)fitAll();highlight();return}
+    if(old.fit){fitAll(old.overview);highlight();return}
     board.zoom=old.zoom;board.fit=false;
     if(old.expanded!==undefined)changeBody(old.expanded,true,false,old);
     else highlight();

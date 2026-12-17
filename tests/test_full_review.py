@@ -58,6 +58,8 @@ class FullReviewTests(DashboardCase):
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(self.preview.as_uri())
+            expect(page.locator("#fileList")).to_be_visible()
+            expect(page.locator("#toggleList")).to_have_attribute("aria-expanded", "true")
             page.locator("#hideTests").check()
             self.assertEqual(page.locator(".fileItem").count(), 2)
             self.assertFalse(page.get_by_role("button", name="OrderTests.cs", exact=True).count())
@@ -134,3 +136,80 @@ class FullReviewTests(DashboardCase):
             expect(page.locator("#fileName")).to_have_text("Contest.cs")
             self.assertEqual(errors, [])
             browser.close()
+
+    def test_browser_opens_centered_map_and_open_file_list(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Optional browser check needs Playwright and Chromium")
+        browser_path = shutil.which("chromium") or shutil.which("google-chrome")
+        if not browser_path:
+            self.skipTest("Chromium executable unavailable")
+        functions = [
+            f"def flow_{start}_step_{i}(large_argument_name: str):\n"
+            f"    return flow_{start}_step_{i+1}(large_argument_name)\n"
+            if i < 5 else f"def flow_{start}_step_{i}(large_argument_name: str):\n"
+                          "    return large_argument_name\n"
+            for start in range(2) for i in range(6)
+        ]
+        source = "\n".join(functions)
+        self.file("wide.py", source)
+        self.commit("Two tall trees with long signatures")
+        self.reg.register(self.repo, live_map=True)
+        changed = source.replace(": str", ": bytes")
+        self.file("wide.py", changed)
+        server = Dashboard(self.reg)
+        thread = Thread(target=server.run)
+        thread.start()
+        try:
+            with sync_playwright() as driver:
+                browser = driver.chromium.launch(executable_path=browser_path)
+                page = browser.new_page(viewport={"width": 1100, "height": 730})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(server.origin + "/#" + server.token)
+                page.locator(".watchOpen").click()
+                expect(page.locator(".plot")).to_have_count(12)
+                zoom = int(page.locator("#percent").text_content().rstrip("%"))
+                self.assertLess(zoom, 85)
+                # Every node must fit. The graph's visible bounds should be
+                # centered horizontally and vertically, not its selected node.
+                bounds = page.evaluate("""() => {
+                    const viewport = document.querySelector('#viewport').getBoundingClientRect();
+                    const nodes = [...document.querySelectorAll('.plot,.mapHeading')]
+                        .map(e=>e.getBoundingClientRect());
+                    return [
+                        Math.min(...nodes.map(r=>r.left))-viewport.left,
+                        viewport.right-Math.max(...nodes.map(r=>r.right)),
+                        Math.min(...nodes.map(r=>r.top))-viewport.top,
+                        viewport.bottom-Math.max(...nodes.map(r=>r.bottom))
+                    ];
+                }""")
+                self.assertTrue(all(side >= 0 for side in bounds), bounds)
+                self.assertAlmostEqual(bounds[0], bounds[1], delta=20)
+                self.assertAlmostEqual(bounds[2], bounds[3], delta=20)
+
+                page.locator("#plus").click()
+                zoomed = page.locator("#percent").text_content()
+                self.assertNotEqual(zoomed, str(zoom)+"%")
+                self.file("wide.py", changed.replace(": bytes", ": tuple"))
+                expect(page.locator(".plot").first).to_contain_text("tuple", timeout=12000)
+                expect(page.locator("#percent")).to_have_text(zoomed)
+
+                page.locator("#diffMode").click()
+                expect(page.locator("#fileList")).to_be_visible()
+                page.locator("#toggleList").click()
+                expect(page.locator("#fileList")).to_be_hidden()
+                page.locator("#mapMode").click()
+                page.locator("#diffMode").click()
+                expect(page.locator("#fileList")).to_be_hidden()
+                self.file("wide.py", changed.replace(": bytes", ": bool"))
+                expect(page.locator("#diffPanes")).to_contain_text("bool", timeout=12000)
+                expect(page.locator("#fileList")).to_be_hidden()
+                page.locator("#toggleList").click()
+                expect(page.locator("#fileList")).to_be_visible()
+                self.assertEqual(errors, [])
+        finally:
+            server.stopping.set()
+            thread.join(timeout=4)
+            server.server_close()
