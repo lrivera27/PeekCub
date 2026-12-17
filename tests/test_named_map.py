@@ -111,7 +111,7 @@ class NamedMapTests(DashboardCase):
         self.assertEqual(first["routes"][0]["title"], "Compute via normalize")
         self.command("peekcub.py", ["HEAD~", "HEAD", "--map"], text)
         html = self.preview.read_text("utf-8")
-        self.assertNotIn("hidden-", html)
+        self.assertNotIn("hidden-three", html)
         standalone = json.loads(html.split('id="snapshot">')[1].split("</script>")[0])
         self.assertEqual(json.loads(json.dumps(first["refs"])), standalone["refs"])
         self.assertEqual(first["routes"], standalone["routes"])
@@ -233,7 +233,7 @@ class NamedMapTests(DashboardCase):
         record = self.reg.register(self.repo, "HEAD~", branch=name, spec=SIMPLE)
         model = scan(record, detail=True)["model"]
         self.assertEqual(model["refs"]["0"]["versions"][1]["line"], 2)
-        self.assertNotIn("hidden-", json.dumps(model))
+        self.assertNotIn("hidden-value", json.dumps(model))
         self.assertEqual(model["context"][0]["rows"][-1][-1], "    return abs(x)")
 
     def test_named_context_cannot_read_untracked_or_ignored_files_by_guessing(self):

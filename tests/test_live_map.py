@@ -171,7 +171,7 @@ class LiveMapTests(DashboardCase):
         self.file("part.py", "class Part:\n    def fresh(self):\n        return 1\n\nvalue = 1\n\ndef second():\n    return 2\n")
         self.assertEqual(names(scan(row, detail=True)["model"]), ["fresh", "second"])
 
-    def test_unrelated_private_methods_are_not_exposed(self):
+    def test_unrelated_methods_are_not_inferred_as_calls(self):
         text = ("class A:\n    def call(self):\n        return self.secret()\n\n"
                 "class B:\n    def secret(self):\n        return 'unrelated'\n")
         self.file("math.py", text)
@@ -180,7 +180,8 @@ class LiveMapTests(DashboardCase):
         self.file("math.py", text.replace("call(self)", "call(self, arg)"))
         result = scan(row, detail=True)["model"]
         self.assertEqual(names(result), ["call"])
-        self.assertNotIn("unrelated", str(result))
+        self.assertNotIn("unrelated", str(result["refs"]))
+        self.assertIn("unrelated", str(result["diff"]))
 
 
 class OutlineTests(unittest.TestCase):

@@ -16,7 +16,7 @@ __CSS__
     <button id="mapMode" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v2a3 3 0 0 0 3 3h6m3 2v1a3 3 0 0 1-3 3H6M9 13l-3 3 3 3"/><circle cx="4" cy="4" r="2"/><circle cx="16" cy="10" r="2"/></svg>Map</button>
     <button id="diffMode" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M10 3v14M4 10h4m4 0h4m-2-2v4"/></svg>Diff <span class="fullCount"></span></button>
   </nav>
-  <div class="access"><div class="meta" id="meta"></div><button id="editPlan" aria-haspopup="dialog">Model input</button><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
+  <div class="access"><label id="testFilter" title="Hide files matching common unit-test names and directories"><input type="checkbox" id="hideTests"> Hide tests</label><div class="meta" id="meta"></div><button id="editPlan" aria-haspopup="dialog">Model input</button><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
 </header>
 <main>  <section id="map" aria-label="Signature map" hidden>
   <div id="mapbar">
@@ -48,6 +48,7 @@ __CSS__
   </div>
 </section>
 <section id="diff" aria-label="File diff" hidden>
+  <p id="emptyDiff" hidden>All changed files are hidden. Uncheck Hide tests to see them.</p>
   <div id="fileBar">
     <button id="toggleList" title="Toggle changed files" aria-expanded="true" aria-controls="fileList">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M8 3v14"/></svg>

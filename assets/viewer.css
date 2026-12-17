@@ -134,7 +134,8 @@ body{--edge:#3b3b3d;--paper:#1e1e1e;--bar:#252526;--side:clamp(16px,2.25vw,42px)
 #diffPanes{grid-template-rows:minmax(0,1fr);min-height:0;flex:1}
 #diffPanes .reader{position:relative;min-width:0;overflow:auto;scrollbar-color:#696970 #252526;overflow-anchor:none}
 #diffPanes.paired .reader{overflow-x:scroll}
-#diffPanes .reader .lines{padding:0 0 30px}
+#diffPanes .reader .lines{padding:0;position:relative;min-width:100%}
+#diffPanes .lineWindow{position:relative;width:max-content;min-width:100%}
 #diffPanes .sourceLine{font:13px/19px var(--mono);height:1lh;white-space:pre}
 #diffPanes .reader:not(.unified){--gut:52px}
 #diffPanes .sourceLine .gutter{font-size:12px}
@@ -381,3 +382,6 @@ body[data-proposal=true] #activeNode{overflow-x:auto;scrollbar-width:thin}
  #inputDialog{padding:12px}
  .inputActions small{order:-1;width:100%}
 }
+
+#testFilter{white-space:nowrap;cursor:pointer;font-size:13px}
+#emptyDiff{margin:2rem;color:#cbd2d9}

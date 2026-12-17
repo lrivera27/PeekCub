@@ -69,7 +69,9 @@ class ReviewTests(RepoCase):
 
     def model(self):
         html = self.preview.read_text(encoding="utf-8")
-        self.assertNotIn("hidden-", html)
+        self.assertNotIn("hidden-three", html)
+        self.assertNotIn("hidden-four", html)
+        self.assertNotIn("hidden-binary", html)
         self.assertNotIn(MARKUP, html)
         self.assertEqual(html.lower().count("</script>"), 2)
         self.assertIn("connect-src 'none'", html)
@@ -78,13 +80,13 @@ class ReviewTests(RepoCase):
         self.assertIn("script-src 'sha256-" + digest + "'", html)
         return json.loads(re.search(r'id="snapshot">(.*?)</script>', html).group(1))
 
-    def test_only_diff_and_selected_functions_are_retained(self):
+    def test_full_changed_files_but_only_selected_unchanged_functions_are_retained(self):
         self.run_cli("HEAD~", "HEAD", "--map", data=FLOW)
         model = self.model()
         self.assertEqual(model["context"][0]["rows"], [[3, 3, "def normalize(x):"], [4, 4, "    return abs(x)"]])
         files = {f["path"]: f for f in model["diff"]}
-        self.assertEqual(files["math.py"]["rows"], [[2, 2, "def compute(x):", "def compute(x, y):"],
-            [3, 3, "    x += 1"], [0, 4, "    x = normalize(x+y)"], [4, 5, "    return x"]])
+        self.assertEqual(files["math.py"]["rows"], [[1, 1, "# hidden-one"], [2, 2, "def compute(x):", "def compute(x, y):"],
+            [3, 3, "    x += 1"], [0, 4, "    x = normalize(x+y)"], [4, 5, "    return x"], [5, 6, "# hidden-two"]])
         self.assertEqual(files["new text.txt"]["rows"], [[0, 1, MARKUP]])
         self.assertEqual(files["gone.txt"]["rows"], [[1, 0, "deleted text"]])
         self.assertEqual(self.git("status", "--porcelain"), b"")
@@ -94,7 +96,7 @@ class ReviewTests(RepoCase):
         self.run_cli("HEAD~")
         self.assertEqual(self.model()["context"], [])
         self.assertNotIn("return abs", self.preview.read_text(encoding="utf-8"))
-        self.assertNotIn("x += 1", self.preview.read_text(encoding="utf-8"))
+        self.assertIn("x += 1", self.preview.read_text(encoding="utf-8"))
         self.run_cli("--clear")
         self.run_cli("--clear")
         self.assertFalse(self.preview.exists())

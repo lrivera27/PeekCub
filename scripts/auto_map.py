@@ -334,7 +334,7 @@ def automatic_model(repo, commits, files):
     for group in groups:
         if titles[group["title"]] > 1:
             group["title"] = group["steps"][0]["file"]+" · "+group["title"].rsplit(" · ", 1)[1]
-    model = build_model(reader, commits, files, groups, sources=sources)
+    model = build_model(repo, commits, files, groups, sources=sources)
     if groups:
         model["automatic"] = True
         track_edits(model, sources)

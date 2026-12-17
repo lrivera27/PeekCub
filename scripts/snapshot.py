@@ -217,6 +217,32 @@ def project(file, kept):
                 added=added, removed=removed)
 
 
+def full_file(file, old):
+    """Fill gaps from the immutable base; never re-read a moving worktree or index."""
+    rows, positions = [], []
+    a = b = 1
+    for row in file["rows"]:
+        x, y = row[:2]
+        gap = x - a if x else y - b
+        require(gap >= 0 and a + gap <= len(old) + 1, "Invalid diff coordinates.")
+        rows.extend([a+i, b+i, old[a+i-1]] for i in range(gap))
+        a += gap
+        b += gap
+        positions.append(len(rows))
+        if x:
+            require(a == x and a <= len(old) and old[a-1] == row[2], "Source differs from Git diff.")
+            a += 1
+        if y:
+            require(b == y, "Invalid diff coordinates.")
+            b += 1
+        rows.append(row)
+    rows.extend([i, b+i-a, old[i-1]] for i in range(a, len(old)+1))
+    file["rows"] = rows
+    file["sections"] = [[positions[start], positions[end], title]
+                        for start, end, title in file["sections"]]
+    return file
+
+
 def snapshot(repo, base, head, spec):
     commits = (repo.commit(base), repo.commit(head))
     files = parse_patch(repo.patch(*commits))
@@ -228,8 +254,21 @@ def snapshot(repo, base, head, spec):
 
 def build_model(repo, commits, files, spec, *, sources=None):
     selected = defaultdict(lambda: [{}, {}])
-    refs, routes = add_maps(spec, files, repo, commits, selected, sources if sources is not None else {})
-    diff = [project(f, selected[path]) for path, f in files.items()]
+    sources = sources if sources is not None else {}
+    refs, routes = add_maps(spec, files, repo, commits, selected, sources)
+    diff = []
+    for path, change in files.items():
+        file = project(change, selected[path])
+        if change["kind"] == "M" and file["rows"]:
+            old = sources.get((0, path))
+            if old is None:
+                try:
+                    old = repo.source(commits[0], path)
+                except UnicodeDecodeError:
+                    file.update(rows=[], sections=[], note="Non-UTF-8 content omitted")
+            if old is not None:
+                full_file(file, old)
+        diff.append(file)
     for file in diff:
         if "noNewline" in files[file["path"]]:
             file["noNewline"] = files[file["path"]]["noNewline"]

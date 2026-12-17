@@ -364,7 +364,7 @@ def named_model(repo, commits, files, text, *, refresh=False):
             if not refresh:
                 raise ReviewError(reason) from exc
             issues.append(title + " · " + reason)
-    model = build_model(index.repo, commits, files, groups, sources=index.sources)
+    model = build_model(repo, commits, files, groups, sources=index.sources)
     for ref in model["refs"].values():
         for side, version in enumerate(ref["versions"]):
             if version:

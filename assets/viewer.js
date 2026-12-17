@@ -1,6 +1,38 @@
 'use strict';
-let model = null, routes = [];
+let model = null, fullReview = null, routes = [], hiddenViewed = new Map();
 const sources = new Map();
+// Match common test paths and file conventions, not arbitrary "test" substrings.
+function testPath(path){
+  const parts=path.split('/'),file=parts.pop();
+  if(parts.some(p=>/^(?:__tests__|(?:.*[._-])?(?:unit[._-]?)?tests?)$/i.test(p)))return true;
+  return /(?:^test_|_test\.|[.-](?:test|spec)s?\.)/i.test(file)||
+    /(?:Tests?|Specs?)\.(?:cs|vb|java|kt)$/.test(file);
+}
+function withoutTests(snapshot){
+  const diff=snapshot.diff.filter(f=>!testPath(f.path));
+  const context=snapshot.context.filter(f=>!testPath(f.path));
+  const refs=Object.fromEntries(Object.entries(snapshot.refs).filter(([,r])=>
+    !r.versions.some(v=>v&&testPath(v.file))));
+  const routes=[];
+  for(const route of snapshot.routes){
+    // Removing a test caller splits its children into separate roots; never
+    // invent calls between production methods that were separated by a test.
+    const members=[],trees=[];
+    route.steps.forEach(([p,key],i)=>{
+      if(!refs[key])return;
+      const parent=members[p],tree=parent?.tree??{steps:[],original:[]};
+      if(!parent)trees.push(tree);
+      members[i]={tree,index:tree.steps.length};
+      tree.steps.push([parent?.index??-1,key]);tree.original.push(i);
+    });
+    for(const tree of trees){
+      const original=tree.original.indexOf(route.focus);
+      const focus=original>=0?original:tree.steps.findIndex(([,k])=>!refs[k].context);
+      if(focus>=0)routes.push({...route,steps:tree.steps,focus});
+    }
+  }
+  return {...snapshot,diff,context,refs,routes};
+}
 function indexSources(){
   for (const file of [...model.diff, ...model.context]) {
     const pair = [Object.create(null), Object.create(null)];
@@ -685,7 +717,7 @@ window.addEventListener('resize',()=>{if(mode==='map'&&board){
   else fitAll(!!board.overview);
 }});
 const reviews=new Map();
-let review=null,splitView=false,listOpen=innerWidth>=1700,readers=[],firstRows=[];
+let review=null,splitView=false,listOpen=innerWidth>=1700,readers=[],groupOffsets=[];
 function sectionAt(f,line){
   return f.rows[line]?.section??0;
 }
@@ -713,7 +745,7 @@ function prepare(file){
       if(s?.includes('"""')){triple[i]=!triple[i];return false}
       return triple[i];
     });
-    return {text,section,changed,numbers:[a||null,b||null],literal,ranges:changed?changes(...text):[[],[]]};
+    return {text,section,changed,numbers:[a||null,b||null],literal};
   });
   return {...file,rows,groups,edits};
 }
@@ -734,7 +766,7 @@ function stats(target,added,removed){
 }
 function fileKind(f){return f.kind}
 function refreshDiff(next){
-  if(mode!=='diff'||!review||routes.length||next.routes.length)return false;
+  if(mode!=='diff'||!review||routes.length||next.routes.length||$('hideTests').checked)return false;
   const path=currentFile().path,index=next.diff.findIndex(f=>f.path===path);
   if(index<0||!currentFile().version||currentFile().version!==next.diff[index].version)return false;
   // A change elsewhere should not disturb this selection, focus, scroll, or help dialog.
@@ -748,7 +780,7 @@ function refreshDiff(next){
     }
     return prepare(file);
   });
-  reviews.clear();sources.clear();model=next;
+  reviews.clear();sources.clear();fullReview=model=next;
   Object.assign(review,{files,file:index,viewed});reviews.set(model,review);
   $('diffMode').querySelector('.fullCount').textContent=files.length+' files';
   $('filePosition').textContent=(index+1)+' / '+files.length;
@@ -799,8 +831,7 @@ function openDiff(force,side=1){
     const file=currentFile();
     const index=file.rows.findIndex(r=>r.numbers[resume.side]===resume.number);
     const view=readers[0];
-    const line=view.sides[resume.side]?.[index]??view.anchors[index];
-    const y=line&&Number.isFinite(resume.offset)?line.offsetTop+resume.offset:resume.top;
+    const y=index>=0&&Number.isFinite(resume.offset)?view.topOf(index,resume.side)+resume.offset:resume.top;
     readers.forEach((v,i)=>v.scrollTo(resume.left[i]??0,y));
   }
 }
@@ -874,26 +905,43 @@ function pageDiff(k){
   const view=readers[0];
   view.scrollTop+=k*Math.max(24,view.clientHeight-52);
 }
-function rowPlan(file){
-  const plan=[];
-  let old=0,current=0;
-  for(const [i,row] of file.rows.entries()){
-    const [a,b]=row.numbers;
-    const skipped=a?a-old-1:b?b-current-1:0;
-    if(skipped>0){
-      plan.push({skipped});
-      old+=skipped;current+=skipped;
-    }
-    if(a)old=a;
-    if(b)current=b;
-    plan.push(i);
+// Logical rows are aligned old/new source pairs. Inline replacements have two
+// visual rows (additions first); split view has one fixed-height row per pair.
+const LINE_HEIGHT=19;
+function lineWindow(view,table,file,side,unified){
+  const entries=[],anchors=[],sides=[[],[]];
+  function put(index,i){
+    sides[i][index]=entries.length;anchors[index]??=entries.length;
+    entries.push([index,i]);
   }
-  return plan;
-}
-function renderGap(gap){
-  const row=el('div','contextGap');
-  row.append(el('span','',gap.skipped+' unchanged '+(gap.skipped===1?'line':'lines')+' omitted'));
-  return row;
+  for(let n=0;n<file.rows.length;n++){
+    const row=file.rows[n];
+    if(!unified||!row.changed){put(n,side);continue}
+    let end=n;
+    while(file.rows[end+1]?.changed&&sectionAt(file,end+1)===row.section)end++;
+    for(const i of [1,0])for(let k=n;k<=end;k++)if(file.rows[k].text[i]!==null)put(k,i);
+    n=end;
+  }
+  view.topOf=(index,i)=>((i==null?undefined:sides[i][index])??anchors[index])*LINE_HEIGHT;
+  view.atTop=y=>entries[Math.max(0,Math.min(entries.length-1,Math.floor(y/LINE_HEIGHT)))];
+  const canvas=el('div','lineWindow');
+  table.style.height=entries.length*LINE_HEIGHT+30+'px';
+  table.append(canvas);
+  let start=-1,stop=-1;
+  view.paintWindow=()=>{
+    const n=Math.floor(view.scrollTop/LINE_HEIGHT),first=Math.max(0,n-16);
+    const last=Math.min(entries.length,n+Math.ceil(view.clientHeight/LINE_HEIGHT)+16);
+    if(first===start&&last===stop)return;
+    start=first;stop=last;
+    const fragment=document.createDocumentFragment();
+    for(let j=start;j<stop;j++){
+      const [index,i]=entries[j],line=makeLine(file.rows[index],index,i,unified);
+      if(anchors[index]===j&&index===view.selectedRow)line.classList.add('current');
+      fragment.append(line);
+    }
+    canvas.style.top=start*LINE_HEIGHT+'px';
+    canvas.replaceChildren(fragment);
+  };
 }
 function makeLine(row,index,i,unified){
   const line=el('div','sourceLine '+columns[i]);
@@ -906,7 +954,10 @@ function makeLine(row,index,i,unified){
     num.append(el('span','',!row.changed||!i?row.numbers[0]??'':''),
       el('span','',!row.changed||i?row.numbers[1]??'':''));
   }else num.textContent=row.numbers[i]??'';
-  if(codeFile(currentFile().path))paint(code,row.text[i],row.ranges[i],row.literal[i]);
+  if(codeFile(currentFile().path)){
+    if(row.changed&&!row.ranges)row.ranges=changes(...row.text);
+    paint(code,row.text[i],row.ranges?.[i]??[],row.literal[i]);
+  }
   else code.textContent=row.text[i];
   line.append(num,code);return line;
 }
@@ -922,7 +973,6 @@ function drawFile(){
   $('oneSide').setAttribute('aria-pressed',String(!splitView));
   stats($('fileStats'),f.added,f.removed);
   updateViewed();bringFileIntoView();
-  const layout=rowPlan(f);
 
   readers=(split?[0,1]:[removed?0:1]).map(i=>{
     const label=f.note?'File change':fresh?'Added file':removed?'Deleted file':unified?'Inline diff':i?'After':'Before';
@@ -932,51 +982,29 @@ function drawFile(){
     const view=el('div','reader '+(unified?'unified':columns[i]));
     view.tabIndex=0;view.setAttribute('aria-label',label+' '+f.path);
     const table=el('div','lines');
-    view.anchors=[];
-    view.sides=[[],[]];
-    view.lines=[];
-    function appendLine(index,side){
-      const line=makeLine(f.rows[index],index,side,unified);
-      line.dataset.side=side;
-      view.sides[side][index]=line;
-      view.anchors[index]??=line;
-      view.lines.push(line);
-      table.append(line);
-    }
     if(fresh)table.classList.add('newFile');
-    for(let p=0;p<layout.length;p++){
-      const item=layout[p];
-      if(typeof item!=='number'){table.append(renderGap(item));continue}
-      const row=f.rows[item];
-      if(!unified||!row.changed)appendLine(item,i);
-      else{
-        let end=p;
-        while(typeof layout[end+1]==='number'&&f.rows[layout[end+1]].changed&&sectionAt(f,layout[end+1])===sectionAt(f,item))end++;
-        for(const side of [1,0])for(let k=p;k<=end;k++){
-          const j=layout[k];
-          if(f.rows[j].text[side]!==null)appendLine(j,side);
-        }
-        p=end;
-      }
-    }
-    view.append(table);lower.append(view);return view;
+    view.append(table);lower.append(view);
+    lineWindow(view,table,f,i,unified);
+    view.paintWindow();return view;
   });
-  firstRows=f.groups.map(g=>readers[0].anchors[g.start]);
+  groupOffsets=f.groups.map(g=>readers[0].topOf(g.start));
   for(const v of readers)v.onscroll=()=>{
     if(mode!=='diff'||!readers.includes(v))return;
+    v.paintWindow();
     for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-v.scrollTop)>1)peer.scrollTop=v.scrollTop;
-    const y=v.scrollTop,here=v.current.offsetTop;
+    const y=v.scrollTop,here=v.topOf(v.selectedRow);
     if(here>=y-4&&here<y+v.clientHeight-8)return;
-    const next=rowAt(firstRows,y+v.clientHeight*.45);
+    const next=rowAt(groupOffsets,y+v.clientHeight*.45);
     if(next!==review.group){selectChange(next);showPosition()}
   };
   moveToChange();
 }
+window.addEventListener('resize',()=>readers.forEach(v=>v.paintWindow()));
 function rowAt(lines,y){
   let lo=0,hi=lines.length;
   while(lo<hi){
     const mid=(lo+hi)>>>1;
-    if(lines[mid].offsetTop<=y)lo=mid+1;
+    if(lines[mid]<=y)lo=mid+1;
     else hi=mid;
   }
   return Math.max(0,lo-1);
@@ -999,22 +1027,16 @@ function showPosition(){
     $('fileRange').append(' · No final newline '+(before&&after?'on either side':before?'before':'after'));
   }
   for(const v of readers){
-    v.current?.classList.remove('current');
-    v.current=v.anchors[review.line??g.start];
-    v.current.classList.add('current');
+    v.querySelector('.current')?.classList.remove('current');
+    v.selectedRow=review.line??g.start;
+    v.querySelector('[data-line="'+v.selectedRow+'"]')?.classList.add('current');
   }
 }
 function moveToChange(){
   showPosition();
-  const anchor=readers[0].current;
-  let start=anchor;
-  if(review.line===null){
-    for(let i=0;i<3&&start.previousElementSibling&&Number(start.previousElementSibling.dataset.line)>=currentFile().sections[review.section][0];i++)start=start.previousElementSibling;
-  }
-  if(start.previousElementSibling?.classList.contains('contextGap'))start=start.previousElementSibling;
-  const top=readers[0].scrollTop+start.getBoundingClientRect().top-readers[0].getBoundingClientRect().top;
+  const top=Math.max(0,readers[0].topOf(readers[0].selectedRow)-(review.line===null?3*LINE_HEIGHT:0));
   for(const v of readers){
-    v.scrollTop=top;v.scrollLeft=0;
+    v.scrollTop=top;v.scrollLeft=0;v.paintWindow();
     const word=v.querySelector('.current .delta');
     if(review.line===null&&word&&word.offsetLeft>v.clientWidth-50)v.scrollLeft=Math.max(0,word.offsetLeft-v.clientWidth/2);
   }
@@ -1051,7 +1073,9 @@ function switchTo(next,force=false,side=1){
     // A double-click can target a different diff while a body stays open.
     if(expanded)selected=trace=expanded.n;
   }
-  if(map)drawMap();else openDiff(force,side);
+  const empty=!map&&!model.diff.length;
+  $('emptyDiff').hidden=!empty;$('fileArea').hidden=$('fileBar').hidden=empty;
+  if(map)drawMap();else if(!empty)openDiff(force,side);
 }
 function highlightUpdates(prior){
   const old=new Map(Object.values(prior?.refs??{}).map(ref=>[ref.key,ref]));
@@ -1100,7 +1124,7 @@ $('mapMode').onclick=()=>{
 $('diffMode').onclick=()=>{if(mode!=='diff')switchTo('diff',!!expanded)};
 $('goCode').onclick=()=>switchTo('diff',true);
 $('aboutBtn').onclick=()=>{
-  $('scope').textContent=model.labels.join(' → ')+'. This snapshot contains changed lines and the selected functions. Other lines are omitted.';
+  $('scope').textContent=model.labels.join(' → ')+'. Diff includes whole changed text files. Unchanged files contribute only selected functions.';
   $('about').showModal();
   syncPulse();
 };
@@ -1129,7 +1153,7 @@ document.addEventListener('keydown',e=>{
                    board.y-vp.scrollTop+(k==='ArrowUp'?65:k==='ArrowDown'?-65:0));
       showMapUpdates();
     }
-  }else{
+  }else if(review){
 
     const action={arrowup:()=>e.shiftKey?stepChange(-1):stepSection(-1),arrowdown:()=>e.shiftKey?stepChange(1):stepSection(1),
       arrowleft:()=>stepFile(-1),arrowright:()=>stepFile(1),pageup:()=>pageDiff(-1),pagedown:()=>pageDiff(1),
@@ -1149,15 +1173,16 @@ function releaseReview(){
   for(const id of ['nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
                    'scope','fileName','question','activeNode','fileRange','meta'])$(id).replaceChildren();
   sources.clear();reviews.clear();
-  model=review=trace=expanded=board=null;
-  selected=0;readers=[];firstRows=[];visible=[];routes=[];
+  fullReview=model=review=trace=expanded=board=null;hiddenViewed.clear();
+  selected=0;readers=[];groupOffsets=[];visible=[];routes=[];
   vp.classList.remove('reading');vp.scrollTo(0,0);
   mode='home';document.body.dataset.mode=mode;
 }
 // Keep positions and digests only, never source text, between dashboard visits.
 function captureReview(){
   if(!model||model.proposal)return null;
-  const saved={mode,splitView,listOpen,viewed:new Map()};
+  const saved={mode,splitView,listOpen,hideTests:$('hideTests').checked,viewed:new Map(hiddenViewed)};
+  if(!model.diff.length)return saved;
   const progress=review??reviews.get(model);
   if(progress)for(const i of progress.viewed){
     const f=model.diff[i];
@@ -1165,15 +1190,14 @@ function captureReview(){
   }
   if(mode==='diff'){
     const view=readers[0],top=view.scrollTop;
-    const anchor=view.lines[rowAt(view.lines,top)];
-    const nums=currentFile().rows[anchor.dataset.line].numbers;
-    const rendered=Number(anchor.dataset.side);
+    const [index,rendered]=view.atTop(top);
+    const nums=currentFile().rows[index].numbers;
     const side=nums[rendered]?rendered:1-rendered;
     const chosen=currentFile().rows[review.line??currentFile().groups[review.group].start].numbers;
     const selectedSide=chosen[0]?0:1;
     saved.diff={path:currentFile().path,section:review.section,top,side,number:nums[side],
       selectedSide,selectedLine:chosen[selectedSide],
-      left:readers.map(v=>v.scrollLeft),offset:top-anchor.offsetTop};
+      left:readers.map(v=>v.scrollLeft),offset:top-view.topOf(index,rendered)};
   }else if(board){
     const ref=diffRef(selected),v=ref.versions[1];
     const file=model.diff.find(f=>f.path===v.file);
@@ -1200,20 +1224,25 @@ function captureReview(){
 function loadReview(next,saved=null){
   releaseReview();
   if(next.proposal)Object.assign(next,proposalMap(next.proposal,next.proposal.text));
-  model=next;routes=model.routes;
+  fullReview=next;
+  const control=$('hideTests');
+  control.checked=!!saved?.hideTests&&!next.proposal;
+  $('testFilter').hidden=!!next.proposal;
+  model=control.checked?withoutTests(next):next;routes=model.routes;
+  if(control.checked&&saved)hiddenViewed=new Map([...saved.viewed].filter(([path])=>testPath(path)));
   document.body.dataset.proposal=String(!!model.proposal);
   vp.setAttribute('aria-label',model.proposal?
     'Proposed calls. Select a signature to trace. Up and down select changes. Home fits the map.':
     'Signature map. Up and down select changed signatures. Enter opens the diff.');
   $('afterKey').textContent=model.proposal?'Proposed':'After';
   $('beforeKey').textContent=model.proposal?'Current':'Before';
-  if(!model.proposal)indexSources();
+  if(!model.proposal&&routes.length)indexSources();
   $('mapMode').disabled=!routes.length;
   splitView=saved?.splitView??false;listOpen=saved?.listOpen??(innerWidth>=1700);
-  if(saved){
+  if(saved&&model.diff.length){
     const seen=new Set();
     const index=model.diff.findIndex(f=>f.path===saved.diff?.path);
-    model.diff.forEach((f,i)=>{if(f.version&&saved.viewed.get(f.path)===f.version)seen.add(i)});
+    model.diff.forEach((f,i)=>{if(saved.viewed.has(f.path)&&saved.viewed.get(f.path)===f.version)seen.add(i)});
     reviews.set(model,{files:model.diff.map(prepare),file:0,group:0,source:-1,viewed:seen,
       resume:index<0||routes.length&&saved.diff?.fromMap?null:{...saved.diff,index}});
   }
@@ -1248,6 +1277,12 @@ function loadReview(next,saved=null){
     positionView(old.x+dx,old.y+dy);
   }
 }
+$('hideTests').onchange=()=>{
+  if(!fullReview)return;
+  const saved=captureReview();
+  saved.hideTests=$('hideTests').checked;saved.map=null;
+  loadReview(fullReview,saved);
+};
 marks();
 const initial=JSON.parse($('snapshot').textContent);
 if(initial)loadReview(initial);

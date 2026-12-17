@@ -446,7 +446,8 @@ class SessionTests(DashboardCase):
         status, view = self.fetch(self.path + "/view")
         self.assertEqual(status, 200)
         self.assertIn(b"math.py", view)
-        self.assertNotIn(b"hidden-", view)
+        self.assertIn(b"hidden-one", view)
+        self.assertNotIn(b"hidden-three", view)
         version = json.loads(view)["version"]
         self.assertNotIn("model", json.loads(self.fetch(self.path+"/view", **{"X-PeekCub-Version": version})[1]))
         self.file("math.py", "another edit\n")
