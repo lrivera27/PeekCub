@@ -1,6 +1,6 @@
 ---
 name: peekcub
-description: Use before the first edit on a coding task or PR in a trusted local Git checkout. Start PeekCub's live map and diff, then reuse that review at handoff. Also use for reviewing existing Git changes.
+description: Before the first edit on a coding task or PR, name the task and start PeekCub’s live map and diff in a trusted local Git checkout. Reuse the review at handoff. Also use for existing Git changes.
 ---
 
 ## Before editing
@@ -8,13 +8,15 @@ description: Use before the first edit on a coding task or PR in a trusted local
 Register once from the target worktree root, even if the dashboard is closed. Use installed Python 3.13+ and Git. Skip read-only tasks, sensitive checkouts and user opt-outs. For a design proposal use `peekcub-propose`.
 
 ```
-python -I -S -B "<skill>/scripts/dashboard.py" add --live-map
+python -I -S -B "<skill>/scripts/dashboard.py" add --live-map --title "TASK"
 ```
 
-`<skill>` is this skill's directory. The first registration pins HEAD. Tell the user which worktree row to open. Append `--include "path"` for each planned untracked file. Repeat only to add names or a [verified map](references/map.md).
+Replace `TASK` with a short title describing the change, such as “Prevent duplicate invoices”. Reuse an approved proposal's title when available. Keep branch names, IDs and sensitive details out. Refer to the review by title.
+
+`<skill>` is this skill's directory. The first registration pins HEAD. Append `--include "path"` for each planned untracked file. Omit `--title` on later updates to keep the name. Use a [verified map](references/map.md) when needed.
 
 - For work already underway, supply its starting revision after `add`.
-- For commits alone, use `add BASE --branch "NAME" --live-map`.
+- For commits alone, use `add BASE --branch "NAME" --live-map --title "TASK"`.
 
 ## During review
 

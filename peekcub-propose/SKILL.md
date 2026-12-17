@@ -19,6 +19,6 @@ Verify 1-based declaration ranges at HEAD or `--base REV`. Every selected line i
 
 Share the title, never the private link. If needed, the user starts `python -I -S -B "<peekcub>/scripts/dashboard.py"`. Browser edits reach you only if pasted into chat. Reuse the checkout, branch, base and title to revise. The registry keeps the outline until ×.
 
-Wait for approval. When implementing, use `peekcub` before the first edit and point the user to the new worktree row.
+Wait for approval. When implementing, use `peekcub` before the first edit with the same title and point the user to the worktree row.
 
 For a one-off in a checkout with its own `.git` directory, pipe the same outline to `python -I -S -B "<peekcub>/scripts/peekcub.py" HEAD --propose "Title"`. Link `.git/peekcub.html` on success and clear it with `peekcub.py --clear` after review.

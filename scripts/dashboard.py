@@ -183,6 +183,7 @@ def main():
     plan.add_argument("--base", help="Local commit for existing signatures (default HEAD)")
     add = actions.add_parser("add", help="Register this saved worktree or one local branch")
     add.add_argument("base", nargs="?", help="Pin the comparison base once (default current tip)")
+    add.add_argument("--title", help="Name or rename this review without changing its Git target")
     add.add_argument("--branch", help="Follow local branch commits instead of working files")
     add.add_argument("--include", action="append", default=[], help="An exact, non-ignored new file")
     add.add_argument("--map", action="store_true", help="Attach a signature map from stdin")
@@ -196,7 +197,7 @@ def main():
             print("Proposed", record["id"][:8], "from", record["base"][:10])
         elif args.action == "add":
             record = registry.register(Path.cwd(), args.base, args.branch, args.include,
-                                       read_map() if args.map else None, live_map=args.live_map)
+                                       read_map() if args.map else None, live_map=args.live_map, title=args.title)
             print("Registered", record["id"][:8], "from", record["base"][:10])
         else:
             with Dashboard(registry) as server:

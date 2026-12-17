@@ -12,7 +12,7 @@ import time
 
 from live_git import Checkout, LiveRepo, safe_path, scan, target
 from local_git import ReviewError, link, local_directory
-from proposal import proposal, validate_plan
+from proposal import proposal, validate_plan, validate_title
 from snapshot import require
 
 RECORD_PREFIX = b'{"peekcub":"registration","format":1,'
@@ -144,6 +144,8 @@ class Registry:
             require(record["branch"] is None and not record["include"], "Invalid proposal.")
         else:
             require("proposal" not in record, "Invalid review.")
+            if "title" in record:
+                validate_title(record["title"])
         return record
 
     def records(self):
@@ -192,10 +194,10 @@ class Registry:
             group = sha256(os.fsencode(r["project_root"])).hexdigest()[:16]
             binding = r["binding"] or "Detached HEAD"
             item = dict(id=r["id"], project=project, group=group, base=r["base"][:10],
-                        label=binding, folder=Path(r["root"]).name,
+                        label=r.get("title", binding), binding=binding, folder=Path(r["root"]).name,
                         kind="Branch" if r["branch"] else "Worktree", included=len(r["include"]))
             if "proposal" in r:
-                item.update(kind="Proposal", label=r["title"], binding=binding)
+                item["kind"] = "Proposal"
             result.append(item)
         return result
 
@@ -235,7 +237,9 @@ class Registry:
                           include=[], title=title, proposal=text)
         return self.publish(path, record, prior)
 
-    def register(self, root, base=None, branch=None, include=(), spec=None, *, live_map=False):
+    def register(self, root, base=None, branch=None, include=(), spec=None, *, live_map=False, title=None):
+        if title is not None:
+            validate_title(title)
         require(not branch or not include, "A branch follows commits. Register a worktree for new files.")
         for path in include:
             safe_path(path)
@@ -253,8 +257,6 @@ class Registry:
                     "Dismiss the moved or replaced checkout before registering it again.")
             if base:
                 require(repo.commit(base) == prior["base"], "Base already pinned. Dismiss to change it.")
-            if not spec and not include and (not live_map or prior.get("liveMap")):
-                return prior
             record = dict(prior)
         else:
             record = dict(peekcub="registration", format=1, id=secrets.token_hex(16), created=time.time_ns(),
@@ -262,16 +264,22 @@ class Registry:
                           store=str(repo.store), identity=repo.checkout.identity(), branch=branch, binding=binding,
                           base=repo.commit(base) if base else tip, include=[])
         record["include"] = sorted(set(record["include"]).union(include))
+        if title is not None:
+            record["title"] = title
         if live_map:
             record["liveMap"] = True
         require(len(record["include"]) <= 64, "Select up to 64 new files.")
         if spec:
             record["map"] = map_fields(spec)
             record["mapped"] = scan(record, attach=True)["version"]
-        return self.publish(path, record, prior, reuse=not spec and not include and not live_map)
+        if prior == record:
+            return prior
+        return self.publish(path, record, prior, reuse=not spec and not include and not live_map and title is None)
 
     def publish(self, path, record, prior, *, reuse=False):
-        record["revision"] = secrets.token_hex(8)
+        # A title-only edit is visible in the list. Keep the open map and diff intact.
+        if not (prior and "title" in record and record == dict(prior, title=record["title"])):
+            record["revision"] = secrets.token_hex(8)
         data = json.dumps(record, allow_nan=False, separators=(",", ":")).encode()
         require(len(data) <= 131072, "Registration is too large.")
         with self.locked():

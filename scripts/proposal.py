@@ -16,9 +16,13 @@ def read_plan():
     return data.decode("utf-8-sig").replace("\r\n", "\n").rstrip("\n")
 
 
-def validate_plan(title, text):
+def validate_title(title):
     require(isinstance(title, str) and 0 < len(title) <= 120 and title.strip() == title
-            and title.isprintable(), "Give the proposal a short one-line title.")
+            and title.isprintable(), "Use a one-line title of 1–120 characters without surrounding spaces.")
+
+
+def validate_plan(title, text):
+    validate_title(title)
     require(isinstance(text, str) and text and len(text.encode("utf-8")) <= MAX_BYTES,
             "Supply a proposal of up to 16 KiB on stdin.")
     lines = text.split("\n")

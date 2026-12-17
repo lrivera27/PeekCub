@@ -94,19 +94,46 @@
     }
   }
 
+  function describe(row) {
+    const hint=[row.kind];
+    if(row.binding&&row.binding!==row.label)hint.push(row.binding);
+    if(row.kind==='Worktree'&&row.folder!==row.project)hint.push(row.folder);
+    hint.push('from '+row.base.slice(0,7));
+    if(row.included)hint.push(row.included+' named');
+    if(row.summary.liveMap)hint.push('Live map');
+    if(row.summary.staged)hint.push(row.summary.staged+' staged');
+    hint.push(row.id.slice(0,6));
+    row.hint.textContent=hint.join(' · ');
+    row.open.title=[row.project,row.label,row.hint.textContent,'Base '+row.base,row.issue.textContent].join(' · ');
+    if(active===row){
+      $('liveName').textContent=row.project+' / '+row.label+' · '+row.hint.textContent;
+      $('liveName').title=row.open.title;
+      const title=row.label+' · '+row.project+' · PeekCub';
+      if(document.title!==title)document.title=title;
+    }
+  }
+
+  function nameRow(row,item) {
+    row.project=item.project;
+    row.label=item.label;
+    row.heading.textContent=item.label;
+    row.close.title='Dismiss '+item.project+' / '+item.label+' · '+item.id.slice(0,6)+' · Keep all files';
+    row.close.setAttribute('aria-label',row.close.title);
+  }
+
   function newRow(item) {
     const row = {...item, node: el('div','watchRow'), open: el('button','watchOpen'),
       close: el('button','unwatch','×'), count: el('span','fileTotal'),
       issue: el('span','watchIssue'), delta: el('span','numstat'), tip: el('span','revision')};
     const target = el('span','watchTarget');
+    row.heading=el('span','watchLabel');
     row.hint=el('span','watchHint');
-    target.append(el('span','watchLabel',item.label),row.hint);
+    target.append(row.heading,row.hint);
+    nameRow(row,item);
     const glyph = item.kind === 'Proposal' ? 'M3 15L14 4l3 3L6 18H3z M12 6l3 3 M10 17h7' : item.kind === 'Worktree'
       ? 'M3 3h14v11H3z M7 17h6 M10 14v3 M6 6l2 2-2 2 M10 10h3'
       : 'M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4v6 M5 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4 M15 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4q0 5-10 5';
     row.open.append(icon(glyph),target,row.issue,row.count,row.delta,row.tip);
-    row.close.title = 'Dismiss ' + item.project + ' / ' + item.label + ' · '+item.id.slice(0,6)+' · Keep all files';
-    row.close.setAttribute('aria-label',row.close.title);
     row.open.onclick = () => {
       if (!row.ready||row.closing||stopped||active===row) return;
       active = row;
@@ -131,13 +158,6 @@
     }
     row.summary = s;
     row.node.dataset.state = s.state;
-    const hint = [row.kind==='Proposal'?'Proposal · '+row.binding:row.kind==='Worktree'?'Worktree · '+row.folder:'Branch · commits',
-      'from '+row.base.slice(0,7)];
-    if(row.included)hint.push(row.included+' named');
-    if(s.liveMap)hint.push('Live map');
-    if(s.staged)hint.push(s.staged+' staged');
-    hint.push(row.id.slice(0,6));
-    row.hint.textContent=hint.join(' · ');
     row.ready=ready;
     row.open.setAttribute('aria-disabled',String(!ready));
     row.issue.textContent = s.reason || (s.skipped?'Named files skipped':s.indexOnly?'Staged only':
@@ -149,14 +169,12 @@
     row.delta.hidden = !changed;
     if (changed) stats(row.delta,s.added,s.removed);
     else row.delta.replaceChildren();
-    row.open.title = [row.project,row.label,row.hint.textContent,'Base '+row.base,row.issue.textContent].join(' · ');
+    describe(row);
     if (active===row) {
       if(waiting){
         if(mode!=='waiting'){
           releaseReview();row.saved=null;row.visible='';
           mode='waiting';document.body.dataset.mode=mode;
-          $('liveName').textContent=row.project+' / '+row.label+' · '+row.kind;
-          document.title=row.label+' · '+row.project+' · PeekCub';
           $('watchNotice').textContent='';
           $('backHome').focus();
         }
@@ -212,9 +230,6 @@
         if(!opening&&snapshot.automatic)highlightUpdates(prior);
       }
       row.visible = summary.version;
-      $('liveName').textContent = row.project+' / '+row.label+' · '+row.kind+' · '+row.id.slice(0,6);
-      $('liveName').title = row.open.title;
-      document.title = row.label+' · '+row.project+' · PeekCub';
       update(row,summary);
       if (opening) $('backHome').focus();
     } catch {
@@ -254,14 +269,15 @@
       for (const row of rows.values()) if (!present.has(row.id)) forget(row);
       const queue = items.map(item=>{
         const row=rows.get(item.id)||newRow(item);
-        if(row.project!==item.project){
-          row.project=item.project;
-          const title=ensureGroup(row).firstElementChild;
-          title.querySelector('span').textContent=title.title=item.project;
-          row.close.title='Dismiss '+item.project+' / '+item.label+' · '+item.id.slice(0,6)+' · Keep all files';
-          row.close.setAttribute('aria-label',row.close.title);
-        }
         row.included=item.included;
+        if(row.project!==item.project||row.label!==item.label){
+          if(row.project!==item.project){
+            const title=ensureGroup(item).firstElementChild;
+            title.querySelector('span').textContent=title.title=item.project;
+          }
+          nameRow(row,item);
+          describe(row);
+        }
         return row;
       });
       $('total').textContent = String(rows.size);

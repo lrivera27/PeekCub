@@ -36,6 +36,45 @@ class DashboardCase(RepoCase):
 
 
 class RegistrationTests(DashboardCase):
+    def test_titles_are_independent_of_the_git_binding_and_the_proposal(self):
+        branch = self.git("branch", "--show-current").decode().strip()
+        title = "Verify totals before saving"
+        live = self.reg.register(self.repo, title=title, live_map=True)
+        committed = self.reg.register(self.repo, "HEAD~", branch=branch, title="Refactor invoice taxes")
+        plan = self.reg.propose(self.repo, title, "math.py:2 -> def compute(x, y, tax):")
+        items = {r["id"]: r for r in Registry(self.home).public()}
+        self.assertEqual(len(items), 3)
+        for row, kind in ((live, "Worktree"), (committed, "Branch"), (plan, "Proposal")):
+            item = items[row["id"]]
+            self.assertEqual((item["label"], item["binding"], item["kind"]),
+                             (row["title"], branch, kind))
+        self.assertEqual(scan(committed)["state"], "changed")
+        self.assertEqual(scan(live)["state"], "clean")
+
+    def test_cli_names_an_existing_review_and_later_updates_keep_the_title(self):
+        original = self.reg.register(self.repo, "HEAD~", include=["future.py"], spec=[FLOW], live_map=True)
+        self.assertEqual(self.reg.public()[0]["label"], original["binding"])
+        command = [sys.executable, "-I", "-S", "-B", str(CLI.with_name("dashboard.py")), "add", "--title"]
+        for title in ("Fix billing", "Check tax & currency"):
+            subprocess.run([*command, title], env=dict(os.environ, PEEKCUB_HOME=str(self.home)),
+                           cwd=self.repo, capture_output=True, timeout=15, check=True)
+            item, = self.reg.public()
+            self.assertEqual(item["label"], title)
+            self.assertEqual(self.reg.get(item["id"]), dict(original, title=title))
+        updated = self.reg.register(self.repo, include=["another.py"])
+        self.assertEqual(updated["title"], title)
+        self.assertEqual(updated["include"], ["another.py", "future.py"])
+        self.assertEqual(updated["id"], original["id"])
+        self.assertTrue(self.reg.dismiss(original["id"]))
+        self.assertEqual(self.reg.public(), [])
+
+    def test_invalid_titles_never_replace_a_review(self):
+        original = self.reg.register(self.repo, title="Restore missing totals")
+        for invalid in ("", " ", " ends ", "two\nlines", "\t", "a\x00b", "\u202e", "x"*121, 42):
+            with self.subTest(title=invalid), self.assertRaises(ReviewError):
+                self.reg.register(self.repo, title=invalid)
+        self.assertEqual(self.reg.get(original["id"]), original)
+
     def test_unused_old_fields_are_never_persisted(self):
         self.file("new.py", "def helper():\n    pass\n")
         spec = [{"title": "New helper", "steps": [
@@ -381,6 +420,19 @@ class SessionTests(DashboardCase):
         self.assertEqual(self.fetch("/SKILL.md")[0], 404)
         self.assertEqual(self.fetch("/api/stop", "POST", Authorization="bad")[0], 403)
         self.assertEqual(len(self.reg.public()), 1)
+
+    def test_rename_updates_list_without_invalidating_open_review(self):
+        prior = json.loads(self.fetch(self.path+"/view")[1])
+        title = "Fix <totals> & rounding"
+        updated = self.reg.register(self.repo, title=title)
+        entry, = json.loads(self.fetch("/api/reviews")[1])
+        self.assertEqual(entry["label"], title)
+        self.assertEqual(entry["id"], self.row["id"])
+        self.assertEqual(entry["binding"], self.row["binding"])
+        self.assertEqual(updated["revision"], self.row["revision"])
+        result = json.loads(self.fetch(self.path+"/view", **{"X-PeekCub-Version":prior["version"]})[1])
+        self.assertNotIn("model", result)
+        self.assertNotIn(title.encode(), self.fetch("/")[1])
 
     def test_summary_detail_dismiss_and_stop(self):
         status, items = self.fetch("/api/reviews")
