@@ -327,7 +327,7 @@ function positionView(x,y){
     transform(left,top);
   }
 }
-// Only a freshly loaded path needs framing. Toggling never reframes the map.
+// Reframe an open body after a resize. Toggling keeps the signature anchored.
 function framePath(){
   if(!expanded||mode!=='map')return;
   const rect=vp.getBoundingClientRect();
@@ -913,15 +913,6 @@ function setRoute(i,view=mode){
   selected=route.focus;
   if(reviews.has(model))reviews.get(model).source=-1;
   switchTo(view,true);
-  if(view==='map'){
-    if(board.zoom<.8){
-      board.zoom=.8;
-      board.x=25-board.buttons[route.focus].offsetLeft*board.zoom;
-      board.y=50-board.buttons[route.focus].offsetTop*board.zoom;
-      transform();
-    }
-    toggleBody(route.focus,false);framePath();
-  }
 }
 $('path').onchange=()=>{setRoute(Number($('path').value));$('path').blur()};
 $('mapMode').onclick=()=>{if(route&&mode!=='map')switchTo('map')};
@@ -1027,7 +1018,7 @@ function loadReview(next,saved=null){
   setRoute(routes[saved?.pathIndex]?saved.pathIndex:0,saved?.mode==='diff'?'diff':'map');
   if(saved?.map && saved.map.selected<model.steps.length){
     const old=saved.map;
-    collapseBody();board.zoom=old.zoom;selected=old.selected;
+    board.zoom=old.zoom;selected=old.selected;
     if(old.expanded!==undefined){
       toggleBody(old.expanded,false);
       expanded.fontSize=old.fontSize;
