@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_review import CLI, FLOW, RepoCase
-from dashboard import DEFAULT_PORT, IDLE_SECONDS, Dashboard
+from dashboard import DEFAULT_PORT, Dashboard
 from live_git import scan
 from local_git import ReviewError
 from registrations import Registry
@@ -538,11 +538,15 @@ class SessionTests(DashboardCase):
         self.assertEqual(self.fetch(url, "DELETE")[0], 200)
         self.assertEqual(self.fetch(self.path + "/view")[0], 200)
 
-    def test_idle_shutdown_does_not_dismiss_records(self):
-        self.server.active = time.monotonic() - IDLE_SECONDS
-        self.thread.join(timeout=3)
-        self.assertFalse(self.thread.is_alive())
-        self.assertEqual(self.reg.public()[0]["id"], self.row["id"])
+    def test_dashboard_remains_available_after_an_hour_without_requests(self):
+        monotonic = time.monotonic
+        with patch("dashboard.time", wraps=time) as clock:
+            clock.monotonic.side_effect = lambda: monotonic() + 3600
+            self.thread.join(timeout=1.5)
+            self.assertTrue(self.thread.is_alive())
+            status, items = self.fetch("/api/reviews")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(items)[0]["id"], self.row["id"])
 
     def test_reregister_during_read_is_not_dismissal(self):
         def mutate(record, **kw):

@@ -21,7 +21,6 @@ from registrations import Registry
 from live_git import scan
 from local_git import ReviewError
 
-IDLE_SECONDS = 300
 DEFAULT_PORT = 17643
 
 
@@ -47,7 +46,6 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.registry = registry
         self.shell = b"<!doctype html>\n" + render(None, dashboard=True)
         self.token = secrets.token_urlsafe(32)
-        self.active = time.monotonic()
         self.lanes = [threading.Lock() for _ in range(8)]
         self.clients = threading.BoundedSemaphore(12)
         self.readers = threading.BoundedSemaphore(3)
@@ -81,7 +79,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         pass
 
     def run(self):
-        while not self.stopping.is_set() and time.monotonic() - self.active < IDLE_SECONDS:
+        while not self.stopping.is_set():
             self.handle_request()
         self.stopping.set()
 
@@ -160,7 +158,6 @@ class Request(BaseHTTPRequestHandler):
             return self.reply(403)
         if server.stopping.is_set():
             return self.reply(503)
-        server.active = time.monotonic()
         if self.path == "/api/reviews" and self.command == "GET":
             return self.reply(200, server.registry.public())
         if self.path == "/api/stop" and self.command == "POST":
@@ -231,7 +228,7 @@ def main():
             with server:
                 print("PeekCub - Open this private link locally", flush=True)
                 print(server.origin + "/#" + server.token, flush=True)
-                print("Ctrl+C stops the dashboard. It closes after five minutes without a client.", flush=True)
+                print("The dashboard stays running until you select Stop or press Ctrl+C.", flush=True)
                 try:
                     server.run()
                 except KeyboardInterrupt:
