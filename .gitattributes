@@ -1,0 +1,9 @@
+# Keep app sources consistent in a checkout and in Git's update archive.
+scripts/*.py text eol=lf
+assets/*.svg text eol=lf
+assets/*.js text eol=lf
+assets/*.css text eol=lf
+assets/*.json text eol=lf
+assets/*.html text eol=lf
+peekclub/SKILL.md text eol=lf
+portable/Readme.txt text eol=crlf

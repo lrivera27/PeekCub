@@ -24,6 +24,8 @@ def package(path, read, version):
         raise ValueError("Missing PeekCub modules")
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         def write(name, data):
+            # Existing Windows checkouts can still contain mixed line endings.
+            data = data.replace(b"\r\n", b"\n")
             if name.endswith(".py"):
                 compile(data, name, "exec", dont_inherit=True)
             info = zipfile.ZipInfo(name)

@@ -59,6 +59,12 @@ class InstallTests(DashboardCase):
         with patch("install_update._fetch", side_effect=self.download):
             self.assertIsNone(UpdateTarget(self.app).apply(self.original, self.latest, self.cancel))
         self.assertNotEqual(self.app.read_bytes(), self.archive)
+        expected = self.home / "Fresh.pyzw"
+        def windows_text(name):
+            raw = (self.repo / name).read_bytes()
+            return raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        package(expected, windows_text, (self.latest, "main"))
+        self.assertEqual(self.app.read_bytes(), expected.read_bytes())
         with ZipFile(self.app) as bundle:
             self.assertIsNone(bundle.testzip())
             self.assertIn(self.latest.encode(), bundle.read("_peekcub_version.py"))
@@ -70,6 +76,14 @@ class InstallTests(DashboardCase):
                                 capture_output=True, cwd=self.home, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Windowed application.pyzw", result.stdout)
+
+    def test_failed_portable_restart_restores_the_prior_version(self):
+        target = UpdateTarget(self.app, restart=True)
+        with patch("install_update._fetch", side_effect=self.download), \
+                patch("install_update._handoff", return_value=None), self.assertRaisesRegex(InstallError, "restored"):
+            target.apply(self.original, self.latest, self.cancel)
+        self.assertEqual(self.app.read_bytes(), self.archive)
+        self.assertFalse(list(self.home.glob(".peekcub-*")))
 
     def test_stale_or_incomplete_downloads_never_replace_app(self):
         target = UpdateTarget(self.app)
@@ -104,6 +118,7 @@ class InstallTests(DashboardCase):
         self.git("switch", "-q", "release")
         self.git("branch", "-f", "main", self.original)
         self.git("switch", "-q", "main")
+        self.git("update-ref", "refs/remotes/origin/main", self.original)
         target = UpdateTarget(self.entry)
         self.file("unsaved.txt", "my work")
         with patch("install_update._fetch") as get, self.assertRaisesRegex(InstallError, "local changes"):
@@ -122,6 +137,7 @@ class InstallTests(DashboardCase):
         with patch("install_update._fetch", side_effect=self.download):
             target.apply(self.original, self.latest, self.cancel)
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.latest)
+        self.assertEqual(self.git("rev-parse", "origin/main").decode().strip(), self.latest)
         self.assertEqual(self.git("status", "--porcelain"), b"")
         self.assertFalse((self.store / "FETCH_HEAD").exists())
 

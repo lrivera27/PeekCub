@@ -79,6 +79,12 @@ def _advance_source(root, directory, current, latest, cancelled):
     _require(not cancelled.is_set(), "Update cancelled.")
     _local(root, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", latest)
     _require(_local(root, "rev-parse", "--verify", "HEAD") == latest, "Couldn’t confirm the new checkout.")
+    # Keep Git's ahead/behind display correct if origin/main was at the old
+    # version. Do not overwrite a different value fetched by another client.
+    try:
+        _local(root, "update-ref", "refs/remotes/origin/main", latest, current)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _archive_id(path):
@@ -88,16 +94,18 @@ def _archive_id(path):
     return entry.st_dev, entry.st_ino, entry.st_mtime_ns, sha256(path.read_bytes()).digest()
 
 
-def _replace_archive(path, candidate, identity, cancelled):
+def _replace_archive(path, data, identity, cancelled):
     # Keep staging on the destination volume. Windows can reject replacement
     # of a file in use, in which case the original remains in place.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".peekcub-", ignore_cleanup_errors=True) as tmp:
         staged = Path(tmp) / path.name
-        staged.write_bytes(candidate.read_bytes())
+        staged.write_bytes(data)
         staged.chmod(stat.S_IMODE(path.stat().st_mode))
+        installed = _archive_id(staged)
         _require(_archive_id(path) == identity, "This copy changed on disk. Reopen PeekCub before updating.")
         _require(not cancelled.is_set(), "Update cancelled.")
         os.replace(staged, path)
+        return installed
 
 
 def _handoff(entry, latest, roots):
@@ -156,7 +164,8 @@ class UpdateTarget:
                 _candidate(directory, latest, candidate)
                 _require(not cancelled.is_set(), "Update cancelled.")
                 if self.kind == "archive":
-                    _replace_archive(self.entry, candidate, self.identity, cancelled)
+                    previous = self.entry.read_bytes() if self.restart else None
+                    installed = _replace_archive(self.entry, candidate.read_bytes(), self.identity, cancelled)
                 else:
                     _advance_source(root, directory, current, latest, cancelled)
         except ReviewError as exc:
@@ -165,10 +174,15 @@ class UpdateTarget:
             raise InstallError("PeekCub couldn’t write the update. Check folder permissions and close other copies.") from exc
         except (OSError, subprocess.SubprocessError) as exc:
             raise InstallError("Couldn’t apply the update. Check the app folder and try again.") from exc
-        if self.restart and not cancelled.is_set():
-            try:
-                return _handoff(self.entry, latest, self.roots)
-            except (OSError, subprocess.SubprocessError):
-                pass
-        # A manual server or blocked window launch must still report a successful install.
-        return None
+        if not self.restart or cancelled.is_set():
+            return None
+        try:
+            address = _handoff(self.entry, latest, self.roots)
+        except (OSError, subprocess.SubprocessError):
+            address = None
+        if address is None and self.kind == "archive" and not cancelled.is_set():
+            # Only restore the exact file we just installed. Keep the original
+            # process running, and never reset or roll back a Git checkout.
+            self.identity = _replace_archive(self.entry, previous, installed, cancelled)
+            raise InstallError("The new window couldn’t start. PeekCub restored your previous version.")
+        return address
