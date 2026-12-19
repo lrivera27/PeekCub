@@ -71,8 +71,7 @@ def commit_titles(repo, tips, cache):
 
 
 class Worktrees:
-    def __init__(self, registry, roots=()):
-        self.registry = registry
+    def __init__(self, roots=()):
         self.roots = roots if callable(roots) else lambda: roots
         self.records = {}
         self.selected = set()
@@ -84,7 +83,7 @@ class Worktrees:
     def include(self, root):
         """Only the native picker supplies a path. Keep the choice in this session."""
         checkout = Checkout.locate(root)
-        LiveRepo(checkout, working=True)
+        LiveRepo(checkout)
         with self.lock:
             self.selected.add(checkout.common.parent)
         return dict(group=project_id(checkout.common), project=checkout.common.parent.name)
@@ -96,7 +95,7 @@ class Worktrees:
         # Only reuse the names when the candidate roots are unchanged. The
         # caller must also check every row's Git identity and notification.
         with self.lock:
-            if self.inventory is not None and self.registry is None:
+            if self.inventory is not None:
                 until, locations, rows = self.inventory
                 if time.monotonic() < until and self.locations() == locations:
                     return [row.copy() for row in rows]
@@ -106,17 +105,6 @@ class Worktrees:
         for root in locations:
             try:
                 yield Checkout.locate(root).common
-            except UNAVAILABLE:
-                continue
-        if self.registry is None:
-            return
-        for _, record in self.registry.records():
-            if record.get("damaged"):
-                continue
-            try:
-                checkout = Checkout.locate(Path(record["root"]))
-                if str(checkout.store) == record["store"] and checkout.identity() == record["identity"]:
-                    yield checkout.common
             except UNAVAILABLE:
                 continue
 
@@ -137,7 +125,7 @@ class Worktrees:
                         # Each instance rechecks config bytes. A linked worktree with
                         # the same config can reuse the flags from the main checkout.
                         config = self.configs.setdefault(key, config.copy())
-                        repo = LiveRepo(checkout, working=True, memo=config)
+                        repo = LiveRepo(checkout, memo=config)
                         branch = repo.branch()
                         # The worktree metadata directory is created by Git even
                         # when the destination directory already existed.
@@ -150,8 +138,7 @@ class Worktrees:
                         committed, subject = self.commits.get(oid, (None, ""))
                     except UNAVAILABLE:
                         continue
-                    records[key] = dict(root=str(root), store=str(checkout.store), identity=identity,
-                                        branch=None, include=[])
+                    records[key] = dict(root=str(root), store=str(checkout.store), identity=identity)
                     rows.append(dict(id=key, group=project_id(common), project=common.parent.name,
                                      binding=branch, created=created, committed=committed,
                                      oid=oid, subject=subject,

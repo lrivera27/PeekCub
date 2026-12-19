@@ -12,10 +12,10 @@ from dashboard import Dashboard
 class WorktreeTests(DashboardCase):
     def setUp(self):
         super().setUp()
-        self.server = Dashboard(self.reg, port=0, roots=[self.repo])
+        self.server = Dashboard(port=0, roots=[self.repo])
         self.addCleanup(self.server.server_close)
 
-    def test_discover_and_remove_linked_checkout_without_registration(self):
+    def test_discover_and_remove_linked_checkout(self):
         trees = self.server.trees
         main, = trees.public()
         self.assertTrue(main["primary"])
@@ -34,14 +34,13 @@ class WorktreeTests(DashboardCase):
             if main["created"] and row["created"]:
                 self.assertGreaterEqual(row["created"], main["created"])
             (linked/"math.py").write_text("linked edit\n")
-            model = self.server.current(row["id"], True, tree=True)["model"]
+            model = self.server.current(row["id"], True)["model"]
             self.assertEqual(model["diff"][0]["path"], "math.py")
-            self.assertEqual(self.server.current(main["id"], False, tree=True)["state"], "clean")
+            self.assertEqual(self.server.current(main["id"], False)["state"], "clean")
             (linked/"math.py").write_bytes((self.repo/"math.py").read_bytes())
             self.git("worktree", "remove", str(linked))
             self.assertEqual(trees.public(), [main])
             self.assertIsNone(trees.get(row["id"]))
-        self.assertEqual(self.reg.public(), [])
 
     def test_tracks_head_and_respects_ignores(self):
         self.file(".gitignore", "ignored.log\n")
@@ -51,55 +50,48 @@ class WorktreeTests(DashboardCase):
         self.file("math.py", "def answer(): return 42\n")
         row, = self.server.trees.public()
         key = row["id"]
-        first = self.server.current(key, True, tree=True)
+        first = self.server.current(key, True)
         self.assertEqual(first["count"], 2)
         self.assertEqual(first["untracked"], 1)
-        same = self.server.current(key, True, first["version"], tree=True)
+        same = self.server.current(key, True, first["version"])
         self.assertNotIn("model", same)
         self.assertEqual({f["path"] for f in first["model"]["diff"]}, {"draft.py", "math.py"})
         self.file(".gitignore", "ignored.log\ndraft.py\n")
-        snapshot = self.server.current(key, True, tree=True)["model"]
+        snapshot = self.server.current(key, True)["model"]
         self.assertNotIn("draft.py", [f["path"] for f in snapshot["diff"]])
         self.file(".gitignore", "ignored.log\n")
         self.commit("Implement answer")
         updated, = self.server.trees.public()
         self.assertEqual(updated["subject"], "Implement answer")
         self.assertEqual(updated["created"], row["created"])
-        self.assertEqual(self.server.current(key, True, tree=True)["state"], "clean")
+        self.assertEqual(self.server.current(key, True)["state"], "clean")
         self.git("switch", "-qc", "next-branch")
-        self.assertEqual(self.server.current(key, True, tree=True)["binding"], "next-branch")
-
-    def test_registered_checkout_also_discovers_siblings(self):
-        self.reg.register(self.repo, "HEAD~")
-        with Dashboard(self.reg, port=0) as other:
-            row, = other.trees.public()
-            self.assertEqual(other.current(row["id"], True, tree=True)["count"], 0)
-            self.assertEqual(other.current(self.reg.public()[0]["id"], True)["count"], 3)
+        self.assertEqual(self.server.current(key, True)["binding"], "next-branch")
 
     def test_batch_matches_individual_git_blobs(self):
         from live_git import target
         self.file("new text.txt", "updated\n")
         self.file("math.py", "def answer(): return 42\n")
-        repo, _, commit = target(self.repo, None)
+        repo, _, commit = target(self.repo)
         paths = ["math.py", "new text.txt"]
         self.assertEqual(repo.base_files(commit, paths),
-                         {(0, p): repo.source(commit, p) for p in paths})
+                         {p: self.git("show", commit + ":" + p).decode().splitlines() for p in paths})
         row, = self.server.trees.public()
-        result = self.server.current(row["id"], True, tree=True)
+        result = self.server.current(row["id"], True)
         self.assertEqual(result["count"], 2)
-        self.assertEqual(result["model"]["routes"], [])
+        self.assertEqual({f["path"] for f in result["model"]["diff"]}, set(paths))
 
     def test_preferences_survive_restart_and_ignore_invalid_settings(self):
         path = self.home / "viewer" / "preferences.json"
-        with Dashboard(None, port=0, preferences=path) as first:
+        with Dashboard(port=0, preferences=path) as first:
             self.assertEqual(first.preferences.values, dict(sort="newest", hideClean=True))
             first.preferences.update("sort", "commit")
             first.preferences.update("hideClean", "0")
             self.assertFalse(first.preferences.update("sort", "invalid"))
-        with Dashboard(None, port=0, preferences=path) as second:
+        with Dashboard(port=0, preferences=path) as second:
             self.assertEqual(second.preferences.values, dict(sort="commit", hideClean=False))
         path.write_text("invalid", encoding="utf8")
-        with Dashboard(None, port=0, preferences=path) as third:
+        with Dashboard(port=0, preferences=path) as third:
             self.assertEqual(third.preferences.values, dict(sort="newest", hideClean=True))
 
     def test_browser_click_worktree_to_watch_diff(self):

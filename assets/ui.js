@@ -25,6 +25,8 @@ const glyphs={
   sidebar:'M3 4h18v16H3zM9 4v16', split:'M3 4h18v16H3zM12 4v16M6 9h3m6 5h3',
   inline:'M3 4h18v16H3zM3 12h18M7 8h5m0 8h5',
   copy:'M9 8h11v13H9zM5 16H3V3h11v2',
+  update:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Zm-9 5V7m-4 4 4-4 4 4',
+  external:'M14 4h6v6m0-6-9 9M9 5H4v15h15v-5',
   refresh:'M20 10a8 8 0 0 0-14-3L3 10m0 0V4m0 6h6m-5 4a8 8 0 0 0 14 3l3-3m0 0v6m0-6h-6',
   keys:'M2 5h20v14H2zM6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8',
   sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5M19 19l-1.5-1.5M5 19l1.5-1.5M19 5l-1.5 1.5',

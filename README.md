@@ -12,6 +12,18 @@ python -I -S -B scripts/server.py
 
 Pass one or more checkout folders to limit discovery to those projects and their linked worktrees. On Windows, PeekCub can open its own window in Edge or Chrome. Pass `--browser` to use a normal tab. Keep local session links private.
 
+## Review changes
+
+The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
+
+The viewer shows saved changes against HEAD. Use **Staged** or **Unstaged** to examine a partial stage. Press **?** to see shortcuts.
+
+## Update notifications
+
+Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes while the app is running. A temporary bare Git directory keeps this separate from your checkouts. The **Update available** pill shows the latest commit and links to the comparison. Installation is manual.
+
+For a fully offline session, add `--no-update-check` when launching. You can also turn off automatic checks in the update dialog. The viewer keeps working if GitHub is blocked.
+
 ## Build the portable Windows app
 
 ```sh

@@ -41,13 +41,13 @@ def _counts(repo, tip, staged=False):
 def summary(repo, tip, binding, memo):
     """Count changes without building a patch, decoding context or rendering source."""
     counts = _counts(repo, tip)
-    staged, links = repo.index_status(tip, tip, memo)
+    staged, links = repo.index_status(tip, memo)
     for name in links:
         counts[name] = (0, 0)
     names, skipped = untracked_files(repo, counts)
     included = 0
     for name in names:
-        lines = repo.disk(name, extra=True, count_only=True)
+        lines = repo.disk(name, count_only=True)
         if lines is not None:
             counts[name] = (lines, 0)
             included += 1
@@ -103,7 +103,7 @@ def pack(repo, base, files, versions, previous, index_only, *, objects=None):
 
     sources = repo.base_files(base, need_base, objects=objects)
     for path, item in need_base.items():
-        lines = sources[0, path]
+        lines = sources[path]
         if lines is None:
             item["note"] = "Non-UTF-8 content omitted"
             item.pop("edits", None)

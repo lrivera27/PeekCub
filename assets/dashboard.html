@@ -26,6 +26,7 @@
   </div>
   <div class="utilities">
     <span id="status" role="status" data-state="checking">Connecting</span>
+    <button id="updateBtn" class="tool" aria-label="PeekCub updates" aria-haspopup="dialog" title="PeekCub updates" hidden><i data-icon="update"></i><span>Update available</span></button>
     <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
     <button id="theme" class="tool" title="Switch color theme" aria-label="Switch color theme"><i data-icon="sun"></i></button>
     <button id="aboutBtn" class="tool" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><i data-icon="keys"></i></button>
@@ -159,6 +160,17 @@
   <div class="dialogHead"><h2 id="jumpTitle">Jump to a change</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <div class="jumpSearch"><input id="jumpNumber" type="text" inputmode="numeric" autocomplete="off" placeholder="Line number" aria-label="Line number"><select id="jumpSide" aria-label="Version"><option value="1">After</option><option value="0">Before</option></select><button id="jumpGo">Go</button></div>
   <p id="jumpNotice" role="status"></p><div id="jumpList"></div>
+</dialog>
+<dialog id="updateDialog" aria-labelledby="updateHeading">
+  <div class="dialogHead"><h2 id="updateHeading">PeekCub updates</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <div class="updateBody">
+    <h3 id="updateState" role="status"></h3>
+    <p id="updateSubject"></p>
+    <div class="updateVersion"><i data-icon="commit"></i><code id="buildId"></code><span id="updateTime"></span></div>
+    <label><input type="checkbox" id="autoUpdate"> Check for updates every 10 minutes</label>
+    <p>Only PeekCub’s GitHub repository is checked. You choose when to install.</p>
+    <div class="updateActions"><button id="checkUpdate">Check now</button><a id="viewUpdate" target="_blank" rel="noopener noreferrer" hidden>View changes on GitHub <i data-icon="external"></i></a></div>
+  </div>
 </dialog>
 <dialog id="about" aria-labelledby="keyTitle">
   <div class="dialogHead"><h2 id="keyTitle">Keyboard shortcuts</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>

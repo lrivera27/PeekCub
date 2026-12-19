@@ -207,3 +207,37 @@ h1{font-size:28px;line-height:1.25;gap:12px;letter-spacing:-.95px}
   #liveBar:has(#compare:not([hidden])) #liveName{display:none}
   #compare{max-width:120px}
 }
+
+/* A small status button grows into an update notice only for a newer build. */
+#updateBtn{position:relative}
+#updateBtn span{display:none}
+#updateBtn.available{background:var(--deep);color:var(--sel-ink);border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:16px}
+#updateBtn.available:hover{background:var(--select);border-color:var(--accent)}
+@media(min-width:880px){
+ #updateBtn.available{width:auto;gap:6px;padding:0 11px 0 8px;font-size:12px;font-weight:600;margin-right:5px}
+ #updateBtn.available span{display:inline}
+}
+@media(max-width:879px){
+ #updateBtn.available::after{content:"";position:absolute;background:var(--accent);right:0;top:0;height:7px;width:7px;border-radius:100%;outline:2px solid var(--top)}
+}
+@media(max-width:440px){
+ body:not([data-mode=home]) #appBar{gap:3px;--pad:5px}
+ body:not([data-mode=home]) .utilities .tool{width:27px}
+ body:not([data-mode=home]) #compare{max-width:102px}
+}
+#updateDialog{width:min(430px,94vw)}
+.updateBody{padding:20px}
+.updateBody h3{font-size:16px;margin:0;font-weight:600}
+.updateBody p{margin-top:5px;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+.updateVersion,.updateBody label,.updateActions,.updateActions a{display:flex;align-items:center;gap:8px}
+.updateVersion{color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);padding:10px 0 17px;margin-bottom:16px;flex-wrap:wrap}
+.updateVersion code{font:12px var(--mono)}
+#updateTime{margin-left:auto}
+.updateBody label{font-weight:550;font-size:13px}
+.updateActions{margin-top:20px;justify-content:flex-end;gap:10px;flex-wrap:wrap}
+.updateActions button,.updateActions a{border-radius:7px;padding:8px 12px;font-size:13px;line-height:1.3}
+.updateActions button{border:1px solid var(--line2);color:var(--fg)}
+.updateActions button:not(:disabled):hover{background:var(--hover)}
+.updateActions a{font-weight:600;color:var(--accent-text);background:var(--accent);text-decoration:none}
+.updateActions a i svg{width:14px;height:14px}
+.updateActions a:hover{text-decoration:underline}

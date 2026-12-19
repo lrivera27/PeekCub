@@ -72,7 +72,7 @@ def materialize(model, previous=None):
 
 class Portable(DashboardCase):
     def dashboard(self):
-        app = Dashboard(None, port=0, roots=[self.repo], preferences=self.home / "prefs.json")
+        app = Dashboard(port=0, roots=[self.repo], preferences=self.home / "prefs.json")
         self.addCleanup(app.server_close)
         return app
 
@@ -108,7 +108,7 @@ class Portable(DashboardCase):
         (self.repo / "util.py").unlink()
 
         def view(known=None):
-            return server.current(key, True, known=known, tree=True, compact=True, force=True)
+            return server.current(key, True, known=known, force=True)
 
         first = view()
         initial = materialize(first["model"])
@@ -149,8 +149,8 @@ class Portable(DashboardCase):
                 self.file("added.md", "new\nno newline")
                 self.file("binary.bin", "\0not text")
                 (self.repo/"util.py").unlink()
-            summary = server.current(key, False, tree=True)
-            detail = server.current(key, True, tree=True, compact=True, force=True)
+            summary = server.current(key, False)
+            detail = server.current(key, True, force=True)
             self.assertEqual(summary["indexOnly"], not mix)
             for field in ("added", "removed", "count", "untracked", "staged", "state", "indexOnly"):
                 self.assertEqual(summary[field], detail[field], field)
@@ -169,7 +169,7 @@ class Portable(DashboardCase):
         self.file("draft.py", "fresh\n")
         index = (self.store/"index").read_bytes()
         def view(scope, known=None):
-            return server.current(key, True, known=known, tree=True, compact=True, force=True, scope=scope)
+            return server.current(key, True, known=known, force=True, scope=scope)
         saved = materialize(view("saved")["model"])
         staged = materialize(view("staged")["model"])
         current = view("unstaged")
@@ -207,7 +207,7 @@ class Portable(DashboardCase):
             server.watches[key].close()
             self.file("math.py", "another value\n")
             self.assertEqual(materialize(fetch(server, url, **options)[1]["model"])["math.py"][1], ["another value"])
-            self.assertEqual(fetch(server, "reviews")[0], 404)
+            self.assertEqual(fetch(server, "unknown")[0], 404)
             self.assertEqual(fetch(server, "worktrees", token="wrong")[0], 403)
             self.assertEqual(fetch(server, "worktrees/"+key+"/files")[0], 404)
 
@@ -215,13 +215,13 @@ class Portable(DashboardCase):
         server = self.dashboard()
         row, = server.list_trees(compact=True)
         key = row["id"]
-        self.assertEqual(server.current(key, False, tree=True, compact=True)["state"], "clean")
+        self.assertEqual(server.current(key, False)["state"], "clean")
         if server.watches[key].handles:
             with patch.object(server.trees, "public", side_effect=AssertionError("Unexpected Git discovery")):
                 self.assertEqual(server.list_trees(compact=True)[0]["summary"]["state"], "clean")
         self.file("math.py", "notice this save\n")
         self.assertTrue(server.list_trees(compact=True)[0]["stale"])
-        self.assertEqual(server.current(key, False, tree=True, compact=True)["state"], "changed")
+        self.assertEqual(server.current(key, False)["state"], "changed")
         with patch.object(server.trees, "public", wraps=server.trees.public) as refresh:
             server.list_trees(compact=True, force=True)
             refresh.assert_called_once()
@@ -257,7 +257,7 @@ class Portable(DashboardCase):
             self.assertIsNotNone(server.close_at)
 
     def test_folder_access_uses_native_choice_and_only_lasts_one_session(self):
-        with running(Dashboard(None, port=0)) as server:
+        with running(Dashboard(port=0)) as server:
             self.assertEqual(fetch(server, "open", "POST")[0], 404)
             def choose():
                 return self.repo
@@ -279,7 +279,7 @@ class Portable(DashboardCase):
             tree, = fetch(server, "worktrees")[1]
             self.assertEqual(tree["group"], picked["group"])
             self.assertEqual(tree["location"], str(self.repo))
-        with Dashboard(None, port=0) as other:
+        with Dashboard(port=0) as other:
             self.assertEqual(other.list_trees(), [])
 
     def test_repository_identity_and_landing_preference(self):
@@ -288,7 +288,7 @@ class Portable(DashboardCase):
             other = Path(folder) / self.repo.name
             shutil.copytree(self.repo, other)
             preferences = self.home / "settings.json"
-            with running(Dashboard(None, 0, [self.repo, other], preferences)) as server:
+            with running(Dashboard(0, [self.repo, other], preferences)) as server:
                 rows = fetch(server, "worktrees")[1]
                 self.assertEqual(len(rows), 2)
                 self.assertEqual(rows[0]["project"], rows[1]["project"])
@@ -299,7 +299,7 @@ class Portable(DashboardCase):
                 self.assertEqual(fetch(server, "preferences/landing/all", "POST")[0], 200)
                 self.assertEqual(fetch(server, "preferences/landing/invalid", "POST")[0], 400)
                 self.assertEqual(fetch(server, "preferences/sort/commit", "POST")[0], 200)
-            with Dashboard(None, 0, preferences=preferences) as reopened:
+            with Dashboard(0, preferences=preferences) as reopened:
                 self.assertEqual(reopened.preferences.values, {"landing": "all", "sort": "commit", "hideClean": True})
             self.assertNotIn(str(other), preferences.read_text())
 
@@ -317,7 +317,7 @@ class Portable(DashboardCase):
             self.file("math.py", "updated in the first repository\n")
             browser = pw.chromium.launch(executable_path=binary)
             try:
-                with running(Dashboard(None, 0, [self.repo, other])) as server:
+                with running(Dashboard(0, [self.repo, other])) as server:
                     server.choose_checkout = lambda: other
                     page = browser.new_page(viewport={"width": 1180, "height": 760})
                     errors = []
@@ -372,10 +372,10 @@ class Portable(DashboardCase):
             build(artifact)
             with ZipFile(artifact) as package:
                 self.assertTrue(all(name.endswith((".py", ".html")) for name in package.namelist()))
-                self.assertNotIn("registrations.py", package.namelist())
-                self.assertNotIn("proposal.py", package.namelist())
+                self.assertIn("app_updates.py", package.namelist())
+                self.assertIn("_peekcub_version.py", package.namelist())
                 shell = package.read("viewer.html")
-                self.assertNotIn(b'id="mapMode"', shell)
+                self.assertIn(b'id="diffPanes"', shell)
                 self.assertNotIn(b'__JS__', shell)
             result = subprocess.run([sys.executable, "-I", "-S", "-B", str(artifact), "--help"],
                                     cwd=output, capture_output=True, timeout=10)

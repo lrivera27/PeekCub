@@ -47,18 +47,29 @@ Run directly from a terminal
   python -I -S -B PeekCub.pyz --browser
   python -I -S -B PeekCub.pyz "C:\src\my-project"
   python -I -S -B PeekCub.pyz --no-browser
+  python -I -S -B PeekCub.pyz --no-update-check
 
   --browser opens a normal browser tab. --no-browser prints a private local
   address and keeps running until you press Ctrl+C or use Stop in PeekCub.
   Keep that address private. Use only launch methods permitted on your PC.
 
+Update notifications
+  Official builds check github.com/lrivera27/PeekCub on launch and every
+  10 minutes while PeekCub is running. The check uses git fetch for main in
+  a separate temporary directory. The Update available pill opens a summary
+  and a link to the changes. To update, replace the app with a newer build.
+  No code is installed automatically.
+  Use --no-update-check to start offline. The updates button in the toolbar
+  also lets you turn off automatic checks or check once on demand.
+
 What stays local
-  The viewer listens on 127.0.0.1. It reads Git without staging, committing,
-  fetching or writing a checkout. Changes update on save. If Windows file
-  notifications are unavailable, PeekCub checks Git periodically.
-  Browse tab, sort, Hide clean, theme, layout and wrapping choices are saved in
-  %LOCALAPPDATA%\PeekCub\preferences.json. File positions, viewed marks and
-  additional folders last for the session.
+  The viewer listens on 127.0.0.1. It never stages, commits, fetches in,
+  or writes to the worktrees you review. Saved changes refresh locally even
+  if GitHub is unreachable. If Windows file notifications are unavailable,
+  PeekCub checks Git periodically.
+  The selected tab, sort, Hide clean, theme, layout, wrapping and automatic
+  update preference are saved in %LOCALAPPDATA%\PeekCub\preferences.json.
+  File positions, viewed marks and added folders last for the session.
 
 Limits
   Use a complete local checkout with a commit. Network drives, redirected

@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 if not getattr(__loader__, "archive", None):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from app_updates import AppUpdates, installed_build
 from dashboard import Dashboard, port_number
 from local_git import local_directory, ReviewError
 
@@ -133,6 +134,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("repos", nargs="*", type=Path, help="Limit discovery to these local repositories")
     cli.add_argument("--port", type=port_number, default=0)
+    cli.add_argument("--no-update-check", action="store_true", help="Disable PeekCub network checks for this session")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--browser", action="store_true", help="Open a normal tab in the default browser")
     mode.add_argument("--no-browser", action="store_true", help="Print the private URL and stay running")
@@ -149,11 +151,15 @@ def main():
     settings = directory / "PeekCub" / "preferences.json"
     timer = None
     try:
-        with Dashboard(None, port=args.port, roots=roots, preferences=settings) as server:
+        with Dashboard(port=args.port, roots=roots, preferences=settings) as server:
+            if not args.no_update_check:
+                build = installed_build()
+                if build:
+                    server.updates = AppUpdates(build, server.preferences.values.get("updates") != "off")
             if os.name == "nt" and find_spec("_tkinter") and find_spec("tkinter"):
                 server.choose_checkout = choose_checkout
             if args.no_browser:
-                explain("PeekCub · Private local session")
+                explain("PeekCub - Private local session")
                 explain(server.origin + "/#" + server.token)
                 explain("Stop from the worktree list or press Ctrl+C here.")
             else:

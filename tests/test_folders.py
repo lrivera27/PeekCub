@@ -22,7 +22,7 @@ class FolderTreeTests(DashboardCase):
         for path in paths:
             (self.repo / Path(path).parent).mkdir(parents=True, exist_ok=True)
             self.file(path, "Text for " + path + "\n")
-        with running(Dashboard(None, 0, [self.repo])) as server, sync_playwright() as pw:
+        with running(Dashboard(0, [self.repo])) as server, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
             try:
                 page = browser.new_page(viewport={"width": 1300, "height": 800})

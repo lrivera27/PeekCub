@@ -8,7 +8,8 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from peekcub import render
+from app_updates import source_build
+from viewer import render
 
 
 def build(path):
@@ -18,9 +19,10 @@ def build(path):
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data, compresslevel=9)
         write("__main__.py", (HERE / "server.py").read_bytes())
-        for name in ("dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"):
+        write("_peekcub_version.py", ("BUILD = " + repr(source_build(HERE.parent)) + "\n").encode())
+        for name in ("app_updates", "dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"):
             write(name + ".py", (HERE / (name + ".py")).read_bytes())
-        write("viewer.html", b"<!doctype html>\n" + render(None, dashboard=True))
+        write("viewer.html", b"<!doctype html>\n" + render())
 
 
 def windows(folder):

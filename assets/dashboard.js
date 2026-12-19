@@ -44,6 +44,7 @@
     return response.json();
   }
 
+  const updates=updateNotice(request);
   const dateLabel=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
   const timeLabel=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
   const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
@@ -594,6 +595,7 @@
       await saving;
       await request('stop','POST');
       state('Stopped');
+      $('updateBtn').hidden=true;
       $('watchTable').hidden=$('repoList').hidden=$('browseNav').hidden=$('backRepos').hidden=true;
       document.querySelector('.treeControls').hidden=true;
       $('watchLegend').hidden=true;
@@ -606,6 +608,7 @@
   };
   function tick(){
     if(stopped||document.hidden)return;
+    updates.tick();
     if(active)details(active);
     else if(!lastList||Date.now()-lastList>=2600){lastList=Date.now();poll()}
   }
@@ -633,6 +636,7 @@
       const settings=await request('preferences');
       hideClean.checked=settings.hideClean;
       landing=settings.landing;
+      if(settings.appUpdate)updates.show(settings.appUpdate);
       openRepo.hidden=$('openKey').hidden=!settings.canOpen;
       $('treeSort').value=settings.sort;
       theme(settings.theme||'dark');

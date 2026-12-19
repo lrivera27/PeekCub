@@ -1,4 +1,4 @@
-"""Read two local commits and publish one private preview in the same checkout."""
+"""Read a worktree with local Git, bounded input and no checkout writes."""
 import os
 from hashlib import sha256
 from io import BytesIO
@@ -7,11 +7,9 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 from threading import Timer
 
-MARKER = b'<!doctype html>\n<!-- PeekCub review -->\n'
 # Bound both text and line counts before expanding a patch into Python and DOM objects.
 MAX_INPUT = 32 * 1024 * 1024
 MAX_LINES = 200_000
@@ -63,12 +61,6 @@ def local_directory(root):
             raise ReviewError("Use a local directory without links.")
 
 
-def local_repo():
-    store = Path.cwd() / ".git"
-    local_directory(store)
-    return store
-
-
 def git_environment():
     # In particular, discard inherited GIT_CONFIG_*, GIT_TRACE*, GIT_DIR and proxies.
     env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
@@ -82,14 +74,12 @@ def git_environment():
 class Repository:
     source_limit = 8_000_000
 
-    def __init__(self, store, *, root=None, common=None, live=False, memo=None):
+    def __init__(self, store, *, root, common, memo=None):
         self.store = store
-        self.root = root or store.parent
-        common = common or store
+        self.root = root
         self.remaining = MAX_INPUT
         self.lines_left = MAX_LINES
         self.options = []
-        self.working = live
         self.git = shutil.which("git")
         if not self.git or any(Path(self.git).resolve().is_relative_to(p)
                                for p in (self.root, common.parent)):
@@ -137,26 +127,24 @@ class Repository:
                                     for k in keys))
         self.custom_excludes = memo["excludes"]
         self.options.extend(("-c", "core.excludesFile=" + os.devnull))
-        if live and os.name == "nt" and not memo["autocrlf"]:
+        if os.name == "nt" and not memo["autocrlf"]:
             # Global config is isolated. Keep Windows checkouts from reporting every CRLF as an edit.
             self.options.extend(("-c", "core.autocrlf=true"))
         if any((common / "objects/pack").glob("*.promisor")):
             raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
         # Git can execute clean filters even when external diffs and textconv are off.
-        if live and memo["filters"]:
+        if memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
     def read(self, *args, stdin=subprocess.DEVNULL):
-        # Keep commit-only diffs independent of unstaged and indexed .gitattributes.
-        cwd = self.root if self.working else self.store
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
-               "--work-tree=" + str(self.root) if self.working else "--bare", "--literal-pathspecs",
+               "--work-tree=" + str(self.root), "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
                "-c", "core.untrackedCache=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
                *self.options, *args]
         with subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=cwd,
+                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=self.root,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             deadline = Timer(30, child.kill)
             deadline.start()
@@ -173,21 +161,17 @@ class Repository:
                 deadline.cancel()
         return data
 
-    def commit(self, ref):
-        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./~^+-]*", ref) or ".." in ref:
-            raise ReviewError("Expected a local revision such as main, HEAD~1 or a commit ID.")
-        value = self.read("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+    def head(self):
+        value = self.read("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip()
         if not re.fullmatch(b"[a-f0-9]{40}(?:[a-f0-9]{24})?", value):
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def patch(self, base, head, *, staged=False):
+    def patch(self, base, *, staged=False):
         if staged:
             refs = ("--cached", "--ignore-submodules=dirty", base)
-        elif head is None:
-            refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
         else:
-            refs = ("--ignore-submodules=none", base, head)
+            refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
         return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                          "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
@@ -224,78 +208,19 @@ class Repository:
             if end-start > self.source_limit or data[end:end+1] != b"\n":
                 raise ReviewError("A base file exceeds the review limit.")
             try:
-                result[0, path] = self.text_lines(data[start:end])
+                result[path] = self.text_lines(data[start:end])
             except UnicodeDecodeError:
-                result[0, path] = None
+                result[path] = None
             offset = end+1
         if offset != len(data):
             raise ReviewError("Unexpected base file output.")
         return result
 
-    def source(self, commit, path):
-        target = commit + ":" + path
-        if int(self.read("cat-file", "-s", target)) > self.source_limit:
-            raise ReviewError("The mapped file is too large.")
-        return self.text_lines(self.read("cat-file", "blob", target))
-
     @staticmethod
     def text_lines(blob):
         if b"\0" in blob:
-            raise ReviewError("Map entries must refer to text.")
+            return None
         if not blob:
             return []
         return [line.removesuffix(b"\r").decode("utf-8")
                 for line in blob.removesuffix(b"\n").split(b"\n")]
-
-
-def check_destination(file):
-    if not os.path.lexists(file):
-        return
-    entry = file.lstat()
-    if link(entry) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
-        raise ReviewError("Refusing an unsafe preview destination.")
-    with file.open("rb") as existing:
-        if existing.read(len(MARKER)) != MARKER:
-            raise ReviewError("The preview filename is occupied by another file.")
-
-
-def clear(store):
-    target = store / "peekcub.html"
-    check_destination(target)
-    target.unlink(missing_ok=True)
-    # A killed writer cannot run finally. Only remove a marked, single-file stage.
-    for stage in store.glob("peekcub-????????"):
-        entry = stage.lstat()
-        if link(entry) or not stat.S_ISDIR(entry.st_mode):
-            continue
-        item = stage / "review"
-        if list(stage.iterdir()) != [item]:
-            continue
-        try:
-            check_destination(item)
-        except ReviewError:
-            continue
-        item.unlink()
-        stage.rmdir()
-
-
-def publish(store, html):
-    if os.name == "nt" and sys.version_info < (3, 13):
-        raise ReviewError("Private Windows previews require Python 3.13 or newer.")
-    target = store / "peekcub.html"
-    check_destination(target)
-    # Python 3.13+ creates 0700 directories with a private Windows ACL too.
-    # Rename on the same volume so the staged file keeps its access rules.
-    stage = Path(tempfile.mkdtemp(prefix="peekcub-", dir=store))
-    item = stage / "review"
-    try:
-        with open(item, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as fp:
-            fp.write(MARKER + html)
-            fp.flush()
-            os.fsync(fp.fileno())
-        check_destination(target)
-        os.replace(item, target)
-    finally:
-        item.unlink(missing_ok=True)
-        stage.rmdir()
-    return target
