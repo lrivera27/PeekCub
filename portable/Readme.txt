@@ -1,11 +1,15 @@
 PeekCub   /   A local Git diff viewer for Windows
 
-Extract this ZIP into a folder. Use an approved Python 3.10+ and Git on PATH.
+Extract this ZIP into a folder you plan to keep. Double-click PeekCub.pyzw
+to open the app. Windows may show the name as just PeekCub.
+
+Use an approved Python 3.10+ and Git on PATH. If Windows asks which app
+to use, choose pythonw.exe from your existing Python installation.
 No installer, pip packages, sign-in or AI service is needed.
 
-From the extracted folder, run
-
-  python -I -S -B PeekCub.pyz
+For a desktop shortcut, right-click the extracted app and choose Send to >
+Desktop (create shortcut). On Windows 11, look under Show more options.
+Keep the original file in its folder.
 
 The viewer uses your installed Edge or Chrome in app mode. If neither
 is detected it opens your default browser. Close the window to stop the
@@ -23,7 +27,7 @@ Find your work
   together. PeekCub remembers the last tab you choose.
   Back or Esc returns from a diff to its list and then to Repositories.
 
-  Pass a repository or worktree path after PeekCub.pyz to limit discovery
+  Pass a repository or worktree path after PeekCub.pyzw to limit discovery
   to that project. Open folder adds a project for this session if
   Python includes the Windows folder dialog. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
@@ -59,33 +63,35 @@ Follow a story
   Slice reviewed persists until the app sees a change to the live diff.
 
   Optional commands from the extracted folder
-    python -I -S -B PeekCub.pyz story add "Checkout" --worktree C:\src\store
-    python -I -S -B PeekCub.pyz story list
-    python -I -S -B PeekCub.pyz story --help
+    python -I -S -B PeekCub.pyzw story add "Checkout" --worktree C:\src\store
+    python -I -S -B PeekCub.pyzw story list
+    python -I -S -B PeekCub.pyzw story --help
 
   Add --commit HEAD to pin a commit. Add --label "Name" for a custom title.
   The command below prints an optional peekclub skill with this app's path.
   Save the text as .codex\skills\peekclub\SKILL.md under your user folder
   if you use Codex. Regenerate it if you move the app.
-    python -I -S -B PeekCub.pyz story skill
+    python -I -S -B PeekCub.pyzw story skill
 
-Run directly from a terminal
-  python -I -S -B PeekCub.pyz
-  python -I -S -B PeekCub.pyz --browser
-  python -I -S -B PeekCub.pyz "C:\src\my-project"
-  python -I -S -B PeekCub.pyz --no-browser
-  python -I -S -B PeekCub.pyz --no-update-check
+Optional terminal commands
+  python -I -S -B PeekCub.pyzw
+  python -I -S -B PeekCub.pyzw --browser
+  python -I -S -B PeekCub.pyzw "C:\src\my-project"
+  python -I -S -B PeekCub.pyzw --no-browser
+  python -I -S -B PeekCub.pyzw --no-update-check
 
   --browser opens a normal browser tab. --no-browser prints a private local
   address and keeps running until you press Ctrl+C or use Stop in PeekCub.
   Keep that address private. Use only launch methods permitted on your PC.
 
-Update notifications
+Update PeekCub
   Official builds check github.com/lrivera27/PeekCub on launch and every
   10 minutes while PeekCub is running. The check uses git fetch for main in
   a separate temporary directory. The Update available pill opens a summary
-  and a link to the changes. To update, replace the app with a newer build.
-  No code is installed automatically.
+  and a link to the changes. Choose Update and restart to install that
+  version and reopen the viewer. Use a writable folder for PeekCub.pyzw.
+  Stories and preferences stay in place. A check never installs an update.
+  With --no-browser or a fixed port, click Update, then restart manually.
   Use --no-update-check to start offline. The updates button in the toolbar
   also lets you turn off automatic checks or check once on demand.
 

@@ -217,7 +217,7 @@ class StoryTests(DashboardCase):
         skill = self.cli("skill")
         self.assertIn("name: peekclub", skill)
         self.assertIn("PeekCub''s viewer.pyz' story add", skill)
-        self.assertNotIn('"PeekCub.pyz"', skill)
+        self.assertNotIn('"PeekCub.pyzw"', skill)
         self.assertEqual(self.cli("list", "--json").strip(), "[]")
         self.assertFalse(self.path.exists())
         self.cli("add", "Checkout", "--label", "Pending work")

@@ -16,6 +16,7 @@ if not getattr(__loader__, "archive", None):
 
 from app_updates import AppUpdates, installed_build
 from dashboard import Dashboard, port_number
+from install_update import UpdateTarget
 from local_git import local_directory, ReviewError
 
 
@@ -101,26 +102,30 @@ def open_default(url):
         return False
 
 
-def launch(server, browser_only):
+def launch(server, browser_only, *, handoff=False):
     """Issue a disposable launch URL. Return a cancellable deadline for failed starts."""
     server.open_ticket = "open." + secrets.token_urlsafe(32)
     server.window_id = ""
     link = server.origin + "/#" + server.open_ticket
-    exe = None if browser_only else window_browser()
-    if exe is not None:
+    exe = None if browser_only or handoff else window_browser()
+    if handoff:
+        # Only the launching process gets this one-use link over its pipe.
+        print(link, flush=True)
+    elif exe is not None:
         try:
             subprocess.Popen([str(exe), "--app=" + link], cwd=exe.parent,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             exe = None
-    if exe is None and not open_default(link):
+    if not handoff and exe is None and not open_default(link):
         explain("Open this private local link in a browser:\n" + link)
 
     def timeout():
         if server.open_ticket:
             server.stopping.set()
-            explain("PeekCub could not connect to a window. Run the app with --browser "
-                    "or use --no-browser to open the private link yourself.")
+            if not handoff:
+                explain("PeekCub could not connect to a window. Run the app with --browser "
+                        "or use --no-browser to open the private link yourself.")
 
     # Some enterprise browsers accept a start request without opening a window.
     # Do not strand an invisible server indefinitely in that situation.
@@ -142,6 +147,7 @@ def main():
     cli.add_argument("--port", type=port_number, default=0)
     cli.add_argument("--no-update-check", action="store_true", help="Disable PeekCub network checks for this session")
     mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--resume-window", help=argparse.SUPPRESS)
     mode.add_argument("--browser", action="store_true", help="Open a normal tab in the default browser")
     mode.add_argument("--no-browser", action="store_true", help="Print the private URL and stay running")
     args = cli.parse_args()
@@ -155,10 +161,13 @@ def main():
     timer = None
     try:
         with Dashboard(port=args.port, roots=roots, preferences=settings) as server:
-            if not args.no_update_check:
-                build = installed_build()
-                if build:
-                    server.updates = AppUpdates(build, server.preferences.values.get("updates") != "off")
+            build = None if args.no_update_check else installed_build()
+            if args.resume_window and (not sys.stdout or not build or build[0] != args.resume_window):
+                return 1
+            if build:
+                entry = getattr(__loader__, "archive", None) or __file__
+                target = UpdateTarget(entry, restart=not (args.port or args.no_browser), roots=roots if args.repos else ())
+                server.updates = AppUpdates(build, server.preferences.values.get("updates") != "off", target)
             if os.name == "nt" and find_spec("_tkinter") and find_spec("tkinter"):
                 server.choose_checkout = choose_checkout
             if args.no_browser:
@@ -166,13 +175,15 @@ def main():
                 explain(server.origin + "/#" + server.token)
                 explain("Stop from the worktree list or press Ctrl+C here.")
             else:
-                timer = launch(server, args.browser)
-                if sys.stdout:
+                timer = launch(server, args.browser, handoff=bool(args.resume_window))
+                if sys.stdout and not args.resume_window:
                     print("PeekCub is running locally. Close the window or press Ctrl+C to stop.", flush=True)
             server.run()
     except KeyboardInterrupt:
         pass
     except OSError as error:
+        if args.resume_window:
+            return 1
         explain("Could not start the local PeekCub session. Check permission to use localhost "
                 "and try a free port.\n" + str(error))
         return 1

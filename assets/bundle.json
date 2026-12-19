@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "python": [
+    "app_updates", "install_update", "build_app", "viewer", "stories", "story_cli",
+    "dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"
+  ],
+  "css": ["dashboard", "repositories", "diff", "stories"],
+  "js": [
+    "ui", "diff_model", "paint", "file_tree", "diff", "repositories",
+    "updates", "stories", "dashboard"
+  ]
+}

@@ -95,9 +95,17 @@ class Portable(DashboardCase):
             windows(folder)
             with ZipFile(folder / "PeekCub-Windows.zip") as bundle:
                 self.assertIsNone(bundle.testzip())
-                self.assertEqual(set(bundle.namelist()), {"PeekCub.pyz", "Readme.txt"})
-                self.assertEqual(bundle.read("PeekCub.pyz"), (folder / "PeekCub.pyz").read_bytes())
+                self.assertEqual(set(bundle.namelist()), {"PeekCub.pyzw", "Readme.txt"})
+                app = folder / "PeekCub.pyzw"
+                self.assertEqual(bundle.read(app.name), app.read_bytes())
+                self.assertIn(b"Double-click PeekCub.pyzw", bundle.read("Readme.txt"))
                 self.assertFalse(any(folder.glob("*.cmd")))
+            # A windowed archive still supports explicit CLI commands and the
+            # generated skill must point to the file the user actually has.
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", str(app), "story", "skill"],
+                                    cwd=folder, capture_output=True, timeout=10, encoding="utf8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(app).replace("'", "''") + "' story add", result.stdout)
 
     def test_same_file_edit_keeps_base_and_other_files(self):
         server = self.dashboard()

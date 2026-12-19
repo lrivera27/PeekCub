@@ -348,6 +348,11 @@ class Request(BaseHTTPRequestHandler):
             if self.command == "POST":
                 server.updates.tick(manual=True)
             return self.reply(200, server.updates.status())
+        install = re.fullmatch(r"/api/updates/install/([a-f0-9]{40})", self.path)
+        if server.updates and self.command == "POST" and install:
+            if not server.updates.install(install[1]):
+                return self.reply(409)
+            return self.reply(202, server.updates.status())
         if server.updates and self.command == "POST" and self.path in ("/api/updates/on", "/api/updates/off"):
             value = self.path.rsplit("/", 1)[1]
             server.updates.enable(value == "on")

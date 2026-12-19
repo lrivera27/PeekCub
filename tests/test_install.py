@@ -1,0 +1,226 @@
+"""Exercise explicit updates against a private two-version Git repository."""
+from pathlib import Path
+import http.client
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+from test_dashboard import DashboardCase
+from test_portable import running, fetch
+from app_updates import AppUpdates, InstallError, PROJECT
+from build_app import package
+from dashboard import Dashboard
+from install_update import UpdateTarget
+from local_git import git_environment
+
+
+class InstallTests(DashboardCase):
+    def setUp(self):
+        super().setUp()
+        self.home.mkdir()
+        self.git("config", "core.autocrlf", "false")
+        self.git("branch", "-M", "main")
+        self.git("remote", "add", "origin", PROJECT + ".git")
+        root = Path(__file__).resolve().parents[1]
+        for name in ("scripts", "assets", "peekclub"):
+            shutil.copytree(root / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+        self.commit("Original PeekCub")
+        self.original = self.git("rev-parse", "HEAD").decode().strip()
+        self.entry = self.repo / "scripts/server.py"
+        self.app = self.home / "Windowed application.pyzw"
+        package(self.app, lambda name: (self.repo / name).read_bytes(), (self.original, "main"))
+        self.archive = self.app.read_bytes()
+        self.file("assets/dashboard.html", (self.repo / "assets/dashboard.html").read_text(encoding="utf8")
+                  .replace('<html lang="en"', '<html data-release="new" lang="en"'))
+        self.commit("Update PeekCub window")
+        self.latest = self.git("rev-parse", "HEAD").decode().strip()
+        self.cancel = threading.Event()
+
+    def download(self, directory, branch, cancelled, *, full):
+        # Only the network transfer is replaced. Use a real bare Git repository.
+        self.assertEqual(branch, "main")
+        self.assertTrue(full)
+        env = git_environment()
+        env["GIT_ALLOW_PROTOCOL"] = "file"
+        for args in (("init", "--bare", "-q", "--template="),
+                     ("fetch", "--quiet", "--no-tags", str(self.repo), self.latest + ":refs/peekcub/latest")):
+            subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, *args],
+                           cwd=directory, env=env, check=True, timeout=12)
+        return self.latest
+
+    def test_portable_replaces_only_requested_archive_and_preserves_data(self):
+        (self.home / "preferences.json").write_bytes(b"preferences")
+        (self.home / "stories.sqlite3").write_bytes(b"stories")
+        before = (self.store / "index").read_bytes()
+        with patch("install_update._fetch", side_effect=self.download):
+            self.assertIsNone(UpdateTarget(self.app).apply(self.original, self.latest, self.cancel))
+        self.assertNotEqual(self.app.read_bytes(), self.archive)
+        with ZipFile(self.app) as bundle:
+            self.assertIsNone(bundle.testzip())
+            self.assertIn(self.latest.encode(), bundle.read("_peekcub_version.py"))
+            self.assertIn(b'data-release="new"', bundle.read("viewer.html"))
+        self.assertEqual((self.store / "index").read_bytes(), before)
+        self.assertEqual((self.home / "preferences.json").read_bytes(), b"preferences")
+        self.assertEqual((self.home / "stories.sqlite3").read_bytes(), b"stories")
+        result = subprocess.run([sys.executable, "-I", "-S", "-B", str(self.app), "story", "skill"],
+                                capture_output=True, cwd=self.home, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Windowed application.pyzw", result.stdout)
+
+    def test_stale_or_incomplete_downloads_never_replace_app(self):
+        target = UpdateTarget(self.app)
+        for response in (OSError("offline"), "f"*40):
+            with patch("install_update._fetch", side_effect=[response]), self.assertRaises(InstallError):
+                target.apply(self.original, self.latest, self.cancel)
+            self.assertEqual(self.app.read_bytes(), self.archive)
+        self.file("scripts/server.py", "syntax error !!!")
+        self.commit("Damaged release")
+        self.latest = self.git("rev-parse", "HEAD").decode().strip()
+        with patch("install_update._fetch", side_effect=self.download), self.assertRaises(InstallError):
+            target.apply(self.original, self.latest, self.cancel)
+        self.assertEqual(self.app.read_bytes(), self.archive)
+
+    def test_another_window_and_denied_write_cannot_clobber_archive(self):
+        first = UpdateTarget(self.app)
+        with patch("install_update._fetch", side_effect=self.download), \
+                patch("install_update.os.replace", side_effect=PermissionError()), self.assertRaises(InstallError):
+            first.apply(self.original, self.latest, self.cancel)
+        self.assertEqual(self.app.read_bytes(), self.archive)
+        self.assertFalse(list(self.home.glob(".peekcub-*")))
+        self.app.write_bytes(b"Changed after startup")
+        with patch("install_update._fetch") as fetch_release, self.assertRaises(InstallError):
+            first.apply(self.original, self.latest, self.cancel)
+        fetch_release.assert_not_called()
+        self.assertEqual(self.app.read_bytes(), b"Changed after startup")
+
+    def test_source_only_fast_forwards_clean_official_main(self):
+        # Retain the newer commit in this disposable repository, simulating
+        # the origin while pointing the local branch at the previous release.
+        self.git("branch", "release", self.latest)
+        self.git("switch", "-q", "release")
+        self.git("branch", "-f", "main", self.original)
+        self.git("switch", "-q", "main")
+        target = UpdateTarget(self.entry)
+        self.file("unsaved.txt", "my work")
+        with patch("install_update._fetch") as get, self.assertRaisesRegex(InstallError, "local changes"):
+            target.apply(self.original, self.latest, self.cancel)
+        get.assert_not_called()
+        self.assertEqual((self.repo / "unsaved.txt").read_text(), "my work")
+        (self.repo / "unsaved.txt").unlink()
+        self.git("switch", "-qc", "feature")
+        with self.assertRaises(InstallError):
+            target.apply(self.original, self.latest, self.cancel)
+        self.git("switch", "-q", "main")
+        self.git("remote", "set-url", "origin", "https://example.invalid/other.git")
+        with self.assertRaises(InstallError):
+            target.apply(self.original, self.latest, self.cancel)
+        self.git("remote", "set-url", "origin", PROJECT + ".git")
+        with patch("install_update._fetch", side_effect=self.download):
+            target.apply(self.original, self.latest, self.cancel)
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.latest)
+        self.assertEqual(self.git("status", "--porcelain"), b"")
+        self.assertFalse((self.store / "FETCH_HEAD").exists())
+
+    def test_only_authenticated_click_on_offered_version_can_install(self):
+        action = "updates/install/" + self.latest
+        entered, unblock = threading.Event(), threading.Event()
+
+        def wait(*args):
+            entered.set()
+            unblock.wait(6)
+        target = Mock(kind="archive", restart=False)
+        target.apply.side_effect = wait
+        with running(Dashboard(roots=[self.repo])) as app:
+            updates = AppUpdates((self.original, "main"), enabled=False, target=target)
+            app.updates = updates
+            self.assertEqual(fetch(app, action, "POST")[0], 409)
+            updates.result = dict(state="available", latest=self.latest, subject="New release")
+            self.assertEqual(fetch(app, action)[0], 404)
+            self.assertEqual(fetch(app, action, "POST", token="wrong")[0], 403)
+            self.assertEqual(fetch(app, "updates/install/" + self.original, "POST")[0], 409)
+            self.assertEqual(fetch(app, "updates/install/other", "POST")[0], 404)
+            client = http.client.HTTPConnection(*app.server_address, timeout=6)
+            try:
+                client.request("POST", "/api/" + action, headers={
+                    "Origin": "http://localhost", "Authorization": "Bearer " + app.token})
+                self.assertEqual(client.getresponse().status, 403)
+            finally:
+                client.close()
+            target.apply.assert_not_called()
+            try:
+                status, info = fetch(app, action, "POST")
+                self.assertEqual(status, 202)
+                self.assertTrue(info["installing"])
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(fetch(app, action, "POST")[0], 409)
+            finally:
+                unblock.set()
+            if updates.worker:
+                updates.worker.join(5)
+            self.assertEqual(updates.status()["state"], "installed")
+            self.assertEqual(fetch(app, action, "POST")[0], 409)
+            target.apply.assert_called_once_with(self.original, self.latest, updates.cancelled)
+
+    def test_browser_click_installs_restarts_and_returns_to_story(self):
+        try:
+            from playwright.sync_api import sync_playwright, expect
+        except ImportError:
+            self.skipTest("Optional browser check needs Playwright")
+        binary = shutil.which("chromium") or shutil.which("google-chrome")
+        if not binary:
+            self.skipTest("Chromium unavailable")
+        from live_git import Checkout
+        target = UpdateTarget(self.app, restart=True, roots=[self.repo])
+        prefs = self.home / "PeekCub" / "preferences.json"
+        # Wait for the child to release the SQLite file before removing the
+        # disposable profile. The UI acknowledges Stop before server_close.
+        launch_process = subprocess.Popen
+        def capture(*args, **kwargs):
+            process = launch_process(*args, **kwargs)
+            if args and "--resume-window" in args[0]:
+                self.addCleanup(process.wait, 12)
+            return process
+
+        with patch("install_update.subprocess.Popen", side_effect=capture), \
+                patch.dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home)), \
+                patch("install_update._fetch", side_effect=self.download), \
+                running(Dashboard(roots=[self.repo], preferences=prefs)) as app, sync_playwright() as pw:
+            app.preferences.update("updates", "off")
+            app.preferences.update("theme", "light")
+            app.preferences.update("landing", "stories")
+            app.stories.add(Checkout.locate(self.repo), title="Open story", commit="HEAD")
+            app.updates = AppUpdates((self.original, "main"), enabled=False, target=target)
+            app.updates.result = dict(state="available", latest=self.latest, subject="Update PeekCub window")
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport=dict(width=1200, height=820))
+                page.set_default_timeout(10000)
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(app.origin + "/#" + app.token)
+                find = page.locator
+                find(".sliceOpen").click()
+                expect(find(".reader")).to_be_visible()
+                find("#updateBtn").click()
+                expect(find("#installUpdate")).to_have_text("Update and restart")
+                find("#installUpdate").click()
+                expect(find("html")).to_have_attribute("data-release", "new", timeout=25000)
+                expect(find("#readingStory")).to_have_text("Open story")
+                expect(find(".reader")).to_be_visible()
+                expect(find("html")).to_have_attribute("data-theme", "light")
+                self.assertNotIn("#", page.url)
+                find("#updateBtn").click()
+                expect(find("#buildId")).to_contain_text(self.latest[:8])
+                expect(find("#autoUpdate")).not_to_be_checked()
+                expect(find("#installUpdate")).to_be_hidden()
+                page.keyboard.press("Escape")
+                find("#backHome").click()
+                find("#stopServer").click()
+                expect(find("#status")).to_have_text("Stopped")
+                self.assertFalse(errors, errors)
+            finally:
+                browser.close()

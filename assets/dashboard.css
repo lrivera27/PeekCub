@@ -225,7 +225,7 @@ h1{font-size:28px;line-height:1.25;gap:12px;letter-spacing:-.95px}
  body:not([data-mode=home]) .utilities .tool{width:27px}
  body:not([data-mode=home]) #compare{max-width:102px}
 }
-#updateDialog{width:min(430px,94vw)}
+#updateDialog{width:min(470px,94vw)}
 .updateBody{padding:20px}
 .updateBody h3{font-size:16px;margin:0;font-weight:600}
 .updateBody p{margin-top:5px;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
@@ -238,6 +238,11 @@ h1{font-size:28px;line-height:1.25;gap:12px;letter-spacing:-.95px}
 .updateActions button,.updateActions a{border-radius:7px;padding:8px 12px;font-size:13px;line-height:1.3}
 .updateActions button{border:1px solid var(--line2);color:var(--fg)}
 .updateActions button:not(:disabled):hover{background:var(--hover)}
-.updateActions a{font-weight:600;color:var(--accent-text);background:var(--accent);text-decoration:none}
+#updateError{color:var(--gold);margin-top:12px}
+.updateActions a{color:var(--accent);padding-inline:0;gap:4px;text-decoration:none;margin-right:auto}
 .updateActions a i svg{width:14px;height:14px}
 .updateActions a:hover{text-decoration:underline}
+#installUpdate{font-weight:600;color:var(--accent-text);background:var(--accent);border-color:transparent}
+#installUpdate:hover:not(:disabled){filter:brightness(1.08)}
+#installUpdate:disabled{opacity:.8}
+@media(max-width:480px){.updateActions a{flex-basis:100%}}
