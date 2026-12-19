@@ -109,6 +109,23 @@ class StoryTests(DashboardCase):
             self.assertEqual(self.summary(span)[field], diff[field])
         self.assertEqual(recent_commits(self.tree)[0]["subject"], "Update checkout")
 
+    def test_cli_story_rechecks_recreated_file_against_original_baseline(self):
+        self.cli("add", "Checkout")
+        item = json.loads(self.cli("list", "--json"))[0]["slices"][0]["id"]
+        original = (self.repo / "util.py").read_text().splitlines()
+        self.git("rm", "-q", "util.py")
+        self.file("util.py", "first version\n")
+        before = self.view(item)
+        self.stories.edit("review", item, before["version"])
+        self.assertTrue(self.summary(item, force=True)["reviewed"])
+        self.file("util.py", "other version\n")
+        self.assertFalse(self.summary(item, force=True)["reviewed"])
+        after = self.view(item, force=True)
+        self.assertNotEqual(before["version"], after["version"])
+        self.git("commit", "-qm", "Remove utility")
+        after = self.view(item, force=True)
+        self.assertEqual(materialize(after["model"])["util.py"], (original, ["other version"]))
+
     def test_review_checks_contents_even_when_counts_match(self):
         item = self.add()
         self.file("util.py", "same length 1\n")

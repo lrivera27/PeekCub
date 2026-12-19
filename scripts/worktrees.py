@@ -83,7 +83,8 @@ class Worktrees:
     def include(self, root):
         """Only the native picker supplies a path. Keep the choice in this session."""
         checkout = Checkout.locate(root)
-        LiveRepo(checkout)
+        # Validate the Git directory without requiring an initial commit.
+        LiveRepo(checkout).read("rev-parse", "--show-toplevel")
         with self.lock:
             self.selected.add(checkout.common.parent)
         return dict(group=project_id(checkout.common), project=checkout.common.parent.name)
