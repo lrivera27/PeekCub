@@ -13,6 +13,7 @@
   <nav id="browseNav" aria-label="Browse" hidden>
     <button id="browseRepos" aria-pressed="true"><i data-icon="repo"></i><span>Repositories</span></button>
     <button id="browseAll" aria-pressed="false"><i data-icon="branch"></i><span>All worktrees</span></button>
+    <button id="browseStories" aria-pressed="false"><i data-icon="layers"></i><span>Stories</span></button>
   </nav>
   <div id="liveBar">
     <button type="button" id="backHome" title="Worktrees (Esc)" aria-label="Back to worktrees"><i data-icon="back"></i><span>Worktrees</span></button>
@@ -61,17 +62,27 @@
             <option value="repo">Repository A–Z</option>
           </select><i data-icon="down"></i>
         </label>
+        <button id="newStory" class="storyPrimary" hidden><i data-icon="plus"></i>New story</button>
         <button id="openRepo" hidden title="Choose a local Git repository or worktree for this session (Ctrl+O)" aria-label="Open repository folder" aria-keyshortcuts="Control+O"><i data-icon="folder"></i><span>Open folder</span></button>
       </div>
     </div>
     <p id="watchNotice" role="status"></p>
+    <section id="stories" hidden aria-label="Tracked stories">
+      <div id="storyList"></div>
+      <div class="nothing" id="storyEmpty">
+        <i data-icon="layers"></i>
+        <h2 id="storyPrompt">Review related changes together</h2>
+        <p id="storyHelp">Start a story with a live worktree or a pinned commit. Add more slices in the order you want to review them.</p>
+        <button id="storyStart">Create your first story</button>
+      </div>
+    </section>
     <div id="repoList" aria-label="Repositories" hidden></div>
     <div class="watchTable" id="watchTable">
       <div id="tableHead" class="treeColumns"><span>Latest commit · Worktree</span><span>Changes</span><span id="dateCaption">Created</span><span></span></div>
       <div id="watchList"></div>
       <div id="noTrees" class="nothing" hidden>
         <i data-icon="folder"></i><h2>No worktrees found</h2>
-        <p>Start PeekCub inside a checkout or pass a local repository folder to the launcher.</p>
+        <p>Open a local Git folder or pass the checkout path when starting PeekCub.</p>
       </div>
       <div id="noResults" class="nothing" hidden>
         <i id="emptyIcon" data-icon="search"></i>
@@ -86,6 +97,17 @@
     </div>
   </div>
 </section>
+<nav id="storyBar" aria-label="Story review" hidden>
+  <i data-icon="layers"></i><b id="readingStory"></b><i data-icon="right"></i>
+  <select id="storyJump" aria-label="Jump to a slice in any story"></select>
+  <span id="sliceKind"></span>
+  <button id="reviewSlice" class="smallButton" aria-pressed="false" title="Mark this entire slice reviewed"><i data-icon="check"></i>Slice reviewed</button>
+  <div class="sliceSteps">
+    <button id="prevSlice" class="tool" aria-label="Previous slice" title="Previous slice (Shift+←)" aria-keyshortcuts="Shift+ArrowLeft"><i data-icon="left"></i></button>
+    <span id="sliceIndex"></span>
+    <button id="nextSlice" class="tool" aria-label="Next slice" title="Next slice (Shift+→)" aria-keyshortcuts="Shift+ArrowRight"><i data-icon="right"></i></button>
+  </div>
+</nav>
 <main id="diff" hidden>
   <div id="fileArea">
     <aside id="fileList" aria-label="Changed files">
@@ -156,6 +178,38 @@
 <section id="waitingPanel" class="nothing" role="status" hidden>
   <i data-icon="checkCircle"></i><h2>Opening diff…</h2><p id="waitingStatus">Reading saved changes</p>
 </section>
+<dialog id="sliceDialog" aria-labelledby="sliceDialogTitle">
+  <div class="dialogHead"><h2 id="sliceDialogTitle">Add to story</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <form id="sliceForm" class="storyForm">
+    <label id="storyChoice">Story<select id="storySelect"></select></label>
+    <label id="storyNameField">Story name<input id="storyName" autocomplete="off" maxlength="120" placeholder="e.g. Checkout redesign"></label>
+    <label>Worktree<select id="sliceTree" required></select></label>
+    <code id="sliceLocation"></code>
+    <div class="sourceChoice" role="group" aria-label="Slice source">
+      <button type="button" id="useLive" aria-pressed="true"><i data-icon="branch"></i>Live worktree</button>
+      <button type="button" id="useCommit" aria-pressed="false"><i data-icon="commit"></i>Pin commit</button>
+    </div>
+    <p id="sliceHint"></p>
+    <label id="commitField" hidden>Commit<select id="commitSelect"></select></label>
+    <label id="customCommitField" hidden>Local revision<input id="sliceCommit" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="Commit ID, branch, or HEAD~1"></label>
+    <label>Slice name <small>Optional</small><input id="sliceLabel" maxlength="120" autocomplete="off" placeholder="Use the branch or commit title"></label>
+    <details id="baseChoice"><summary>Choose a different base</summary>
+      <label>Compare from<input id="sliceBase" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, or tag"></label>
+    </details>
+    <p id="sliceError" role="alert"></p>
+    <div class="storyActions"><button type="button" data-close>Cancel</button><button id="saveSlice" type="submit" class="storyPrimary">Add slice</button></div>
+  </form>
+</dialog>
+<dialog id="storyEditor" aria-labelledby="editHeading">
+  <div class="dialogHead"><h2 id="editHeading">Edit story</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <form id="storyEditForm" class="storyForm">
+    <label>Name<input id="editStoryTitle" maxlength="120" autocomplete="off" required></label>
+    <label id="positionField">Position in story<select id="slicePosition"></select></label>
+    <p id="removeWarning" hidden></p>
+    <p id="editStoryError" role="alert"></p>
+    <div class="storyActions"><button type="button" id="removeStoryItem">Remove</button><button type="button" data-close>Cancel</button><button type="submit" id="saveStoryEdit" class="storyPrimary">Save</button></div>
+  </form>
+</dialog>
 <dialog id="jumpDialog" aria-labelledby="jumpTitle">
   <div class="dialogHead"><h2 id="jumpTitle">Jump to a change</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <div class="jumpSearch"><input id="jumpNumber" type="text" inputmode="numeric" autocomplete="off" placeholder="Line number" aria-label="Line number"><select id="jumpSide" aria-label="Version"><option value="1">After</option><option value="0">Before</option></select><button id="jumpGo">Go</button></div>
@@ -175,10 +229,11 @@
 <dialog id="about" aria-labelledby="keyTitle">
   <div class="dialogHead"><h2 id="keyTitle">Keyboard shortcuts</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <div class="shortcuts">
-    <div><span>Search repositories, worktrees or files</span><kbd>/</kbd></div>
+    <div><span>Search repositories, worktrees, stories or files</span><kbd>/</kbd></div>
     <div id="openKey" hidden><span>Open repository from worktrees</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
     <div><span>In the file tree, collapse / expand</span><kbd>←</kbd><kbd>→</kbd></div>
     <div><span>Toggle a folder and all its children</span><kbd>Alt</kbd><kbd>Click</kbd></div>
+    <div><span>Previous / next slice in a story</span><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></div>
     <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
     <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
     <div><span>Find in file</span><kbd>Ctrl</kbd><kbd>F</kbd></div>

@@ -40,7 +40,7 @@ def choose_checkout():
     try:
         from tkinter import Tk, TclError, filedialog
     except (ImportError, OSError) as err:
-        raise ReviewError("Folder dialog unavailable. Drop a repository on the launcher.") from err
+        raise ReviewError("Folder dialog unavailable. Pass the repository path when starting PeekCub.") from err
     try:
         root = Tk()
         try:
@@ -51,7 +51,7 @@ def choose_checkout():
         finally:
             root.destroy()
     except TclError as err:
-        raise ReviewError("Folder dialog unavailable. Drop a repository on the launcher.") from err
+        raise ReviewError("Folder dialog unavailable. Pass the repository path when starting PeekCub.") from err
     return Path(chosen) if chosen else None
 
 
@@ -131,7 +131,13 @@ def launch(server, browser_only):
 
 
 def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+    config = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME")
+    directory = Path(config) if config and Path(config).is_absolute() else Path.home() / ".config"
+    settings = directory / "PeekCub" / "preferences.json"
+    if sys.argv[1:2] == ["story"]:
+        from story_cli import run
+        return run(sys.argv[2:], settings.with_name("stories.sqlite3"))
+    cli = argparse.ArgumentParser(description=__doc__, epilog="Use story --help to track worktrees and commits.")
     cli.add_argument("repos", nargs="*", type=Path, help="Limit discovery to these local repositories")
     cli.add_argument("--port", type=port_number, default=0)
     cli.add_argument("--no-update-check", action="store_true", help="Disable PeekCub network checks for this session")
@@ -146,9 +152,6 @@ def main():
         explain("PeekCub needs an installed Git on PATH. No repository has been opened.")
         return 1
     roots = [p.absolute() for p in args.repos] if args.repos else discover
-    config = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_CONFIG_HOME")
-    directory = Path(config) if config and Path(config).is_absolute() else Path.home() / ".config"
-    settings = directory / "PeekCub" / "preferences.json"
     timer = None
     try:
         with Dashboard(port=args.port, roots=roots, preferences=settings) as server:

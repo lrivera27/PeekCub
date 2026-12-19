@@ -16,7 +16,8 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import scan
+from live_git import Checkout, scan
+from stories import StoryStore, StoryReader, StorySummaries, recent_commits
 from local_watch import ChangeHint
 from worktrees import Worktrees
 from local_git import ReviewError
@@ -34,7 +35,7 @@ def port_number(value):
 
 CHOICES = {
     "sort": ("newest", "oldest", "commit", "repo"),
-    "landing": ("repos", "all"),
+    "landing": ("repos", "all", "stories"),
     "layout": ("split", "inline"),
     "theme": ("dark", "light"),
     "wrap": ("on", "off"),
@@ -113,6 +114,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
+        self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None)
+        self.story_reader = StoryReader(self.stories, self.notifications)
+        self.story_summaries = StorySummaries(self.stories, self.notifications)
         self.stopping = threading.Event()
         super().__init__(("127.0.0.1", port), Request)
         self.authority = "127.0.0.1:" + str(self.server_address[1])
@@ -122,6 +126,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         super().server_close()
         if self.updates:
             self.updates.close()
+        self.story_reader.close()
+        self.story_summaries.close()
+        self.stories.close()
         self.notifications.shutdown(wait=True)
         for watch in self.watches.values():
             watch.close()
@@ -182,6 +189,34 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 else:
                     row["stale"] = True
         return items
+
+    def selected_checkout(self, identity):
+        if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity):
+            raise ReviewError("Choose a worktree from the list.")
+        record = self.trees.get(identity)
+        if not record:
+            raise ReviewError("That worktree is no longer available. Refresh the list.")
+        checkout = Checkout.locate(Path(record["root"]))
+        if checkout.identity() != record["identity"] or str(checkout.store) != record["store"]:
+            raise ReviewError("Worktree replaced. Refresh the list.")
+        return checkout
+
+    def edit_stories(self, data):
+        if not isinstance(data, dict):
+            raise ReviewError("Expected a story action.")
+        action = data.get("action")
+        result = {}
+        if action == "add":
+            if data.keys() - {"action", "tree", "story", "title", "name", "commit", "base", "displayed"}:
+                raise ReviewError("Choose a known worktree.")
+            with self.readers:
+                result = self.stories.add(self.selected_checkout(data.get("tree")),
+                                          title=data.get("title"), story=data.get("story"),
+                                          name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
+                                          displayed=data.get("displayed"))
+        else:
+            self.stories.edit(action, data.get("id"), data.get("value"))
+        return dict(stories=self.stories.list(), result=result)
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -337,6 +372,8 @@ class Request(BaseHTTPRequestHandler):
             if server.preferences.update(*setting.groups()):
                 return self.reply(200, True)
             return self.reply(400)
+        if self.path == "/api/stories" or self.path.startswith("/api/stories/"):
+            return self.story_route()
         if self.command == "GET" and self.path == "/api/worktrees":
             return self.reply(200, server.list_trees(self.headers.get("X-PeekCub-Delta") == "1",
                                                      self.headers.get("X-PeekCub-Refresh") == "1"))
@@ -353,6 +390,44 @@ class Request(BaseHTTPRequestHandler):
             server.stopping.set()
             return self.reply(200, True)
         self.reply(404)
+
+    def story_route(self):
+        server = self.server
+        try:
+            if self.path == "/api/stories":
+                if self.command == "GET":
+                    return self.reply(200, server.stories.list())
+                length = self.headers.get("Content-Length", "")
+                if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
+                        not 0 < int(length) <= 8192 or self.headers.get("Transfer-Encoding")):
+                    return self.reply(400, dict(error="Send a small JSON story action."))
+                data = json.loads(self.rfile.read(int(length)))
+                return self.reply(200, server.edit_stories(data))
+            commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32})", self.path)
+            if self.command == "GET" and commits:
+                with server.readers:
+                    items = recent_commits(server.selected_checkout(commits[1]))
+                return self.reply(200, items)
+            item = re.fullmatch(r"/api/stories/([0-9a-f]{16})(/view)?", self.path)
+            if self.command == "GET" and item:
+                key, detail = item.groups()
+                force = self.headers.get("X-PeekCub-Refresh") == "1"
+                with server.readers:
+                    try:
+                        if detail:
+                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force)
+                        else:
+                            data = server.story_summaries.read(key, force)
+                    except ReviewError as exc:
+                        data = dict(state="unavailable", reason=str(exc))
+                    except (OSError, ValueError, KeyError, TypeError, IndexError):
+                        data = dict(state="unavailable", reason="Restore the original repository to resume this slice.")
+                return self.reply(200 if data is not None else 404, data)
+            return self.reply(404)
+        except ReviewError as exc:
+            return self.reply(400, dict(error=str(exc)))
+        except (ValueError, OSError, KeyError, TypeError, RecursionError):
+            return self.reply(400, dict(error="Check the story, worktree and local revision."))
 
     def handle_api(self):
         try:

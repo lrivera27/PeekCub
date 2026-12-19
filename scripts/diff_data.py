@@ -24,18 +24,28 @@ def untracked_files(repo, tracked):
     return allowed, skipped
 
 
-def _counts(repo, tip, staged=False):
+def _counts(repo, tip, staged=False, end=None):
     # Same diff options as Repository.patch. With -z a filename is always literal,
     # and --no-renames gives exactly one NUL-delimited record per path.
     refs = ("--cached", "--ignore-submodules=dirty") if staged else ("--ignore-submodules=all",)
-    raw = repo.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv",
-                    "--no-color", "--no-renames", "-z", "--numstat", *refs, tip, "--")
+    refs = ("--ignore-submodules=none", tip, end) if end else (*refs, tip)
+    raw = repo.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--submodule=short",
+                    "--no-color", "--no-renames", "-z", "--numstat", *refs, "--", objects_only=bool(end))
     result = {}
     for entry in raw.split(b"\0"):
         if entry:
             plus, minus, name = entry.split(b"\t", 2)
             result[name.decode("utf8")] = (0, 0) if plus == b"-" else (int(plus), int(minus))
     return result
+
+
+def totals(counts):
+    return dict(state="changed" if counts else "clean", count=len(counts),
+                added=sum(v[0] for v in counts.values()), removed=sum(v[1] for v in counts.values()))
+
+
+def commit_summary(repo, base, end):
+    return totals(_counts(repo, base, end=end))
 
 
 def summary(repo, tip, binding, memo):
@@ -58,9 +68,8 @@ def summary(repo, tip, binding, memo):
         raise ReviewError("Branch changed during refresh. Retrying.")
     # A list fingerprint must never be mistaken for a full-source version.
     stamp = sha256(repr((tip, binding, counts, index_only)).encode()).hexdigest()
-    return dict(state="changed" if counts else "clean", tip=tip[:10], count=len(counts),
-                added=sum(v[0] for v in counts.values()), removed=sum(v[1] for v in counts.values()),
-                version="summary-" + stamp, staged=staged, indexOnly=index_only, binding=binding,
+    return dict(totals(counts), tip=tip[:10], version="summary-" + stamp,
+                staged=staged, indexOnly=index_only, binding=binding,
                 skipped=skipped, untracked=included)
 
 

@@ -20,22 +20,21 @@ def build(path):
             archive.writestr(info, data, compresslevel=9)
         write("__main__.py", (HERE / "server.py").read_bytes())
         write("_peekcub_version.py", ("BUILD = " + repr(source_build(HERE.parent)) + "\n").encode())
-        for name in ("app_updates", "dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"):
+        write("peekclub/SKILL.md", (HERE.parent / "peekclub" / "SKILL.md").read_bytes())
+        for name in ("app_updates", "stories", "story_cli", "dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"):
             write(name + ".py", (HERE / (name + ".py")).read_bytes())
         write("viewer.html", b"<!doctype html>\n" + render())
 
 
 def windows(folder):
-    """Publish a portable ZIP plus its double-click launcher and Python app."""
+    """Publish a Python zipapp and a portable ZIP with plain-text instructions."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     source = HERE.parent / "portable"
     app = folder / "PeekCub.pyz"
-    launcher = folder / "PeekCub Worktrees.cmd"
     build(app)
-    launcher.write_bytes((source / launcher.name).read_bytes())
     with zipfile.ZipFile(folder / "PeekCub-Windows.zip", "w") as package:
-        for file in (app, launcher, source / "Readme.txt"):
+        for file in (app, source / "Readme.txt"):
             info = zipfile.ZipInfo(file.name)
             info.compress_type = zipfile.ZIP_STORED if file == app else zipfile.ZIP_DEFLATED
             package.writestr(info, file.read_bytes())

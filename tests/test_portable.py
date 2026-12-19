@@ -95,9 +95,9 @@ class Portable(DashboardCase):
             windows(folder)
             with ZipFile(folder / "PeekCub-Windows.zip") as bundle:
                 self.assertIsNone(bundle.testzip())
-                self.assertEqual(set(bundle.namelist()), {"PeekCub.pyz", "PeekCub Worktrees.cmd", "Readme.txt"})
-                for name in ("PeekCub.pyz", "PeekCub Worktrees.cmd"):
-                    self.assertEqual(bundle.read(name), (folder/name).read_bytes())
+                self.assertEqual(set(bundle.namelist()), {"PeekCub.pyz", "Readme.txt"})
+                self.assertEqual(bundle.read("PeekCub.pyz"), (folder / "PeekCub.pyz").read_bytes())
+                self.assertFalse(any(folder.glob("*.cmd")))
 
     def test_same_file_edit_keeps_base_and_other_files(self):
         server = self.dashboard()
@@ -371,7 +371,8 @@ class Portable(DashboardCase):
             artifact = Path(output) / "PeekCub.pyz"
             build(artifact)
             with ZipFile(artifact) as package:
-                self.assertTrue(all(name.endswith((".py", ".html")) for name in package.namelist()))
+                self.assertTrue(all(name.endswith((".py", ".html")) or name == "peekclub/SKILL.md"
+                                    for name in package.namelist()))
                 self.assertIn("app_updates.py", package.namelist())
                 self.assertIn("_peekcub_version.py", package.namelist())
                 shell = package.read("viewer.html")

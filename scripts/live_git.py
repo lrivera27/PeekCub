@@ -226,22 +226,33 @@ def target(root, *, identity=None, memo=None):
     return repo, repo.branch(), repo.head()
 
 
-def scan(record, *, detail=False, memo=None, known=None, scope="saved"):
+def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=False):
     """Return one worktree's summary or a versioned full-file comparison."""
     require(scope in ("saved", "staged", "unstaged"), "Unknown diff comparison.")
     if memo is None:
         memo = {}
     repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo)
     require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
-    repo.guard_paths(tip, memo)
-    if not detail:
-        return diff_data.summary(repo, tip, binding, memo)
+    base = record.get("baseline", tip)
+    if "baseline" in record:
+        require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
+                "Invalid starting commit.")
+        require(binding == record["branch"], "This worktree switched branches. Switch back to resume this slice.")
+        if base != tip and memo.get("ancestor") != (base, tip):
+            try:
+                repo.read("merge-base", "--is-ancestor", base, tip)
+            except ReviewError as exc:
+                raise ReviewError("History changed. Choose a different base or remove this slice and add it again.") from exc
+            memo["ancestor"] = (base, tip)
+    repo.guard_paths(base, memo)
+    if not detail and not verify:
+        return diff_data.summary(repo, base, binding, memo)
 
     index_only = scope == "staged"
     objects = {} if scope == "unstaged" else None
-    patch = repo.patch(None if objects is not None else tip, staged=index_only)
+    patch = repo.patch(None if objects is not None else base, staged=index_only)
     files = parse_patch(patch, base_objects=objects) if patch else {}
-    staged, links = repo.index_status(tip, memo)
+    staged, links = repo.index_status(base, memo)
     if objects is None:
         for path, (_, _, old, new, kind) in links.items():
             files[path] = dict(path=path, kind=kind, hunks=[], note=f"Submodule · {old[:10]} → {new[:10]}")
@@ -262,34 +273,67 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved"):
     if not files and staged and scope == "saved":
         # The disk can match HEAD while the index contains a different edit.
         index_only = True
-        fallback = repo.patch(tip, staged=True)
+        fallback = repo.patch(base, staged=True)
         files = parse_patch(fallback) if fallback else {}
 
+    result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
+                                  index_only=index_only, objects=objects, staged=staged,
+                                  included=included, skipped=skipped, send=detail)
+    require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
+    repo.guard_paths(base, memo)
+    if "model" in result:
+        memo["sent"] = result["version"], retained
+    return result
+
+
+def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False, objects=None,
+               staged=0, included=0, skipped=False, end=None, send=True):
+    """Share the same full-file representation for live and immutable comparisons."""
     # The unchanged context can change even when the patch stays identical.
     versions = {}
     added = removed = 0
     for name, change in files.items():
-        base = tip if objects is None else objects.get(name, tip)
-        versions[name] = base + hashlib.sha256(json.dumps(change, separators=(",", ":")).encode()).hexdigest()
+        source = base if objects is None else objects.get(name, base)
+        versions[name] = source + hashlib.sha256(json.dumps(change, separators=(",", ":")).encode()).hexdigest()
         for _, (old, new) in change["hunks"]:
             added += len(new)
             removed += len(old)
     digest = hashlib.sha256(b"index" if index_only else b"source")
     for name in sorted(versions):
         digest.update(versions[name].encode())
-    for value in (scope, tip, binding):
+    for value in (scope, base, binding, end or ""):
         digest.update(value.encode())
     version = digest.hexdigest()
     result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(files), binding=binding,
                   added=added, removed=removed, version=version, staged=staged, indexOnly=index_only,
                   untracked=included, scope=scope, skipped=skipped)
 
-    if files and known != version:
+    retained = None
+    if send and files and known != version:
         token, prior = memo.get("sent", (None, {}))
         result["model"], retained = diff_data.pack(
-            repo, tip, files, versions, prior if token == known else {}, index_only, objects=objects)
-    require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
-    repo.guard_paths(tip, memo)
+            repo, base, files, versions, prior if token == known else {}, index_only, objects=objects)
+        if end:
+            result["model"]["labels"][1] = end[:10]
+    return result, retained
+
+
+def pinned(record, memo, known=None, *, detail=True):
+    """Read two immutable trees. Never combine a commit with current working files."""
+    root = Path(record["root"])
+    checkout = Checkout.locate(root)
+    require(checkout.identity() == record["identity"], "The original repository has been replaced.")
+    repo = LiveRepo(checkout, memo=memo)
+    base, tip = record["baseline"], record["tip"]
+    require(all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value) for value in (base, tip)),
+            "Invalid commit ID.")
+    if not detail:
+        return diff_data.commit_summary(repo, base, tip)
+    patch = repo.patch(base, end=tip)
+    files = parse_patch(patch) if patch else {}
+    result, retained = comparison(repo, files, base, tip, record["branch"], memo, known, "commit", end=tip)
     if "model" in result:
-        memo["sent"] = version, retained
+        if record.get("initial"):
+            result["model"]["labels"][0] = "Empty tree"
+        memo["sent"] = result["version"], retained
     return result

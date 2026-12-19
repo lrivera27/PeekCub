@@ -10,6 +10,10 @@ function text(node,value){
   if(node.textContent!==value)node.textContent=value;
 }
 const glyphs={
+  layers:'m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5',
+  plus:'M12 5v14M5 12h14',
+  addStory:'M5 20V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15l-7-4zM9 9h6m-3-3v6',
+  more:'M5 12h.1M12 12h.1M19 12h.1',
   back:'M19 12H4m7-7-7 7 7 7',
   left:'m15 5-7 7 7 7', right:'m9 5 7 7-7 7', up:'m5 15 7-7 7 7', down:'m5 9 7 7 7-7',
   search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Zm-2 5 5 5',
