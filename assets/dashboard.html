@@ -222,8 +222,13 @@
     <p id="updateSubject"></p>
     <div class="updateVersion"><i data-icon="commit"></i><code id="buildId"></code><span id="updateTime"></span></div>
     <label><input type="checkbox" id="autoUpdate"> Check for updates every 10 minutes</label>
-    <p>Only PeekCub’s GitHub repository is checked. You choose when to install.</p>
-    <div class="updateActions"><button id="checkUpdate">Check now</button><a id="viewUpdate" target="_blank" rel="noopener noreferrer" hidden>View changes on GitHub <i data-icon="external"></i></a></div>
+    <p id="updateHelp">Only PeekCub’s GitHub repository is checked. You choose when to install.</p>
+    <p id="updateError" role="alert" hidden></p>
+    <div class="updateActions">
+      <a id="viewUpdate" target="_blank" rel="noopener noreferrer" hidden>View changes on GitHub <i data-icon="external"></i></a>
+      <button id="checkUpdate">Check now</button>
+      <button id="installUpdate" hidden>Update and restart</button>
+    </div>
   </div>
 </dialog>
 <dialog id="about" aria-labelledby="keyTitle">

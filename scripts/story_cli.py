@@ -18,7 +18,7 @@ def skill():
         source = (app.parents[1] / "peekclub" / "SKILL.md").read_text(encoding="utf8")
     # A single-quoted PowerShell literal keeps spaces and dollar signs intact.
     literal = "'" + str(app).replace("'", "''") + "'"
-    return source.replace('"PeekCub.pyz"', literal)
+    return source.replace('"PeekCub.pyzw"', literal)
 
 
 def run(argv, path):

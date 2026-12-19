@@ -2,6 +2,12 @@
 
 PeekCub is a local, read-only Git diff viewer. Choose a repository, select a worktree, then scroll through the full changed files in inline or split view. **All worktrees** shows projects together. Saved edits refresh automatically. **Stories** keeps a review in order across worktrees and commits.
 
+## Open on Windows
+
+Extract **PeekCub-Windows.zip**, then double-click **PeekCub.pyzw**. Windows may display the file as **PeekCub**. With the windowed Python association, PeekCub opens directly in its own browser window without a terminal. Close the window to end that session.
+
+If Windows asks which app to use, select the windowed Python interpreter (`pythonw.exe`) from your existing approved Python installation. You can make a desktop shortcut to the extracted file with **Send to → Desktop (create shortcut)**. Keep the original file in place.
+
 ## Run locally
 
 Use Python 3.10 or newer, Git on your PATH, and a browser. The app uses Python's standard library. You can run it directly from this checkout.
@@ -45,13 +51,19 @@ python -I -S -B scripts/server.py story list --json
 
 Use `--base BASE_SHA --commit TIP_SHA` for a fixed range. Omit `--worktree` to use the current checkout. Repeating an add for the same target keeps its original position and starting point. Use `story move SLICE_ID 1`, `story rename SLICE_ID "New name"` or `story remove SLICE_ID` with the IDs from `story list`.
 
-For the portable app, substitute `PeekCub.pyz` for `scripts/server.py`. To use the optional [peekclub command list](peekclub/SKILL.md) in Codex, run `python -I -S -B PeekCub.pyz story skill` from the app's permanent folder. Save the printed text as `~/.codex/skills/peekclub/SKILL.md`. It includes the absolute app path. Generate it again if you move the app. The viewer works independently and makes no model calls.
+For the Windows app, substitute `PeekCub.pyzw` for `scripts/server.py`. To use the optional [peekclub command list](peekclub/SKILL.md) in Codex, run `python -I -S -B PeekCub.pyzw story skill` from the app's permanent folder. Save the printed text as `~/.codex/skills/peekclub/SKILL.md`. It includes the absolute app path. Generate it again if you move the app. The viewer works independently and makes no model calls.
 
 Stories are local to your user account and span sessions and repositories, including checkouts added from the CLI. PeekCub saves names, paths, Git identifiers, order and review fingerprints in `%LOCALAPPDATA%\PeekCub\stories.sqlite3` on Windows or `$XDG_CONFIG_HOME/PeekCub/stories.sqlite3` on other systems (default `~/.config`). File contents and patches stay out of the database.
 
-## Update notifications
+## Update PeekCub
 
-Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes while the app is running. A temporary bare Git directory keeps this separate from your checkouts. The **Update available** pill shows the latest commit and links to the comparison. Installation is manual.
+Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes while the app is running. A temporary bare Git directory keeps this separate from your checkouts. Select **Update available** to see the commit and a link to the changes. **Update and restart** installs the displayed revision and reopens the viewer. If a newer commit appears in the meantime, choose **Check now** to review it first.
+
+- A portable update builds a replacement archive from the verified Git revision, then swaps it into the same folder. Keep the app in a writable location.
+- When you run from source, only PeekCub’s own clean, primary `main` checkout can advance. Local edits, another branch or a Git operation in progress stop the update. Linked development worktrees stay untouched.
+- The app keeps settings and Stories. Sessions started with a fixed port or `--no-browser` offer **Update** and need a manual restart.
+
+Automatic checks never install code. You can use **Check now** even with automatic checks turned off.
 
 For a fully offline session, add `--no-update-check` when launching. You can also turn off automatic checks in the update dialog. The viewer keeps working if GitHub is blocked.
 
@@ -61,6 +73,6 @@ For a fully offline session, add `--no-update-check` when launching. You can als
 python -I -S -B scripts/build_app.py --windows dist
 ```
 
-Extract `dist/PeekCub-Windows.zip` and run `python -I -S -B PeekCub.pyz` from the extracted folder. For a single Python archive, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
+The ZIP contains the windowed archive and its guide. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
 
 See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and review limits.

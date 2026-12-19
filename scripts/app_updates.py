@@ -1,4 +1,4 @@
-"""Optional update notifications for PeekCub itself, independent of review Git."""
+"""Check for PeekCub revisions and serialize explicit installs independently of review Git."""
 import os
 from pathlib import Path
 import re
@@ -63,16 +63,20 @@ def installed_build():
     return source_build(Path(__file__).resolve().parent.parent)
 
 
-def _fetch(directory, branch, cancelled):
+def _fetch(directory, branch, cancelled, *, full=False):
     # A disposable bare repository shares no refs, objects or config with a
-    # checkout. Request only the commit graph. Nothing is checked out or run.
+    # checkout. Only an explicit install needs more than the commit graph.
     if not (directory / "HEAD").exists():
         _local(directory, "init", "--bare", "--quiet", "--template=")
     if cancelled.is_set():
         raise InterruptedError()
-    command = _command("fetch", "--quiet", "--no-write-fetch-head", "--no-auto-gc",
-                       "--no-recurse-submodules", "--no-tags", "--filter=tree:0",
-                       PROJECT + ".git", "+refs/heads/" + branch + ":refs/peekcub/latest")
+    if branch != "main" or _local(directory, "ls-remote", "--get-url", PROJECT + ".git") != PROJECT + ".git":
+        raise OSError("The official update URL is unavailable")
+    options = [] if full else ["--filter=tree:0"]
+    command = _command("-c", "http.sslVerify=true", "-c", "fetch.fsckObjects=true",
+                       "fetch", "--quiet", "--no-write-fetch-head", "--no-auto-gc",
+                       "--no-recurse-submodules", "--no-tags", *options,
+                       PROJECT + ".git", "+refs/heads/main:refs/peekcub/latest")
     with subprocess.Popen(command, cwd=directory, env=_environment(network=True), creationflags=WINDOW,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         deadline = time.monotonic() + 20
@@ -99,10 +103,14 @@ def compare_build(directory, revision, branch, cancelled):
     return {"state": "available", "latest": latest, "subject": subject[:240]}
 
 
+class InstallError(Exception):
+    """An actionable message safe to show in the update dialog."""
+
+
 class AppUpdates:
     """Schedule only while the app is running. One worker at most per session."""
 
-    def __init__(self, build, enabled=True):
+    def __init__(self, build, enabled=True, target=None):
         self.revision, self.branch = build
         self.enabled = enabled
         self.next_check = time.monotonic() + FIRST_CHECK
@@ -111,25 +119,31 @@ class AppUpdates:
         self.cancelled = threading.Event()
         self.worker = self.cache = None
         self.closed = False
+        self.target = target
+        self.installing = False
+        self.failure = ""
 
     def status(self):
         with self.lock:
             checking = self.worker is not None
             due = max(0, self.next_check - time.monotonic()) if self.enabled else None
             return dict(self.result, version=self.revision, branch=self.branch, enabled=self.enabled,
-                        checking=checking, due=due)
+                        checking=checking and not self.installing, due=due,
+                        target=self.target.kind if self.target else None,
+                        canRestart=bool(self.target and self.target.restart), installing=self.installing,
+                        installError=self.failure)
 
     def enable(self, enabled):
         with self.lock:
             self.enabled = enabled
             if enabled:
                 self.next_check = 0
-            else:
+            elif not self.installing:
                 self.cancelled.set()
 
     def tick(self, manual=False):
         with self.lock:
-            if self.closed or self.worker is not None:
+            if self.closed or self.worker is not None or self.result["state"] == "installed":
                 return
             if not manual and (not self.enabled or time.monotonic() < self.next_check):
                 return
@@ -137,6 +151,37 @@ class AppUpdates:
             self.next_check = time.monotonic() + INTERVAL
             self.worker = threading.Thread(target=self._check, name="peekcub-update")
             self.worker.start()
+
+    def install(self, revision):
+        # An authenticated click can authorize exactly the displayed version.
+        # No URL, command, executable path or repository comes from the browser.
+        with self.lock:
+            if (not self.target or self.closed or self.worker or self.result["state"] != "available"
+                    or not re.fullmatch("[0-9a-f]{40}", revision) or revision != self.result["latest"]):
+                return False
+            self.cancelled.clear()
+            self.installing = True
+            self.failure = ""
+            self.worker = threading.Thread(target=self._install, args=(revision,), name="peekcub-install")
+            self.worker.start()
+            return True
+
+    def _install(self, revision):
+        failure, reopen = "", None
+        try:
+            reopen = self.target.apply(self.revision, revision, self.cancelled)
+        except InstallError as exc:
+            failure = str(exc)
+        except Exception:
+            # Do not expose a path, URL, or subprocess diagnostics through HTTP.
+            failure = "Update failed. Check your network and write access, then try again."
+        with self.lock:
+            if failure:
+                self.failure = failure
+            else:
+                self.result = dict(state="installed", latest=revision, checked=int(time.time()), reopen=reopen)
+            self.installing = False
+            self.worker = None
 
     def _check(self):
         result = {"state": "unavailable"}
@@ -153,6 +198,7 @@ class AppUpdates:
             with self.lock:
                 if not self.cancelled.is_set():
                     self.result = {**result, "checked": int(time.time())}
+                    self.failure = ""
                 self.worker = None
 
     def close(self):

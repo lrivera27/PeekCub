@@ -55,7 +55,8 @@ class UpdateTests(DashboardCase):
             for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_KEY_0", "GIT_TRACE"):
                 self.assertNotIn(variable, env)
             self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
-            with patch("app_updates._local", return_value=self.tip), patch("app_updates.subprocess.Popen") as popen:
+            with patch("app_updates._local", side_effect=["", app_updates.PROJECT + ".git", self.tip]), \
+                    patch("app_updates.subprocess.Popen") as popen:
                 proc = popen.return_value.__enter__.return_value
                 proc.poll.return_value = proc.returncode = 0
                 app_updates._fetch(temp, "main", threading.Event())

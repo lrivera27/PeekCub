@@ -6,32 +6,43 @@ import zipfile
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+if not getattr(__loader__, "archive", None):
+    sys.path.insert(0, str(HERE))
 
 from app_updates import source_build
-from viewer import render
+from viewer import local_file, manifest, render
 
 
 def build(path):
+    package(path, local_file, source_build(HERE.parent))
+
+
+def package(path, read, version):
+    """Both local builds and updates use this packer. Treat incoming files as data."""
+    recipe = manifest(read)
+    if not {"app_updates", "install_update", "build_app", "viewer", "dashboard"} <= set(recipe["python"]):
+        raise ValueError("Missing PeekCub modules")
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         def write(name, data):
+            if name.endswith(".py"):
+                compile(data, name, "exec", dont_inherit=True)
             info = zipfile.ZipInfo(name)
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, data, compresslevel=9)
-        write("__main__.py", (HERE / "server.py").read_bytes())
-        write("_peekcub_version.py", ("BUILD = " + repr(source_build(HERE.parent)) + "\n").encode())
-        write("peekclub/SKILL.md", (HERE.parent / "peekclub" / "SKILL.md").read_bytes())
-        for name in ("app_updates", "stories", "story_cli", "dashboard", "worktrees", "live_git", "diff_data", "local_git", "local_watch", "snapshot"):
-            write(name + ".py", (HERE / (name + ".py")).read_bytes())
-        write("viewer.html", b"<!doctype html>\n" + render())
+        write("__main__.py", read("scripts/server.py"))
+        write("_peekcub_version.py", ("BUILD = " + repr(version) + "\n").encode())
+        write("peekclub/SKILL.md", read("peekclub/SKILL.md"))
+        for name in recipe["python"]:
+            write(name + ".py", read("scripts/" + name + ".py"))
+        write("viewer.html", b"<!doctype html>\n" + render(read, recipe))
 
 
 def windows(folder):
-    """Publish a Python zipapp and a portable ZIP with plain-text instructions."""
+    """Use the windowed Python archive association for an Explorer double-click."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     source = HERE.parent / "portable"
-    app = folder / "PeekCub.pyz"
+    app = folder / "PeekCub.pyzw"
     build(app)
     with zipfile.ZipFile(folder / "PeekCub-Windows.zip", "w") as package:
         for file in (app, source / "Readme.txt"):
@@ -43,7 +54,7 @@ def windows(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--windows", action="store_true", help="Build the Windows release in a folder")
-    parser.add_argument("output", type=Path, help="Output .pyz file or release folder with --windows")
+    parser.add_argument("output", type=Path, help="Output Python archive or release folder with --windows")
     args = parser.parse_args()
     if args.windows:
         windows(args.output)
