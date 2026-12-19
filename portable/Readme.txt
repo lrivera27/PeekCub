@@ -1,12 +1,15 @@
 PeekCub   /   A local Git diff viewer for Windows
 
-Extract this ZIP into a folder. Keep PeekCub.pyz and PeekCub Worktrees.cmd
-together. Use an approved Python 3.10+ and Git on PATH. No installer, pip
-packages, sign-in or AI service is needed.
+Extract this ZIP into a folder. Use an approved Python 3.10+ and Git on PATH.
+No installer, pip packages, sign-in or AI service is needed.
 
-Double-click PeekCub Worktrees.cmd. The viewer uses an existing Edge or
-Chrome window in app mode. If neither is detected it opens your default
-browser. Close the window to stop the local session after a short delay.
+From the extracted folder, run
+
+  python -I -S -B PeekCub.pyz
+
+The viewer uses your installed Edge or Chrome in app mode. If neither
+is detected it opens your default browser. Close the window to stop the
+local session after a short delay.
 
 Find your work
   PeekCub checks the current folder, projects directly inside Documents\Codex
@@ -17,11 +20,11 @@ Find your work
   card shows its location, latest commit and how many worktrees have edits.
   Repositories opens first when there are multiple projects. A single project
   opens directly to its worktrees. Choose All worktrees to see every project
-  together. PeekCub remembers which of the two tabs you choose.
+  together. PeekCub remembers the last tab you choose.
   Back or Esc returns from a diff to its list and then to Repositories.
 
-  Drop a local Git repository or worktree folder on the launcher to limit
-  discovery to that project. Open folder adds a project for this session if
+  Pass a repository or worktree path after PeekCub.pyz to limit discovery
+  to that project. Open folder adds a project for this session if
   Python includes the Windows folder dialog. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
   title, branch, short hash, project and path. Hide clean starts enabled
@@ -41,6 +44,30 @@ Review a change
   In the diff, use the arrow keys to switch files (left/right) or changes (up/down).
   Press Ctrl+F to find text or Ctrl+G to go to a line. S toggles split view,
   W wraps lines, V marks a file viewed, R refreshes, and ? shows shortcuts.
+
+Follow a story
+  Choose Add to story on a worktree row, or Stories > New story. A slice is
+  one step in the review. Pin a commit for a finished step. Use Live worktree
+  for a step in progress. It keeps the starting commit so new commits and
+  saved edits stay visible. A branch switch pauses the live slice.
+  A pinned commit compares against its first parent. Choose a different base
+  to cover several commits. All revisions must be available locally.
+
+  Open any slice to read the full diff. Shift+Left and Shift+Right move
+  through a story. The selector jumps between stories. Use the three dots
+  to rename, reorder or remove a slice. Removing a slice leaves Git intact.
+  Slice reviewed persists until the app sees a change to the live diff.
+
+  Optional commands from the extracted folder
+    python -I -S -B PeekCub.pyz story add "Checkout" --worktree C:\src\store
+    python -I -S -B PeekCub.pyz story list
+    python -I -S -B PeekCub.pyz story --help
+
+  Add --commit HEAD to pin a commit. Add --label "Name" for a custom title.
+  The command below prints an optional peekclub skill with this app's path.
+  Save the text as .codex\skills\peekclub\SKILL.md under your user folder
+  if you use Codex. Regenerate it if you move the app.
+    python -I -S -B PeekCub.pyz story skill
 
 Run directly from a terminal
   python -I -S -B PeekCub.pyz
@@ -69,7 +96,10 @@ What stays local
   PeekCub checks Git periodically.
   The selected tab, sort, Hide clean, theme, layout, wrapping and automatic
   update preference are saved in %LOCALAPPDATA%\PeekCub\preferences.json.
-  File positions, viewed marks and added folders last for the session.
+  Stories span sessions and repositories. Names, checkout paths, commit
+  IDs, order and review fingerprints stay in %LOCALAPPDATA%\PeekCub\stories.sqlite3.
+  No file contents or patches are saved. File positions, individual file
+  viewed marks and folders opened from the picker last for the session.
 
 Limits
   Use a complete local checkout with a commit. Network drives, redirected

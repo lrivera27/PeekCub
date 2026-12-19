@@ -7,6 +7,7 @@ import unittest
 
 from test_dashboard import DashboardCase
 from dashboard import Dashboard
+from local_git import ReviewError
 
 
 class WorktreeTests(DashboardCase):
@@ -38,7 +39,14 @@ class WorktreeTests(DashboardCase):
             self.assertEqual(model["diff"][0]["path"], "math.py")
             self.assertEqual(self.server.current(main["id"], False)["state"], "clean")
             (linked/"math.py").write_bytes((self.repo/"math.py").read_bytes())
+            checkout = self.server.selected_checkout(row["id"])
+            pin = self.server.stories.add(checkout, title="Stack", commit="HEAD")
+            live = self.server.stories.add(checkout, title="Stack")
             self.git("worktree", "remove", str(linked))
+            self.assertEqual(self.server.story_reader.view(pin["id"])["state"], "changed")
+            self.assertEqual(self.server.story_reader.view(pin["id"])["count"], 3)
+            with self.assertRaisesRegex(ReviewError, "unavailable"):
+                self.server.story_reader.view(live["id"])
             self.assertEqual(trees.public(), [main])
             self.assertIsNone(trees.get(row["id"]))
 

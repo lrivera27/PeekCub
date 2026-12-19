@@ -1,0 +1,147 @@
+/* Worktree actions are siblings, so adding a slice never opens the row. */
+.worktreeEntry{position:relative}
+#tableHead,.worktreeEntry .watchRow{padding-right:142px}
+.worktreeEntry .addToStory{position:absolute;right:16px;top:50%;transform:translateY(-50%);color:var(--sub);gap:6px;width:auto;padding-inline:8px;font-size:12.5px;font-weight:550}
+.worktreeEntry .addToStory:hover,.addToStory:focus-visible{background:var(--deep);color:var(--accent)}
+.addToStory i{color:var(--accent)}
+.worktreeEntry .watchRow>i{color:var(--muted)}
+#dashboard[data-view=stories] .watchHeading{margin-bottom:22px}
+#stories .nothing{border:1px dashed var(--line2);border-radius:14px;padding:64px 20px}
+#stories .nothing p{max-width:410px;line-height:1.65}
+#storyList{display:grid;gap:22px}
+.storyPrimary,.appendSlice,.storyHeading,.storyTitle,.sliceLine,.sliceOpen,.sourceFlag,.sliceMeta,.storyProgress,
+.sliceDone,.sliceNumber,.storyActions,.sourceChoice,.sourceChoice button,#storyBar,.sliceSteps{
+  display:flex;align-items:center
+}
+.storyPrimary,.appendSlice{white-space:nowrap;gap:6px;font-weight:600}
+.storyPrimary{padding:0 15px;min-height:38px;border-radius:8px;font-size:13px;background:var(--accent);color:var(--accent-text);justify-content:center}
+.storyPrimary:not(:disabled):hover{filter:brightness(1.07)}
+.storyCard{border:1px solid var(--line);background:var(--panel);border-radius:13px;min-width:0;overflow:hidden}
+.storyHeading{gap:14px;padding:13px 16px 13px 18px;background:color-mix(in srgb,var(--panel) 55%,var(--top))}
+.storyTitle{gap:9px;min-width:0;flex:0 1 auto;font-size:17px;letter-spacing:-.32px;font-weight:620;text-align:left;min-height:32px}
+.storyTitle i{color:var(--muted)}
+.storyTitle:hover i,.storyTitle:hover span{color:var(--accent)}
+.storyTitle span,.sliceTitle,.sliceSource,.sliceMeta strong,#readingStory,#sliceLocation{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.storyProgress{white-space:nowrap;color:var(--muted);font-size:12px;margin-right:auto;flex:none}
+.storyProgress.complete{color:var(--plus)}
+.appendSlice{font-size:12.5px;padding:6px 9px;color:var(--accent)}
+.appendSlice:hover{background:var(--deep)}
+.appendSlice i svg{width:15px}
+i[data-icon=more] svg{stroke-width:3.4}
+.sliceLine{gap:9px;padding-right:16px;border-top:1px solid var(--line)}
+.sliceLine:hover,.sliceLine:focus-within{background:var(--hover)}
+.sliceOpen{min-height:76px;text-align:left;flex:1;gap:17px;padding:12px 8px 12px 24px;color:var(--fg);border-radius:0}
+.sliceOpen:focus-visible{outline-offset:-2px}
+.sliceOpen:hover .sliceTitle,.sliceOpen:hover>i{color:var(--accent)}
+.sliceOpen>i{color:var(--dim);margin-left:8px}
+.sliceNumber,.sliceDone{flex:none;justify-content:center}
+.sliceNumber i[data-icon]{display:none}
+.sliceNumber{position:relative;width:32px;height:32px;border:1px solid var(--line2);border-radius:10px;font:550 12px var(--mono);color:var(--sub);background:var(--field)}
+.sliceLine:not(:last-child) .sliceNumber::after,.sliceLine:not(:first-child) .sliceNumber::before{content:"";position:absolute;width:1px;height:23px;background:var(--line2);top:100%}
+.sliceLine:not(:first-child) .sliceNumber::before{bottom:100%;top:auto}
+.sliceMain{min-width:0;flex:1}
+.sliceTitle{display:block;font-size:15px;font-weight:560;line-height:1.45;letter-spacing:-.2px}
+.sliceMeta{gap:7px;color:var(--muted);font-size:12px;margin-top:3px}
+.sliceMeta strong{font-weight:560;color:var(--sub);max-width:40%}
+.sliceMeta i svg{width:13px;height:13px}
+.sliceSource{font:12px/1.55 var(--mono)}
+.sliceStats{display:flex;flex:none;align-items:center;gap:18px;min-width:0;white-space:nowrap;color:var(--muted);font-size:12.5px}
+.sliceStats .numstat{justify-content:flex-end;min-width:72px}
+.sliceStats[data-state=warning]{color:var(--gold)}
+.sliceLine.reviewed .sliceNumber{color:var(--accent);border-color:var(--deep);background:var(--deep)}
+.sliceLine.reviewed .sliceTitle{color:var(--sub)}
+.sliceDone{color:var(--plus);width:18px}
+.sliceDone:empty{visibility:hidden}
+.sourceFlag,#sliceKind{gap:6px;padding:3px 8px;border-radius:5px;font-size:12px;white-space:nowrap;font-weight:550;flex:none}
+.sourceFlag{min-width:59px;justify-content:center}
+.sourceFlag[data-type=live],#sliceKind[data-type=live]{color:var(--accent);background:var(--deep)}
+.sourceFlag[data-type=commit],#sliceKind[data-type=commit]{color:var(--info);background:color-mix(in srgb,var(--info) 10%,transparent)}
+.sourceFlag[data-type=live]::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.emptyStory{color:var(--muted);border-top:1px solid var(--line);padding:22px}
+
+#sliceDialog,#storyEditor{width:min(460px,94vw);max-height:94dvh}
+.storyForm{padding:18px 20px;display:grid;gap:15px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.storyForm label{display:block;font-size:13px;font-weight:550;color:var(--sub)}
+.storyForm label small{margin-left:4px;color:var(--muted);font-size:12px;font-weight:400}
+.storyForm input,.storyForm select,#storyJump{border:1px solid var(--line2);background:var(--field);border-radius:7px;color:var(--fg);font-size:13px}
+.storyForm input,.storyForm select{display:block;width:100%;padding:0 10px;min-height:36px;margin-top:6px;font-weight:400}
+.storyForm input{cursor:text}
+.storyForm option,#storyJump option{color:var(--fg);background:var(--field)}
+#sliceLocation{font:11.5px/1.5 var(--mono);color:var(--muted);margin-top:-9px;text-align:left;direction:rtl}
+.sourceChoice{padding:3px;border:1px solid var(--line);border-radius:8px;gap:3px;background:var(--field)}
+.sourceChoice button{flex:1;color:var(--muted);padding:7px;gap:7px;font-size:13px;justify-content:center;font-weight:550}
+.sourceChoice button[aria-pressed=true]{color:var(--sel-ink);background:var(--deep)}
+.sourceChoice button:hover{color:var(--fg)}
+.storyForm p,.storyForm summary{font-size:12.5px;color:var(--muted)}
+#sliceHint{margin-top:-7px}
+.storyForm summary{cursor:pointer;color:var(--sub)}
+.storyForm details label{margin-top:9px}
+.storyForm p[role=alert],#removeWarning{color:var(--gold)}
+.storyForm p:empty{display:none}
+.storyActions{gap:9px;justify-content:flex-end;padding-top:5px}
+.storyActions button{padding:7px 12px;font-size:13px;font-weight:550}
+.storyActions button:not(.storyPrimary):hover{background:var(--hover)}
+#removeStoryItem{margin-right:auto;color:var(--minus);padding-left:0}
+#storyBar{padding:0 var(--pad);gap:12px;min-height:46px;border-bottom:1px solid var(--line);background:var(--panel);font-size:13px}
+#storyBar>i{color:var(--muted)}
+#storyBar>i:first-child{color:var(--accent)}
+#readingStory{max-width:24%;font-weight:600}
+#storyJump{height:30px;padding:0 7px;flex:0 1 375px;min-width:0;text-overflow:ellipsis}
+#reviewSlice{margin-left:auto;flex:none}
+.sliceSteps{flex:none;gap:6px;font-size:12px;color:var(--sub)}
+#sliceIndex{min-width:4em;text-align:center;white-space:nowrap}
+@media(max-width:1030px){
+ #tableHead,.worktreeEntry .watchRow{padding-right:66px}
+ .addToStory span{display:none}
+}
+@media(max-width:1020px){
+ #appBar{gap:12px}
+ #browseNav{padding-left:10px}
+ #browseNav button{padding-inline:9px}
+ #browseNav i[data-icon]{display:none}
+}
+@media(max-width:860px){
+ #tableHead,.worktreeEntry .watchRow{padding-right:54px}
+ .worktreeEntry .addToStory{right:9px}
+ #storyBar{gap:6px;padding:0 10px}
+ #sliceKind{display:none}
+}
+@media(max-width:675px){
+ #browseNav button{font-size:12px;padding-inline:4px}
+ #browseNav button:last-child{flex:.73}
+ #dashboard[data-view=stories] #searchBox{flex:1 1 48%}
+ .storyHeading{gap:7px;padding:10px}
+ .storyTitle{font-size:15px;gap:5px}
+ .storyProgress{font-size:11px}
+ .appendSlice{padding:6px}
+ .appendSlice span{display:none}
+ .sliceLine{padding-right:7px;gap:3px}
+ .sliceDone:empty{display:none}
+ .sliceStats[data-state=changed],.sliceStats:empty,.sliceStats .numstat{display:none}
+ .sliceStats{font-size:11px}
+ .sliceStats[data-state=clean]+.sourceFlag,.sliceStats[data-state=warning]+.sourceFlag{display:none}
+ .sliceOpen{padding:12px 6px 12px 12px;gap:10px}
+ .sliceNumber{width:27px;height:27px;font-size:11px;border-radius:8px}
+ .sliceOpen>i{display:none}
+ .sliceTitle{font-size:14px;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+ .sliceMeta strong{flex:none}
+ .sourceFlag{min-width:0;font-size:11px;padding:3px 6px}
+ .sliceMeta,.sliceSource{font-size:11px}
+ #storyBar{flex-wrap:wrap;row-gap:4px;padding-block:6px}
+ #readingStory{max-width:32%}
+ #storyJump{flex:1;min-width:34%}
+ #storyBar::before{content:"";flex-basis:100%;order:1;height:0}
+ #reviewSlice,.sliceSteps{order:2}
+ #reviewSlice{margin:0 auto 0 0}
+ .storyForm{padding:14px;gap:13px}
+}
+@media(max-width:390px){
+ #browseNav button{font-size:11px;letter-spacing:-.1px;gap:2px}
+ .sliceDone{display:none}
+ .sliceLine.reviewed .sliceNumber{font-size:0}
+ .sliceNumber i[data-icon]{display:flex}
+ .storyProgress{font-size:10px}
+ .storyTitle{font-size:14px}
+ .sourceChoice button{font-size:12px;gap:4px;padding-inline:2px}
+ .storyActions button{padding-inline:7px}
+}

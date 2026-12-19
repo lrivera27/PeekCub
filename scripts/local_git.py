@@ -136,15 +136,15 @@ class Repository:
         if memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
-    def read(self, *args, stdin=subprocess.DEVNULL):
+    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False):
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
-               "--work-tree=" + str(self.root), "--literal-pathspecs",
+               "--bare" if objects_only else "--work-tree=" + str(self.root), "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
                "-c", "core.untrackedCache=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
                *self.options, *args]
         with subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=self.root,
+                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=self.store if objects_only else self.root,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             deadline = Timer(30, child.kill)
             deadline.start()
@@ -167,15 +167,29 @@ class Repository:
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def patch(self, base, *, staged=False):
-        if staged:
+    def resolve_commit(self, ref):
+        if (not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./@+~^\-]{0,199}", ref)
+                or ".." in ref):
+            raise ReviewError("Enter a local commit ID, branch, tag, or HEAD revision.")
+        try:
+            value = self.read("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
+        except ReviewError as exc:
+            raise ReviewError("Cannot find that commit locally. Check the revision and worktree.") from exc
+        if not re.fullmatch(b"[a-f0-9]{40}(?:[a-f0-9]{24})?", value):
+            raise ReviewError("Cannot resolve a local commit.")
+        return value.decode("ascii")
+
+    def patch(self, base, *, staged=False, end=None):
+        if end is not None:
+            refs = ("--ignore-submodules=none", base, end)
+        elif staged:
             refs = ("--cached", "--ignore-submodules=dirty", base)
         else:
             refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
         return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                          "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
-                         "--submodule=short", *refs, "--")
+                         "--submodule=short", *refs, "--", objects_only=end is not None)
 
     def base_files(self, commit, paths, *, objects=None):
         """Read immutable text in one bounded Git process per worktree refresh."""
