@@ -167,6 +167,29 @@ class Portable(DashboardCase):
             if mix:
                 self.assertEqual(visible["binary.bin"], (None, None))
 
+    def test_saved_recreation_preserves_deletions_and_untracked_files(self):
+        server = self.dashboard()
+        key = server.list_trees()[0]["id"]
+        original = (self.repo / "util.py").read_text().splitlines()
+        self.git("rm", "-q", "util.py", "math.py")
+        self.file("util.py", "\n".join(original[:-1] + ["replacement"]) + "\n")
+        self.file("draft.txt", "new\n")
+        index = (self.store / "index").read_bytes()
+        summary = server.current(key, False)
+        saved = server.current(key, True, force=True)
+        files = materialize(saved["model"])
+        self.assertEqual(files["util.py"], (original, original[:-1] + ["replacement"]))
+        self.assertEqual(files["math.py"][1], [])
+        self.assertEqual(files["draft.txt"], ([], ["new"]))
+        for result in (summary, saved):
+            self.assertEqual((result["count"], result["added"], result["untracked"]), (3, 2, 1))
+            self.assertEqual(result["removed"], saved["removed"])
+        staged = server.current(key, True, force=True, scope="staged")
+        self.assertEqual(materialize(staged["model"])["util.py"], (original, []))
+        unstaged = server.current(key, True, force=True, scope="unstaged")
+        self.assertEqual(materialize(unstaged["model"])["util.py"], ([], files["util.py"][1]))
+        self.assertEqual((self.store / "index").read_bytes(), index)
+
     def test_read_only_staged_unstaged_and_partial_stage(self):
         server = self.dashboard()
         key = server.list_trees()[0]["id"]

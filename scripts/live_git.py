@@ -190,7 +190,9 @@ class LiveRepo(Repository):
             require(not self.read("ls-files", "--unmerged", "-z"), "Resolve conflicts to resume.")
         table = self.index_changes(tip)
         links = {path: fields for path, fields in table.items() if "160000" in fields[:2]}
-        state = len(table), links
+        deleted = {path: (mode, oid) for path, (mode, _, oid, _, kind) in table.items()
+                   if kind == "D" and mode in ("100644", "100755")}
+        state = len(table), links, deleted
         memo["index"] = stamp, time.monotonic() + 60, state
         return state
 
@@ -252,11 +254,12 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     objects = {} if scope == "unstaged" else None
     patch = repo.patch(None if objects is not None else base, staged=index_only)
     files = parse_patch(patch, base_objects=objects) if patch else {}
-    staged, links = repo.index_status(base, memo)
+    staged, links, deleted = repo.index_status(base, memo)
     if objects is None:
         for path, (_, _, old, new, kind) in links.items():
             files[path] = dict(path=path, kind=kind, hunks=[], note=f"Submodule · {old[:10]} → {new[:10]}")
-    names, skipped = ([], False) if index_only else diff_data.untracked_files(repo, files)
+    names, skipped = ([], False) if index_only else diff_data.reconcile_untracked(
+        repo, files, deleted if scope == "saved" else {})
     included = 0
     for name in names:
         lines = repo.disk(name)
