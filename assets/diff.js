@@ -159,7 +159,7 @@ const Diff=(()=>{
     $('fileQuery').disabled=!files.length;
     $('hideTests').parentElement.title='Hide common test files and folders';
     drawFiles();
-    toggleList(listOpen&&!!files.length,false);
+    toggleList(listOpen,false);
     if(first||old?.path!==now()?.path)ensureFile(false);
     if(!files.length){
       closeSearch();
@@ -344,6 +344,7 @@ const Diff=(()=>{
   };
   function toggleList(on,reveal=true){
     listOpen=on;
+    on=on&&!!files.length;
     $('fileList').hidden=$('resizeFiles').hidden=!on;
     $('toggleList').setAttribute('aria-expanded',String(on));
     if(on&&reveal)ensureFile();
@@ -633,11 +634,29 @@ const Diff=(()=>{
     for(const v of readers){
       v.scrollTop=Math.max(0,topOf(hit.row)-v.clientHeight*.34);
       v.paintWindow(true);
+      if(layout.tops)continue;
       const mark=v.querySelector('.activeHit');
       if(mark){
         const box=mark.getBoundingClientRect(),viewport=v.getBoundingClientRect();
         if(box.right>viewport.right-16||box.left<viewport.left+105)
           v.scrollLeft+=box.left-viewport.left-v.clientWidth*.5;
+      }
+    }
+    // The match can be many screens below the start of a wrapped row.
+    // Measure the painted window before scrolling past its estimated height.
+    if(layout.tops){
+      cancelAnimationFrame(measureFrame);
+      adjustWrap();
+      const reader=readers[layout.split?hit.side:0],mark=reader.querySelector('.activeHit');
+      if(mark){
+        const box=mark.getBoundingClientRect(),top=reader.getBoundingClientRect().top;
+        if(box.top<top||box.bottom>top+reader.clientHeight){
+          const target=reader.scrollTop+box.top-top-reader.clientHeight*.34;
+          for(const v of readers){
+            v.scrollTop=target;
+            v.paintWindow();
+          }
+        }
       }
     }
     placeThumb();
@@ -816,10 +835,8 @@ const Diff=(()=>{
   $('oneSide').onclick=()=>changeLayout(false);
   $('hideTests').onchange=()=>{
     if(!snapshot)return;
-    const showList=listOpen||!files.length;
     if($('hideTests').checked&&matches.every(i=>testPath(files[i].path)))$('fileQuery').value='';
     load(snapshot);
-    if(showList&&!compact.matches&&files.length)toggleList(true,false);
     ensureFile(false);
   };
   $('showTests').onclick=()=>$('hideTests').click();
@@ -852,7 +869,7 @@ const Diff=(()=>{
     if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
     e.preventDefault();setWidth($('fileList').clientWidth+(e.key==='ArrowLeft'?-20:20));
   };
-  compact.addEventListener('change',e=>{if(snapshot)toggleList(!e.matches&&!!files.length)});
+  compact.addEventListener('change',e=>{if(snapshot)toggleList(!e.matches)});
   new ResizeObserver(()=>{
     cancelAnimationFrame(resizeFrame);
     resizeFrame=requestAnimationFrame(()=>{
@@ -888,7 +905,7 @@ const Diff=(()=>{
     }
     if(e.target.matches('input,textarea,select')||!files.length)return;
     const action={
-      '/':()=>{toggleList(true);$('fileQuery').focus();$('fileQuery').select()},
+      '/':()=>{toggleList(true,false);$('fileQuery').focus();$('fileQuery').select()},
       arrowleft:()=>stepFile(-1),arrowright:()=>stepFile(1),
       arrowup:()=>stepChange(-1),arrowdown:()=>stepChange(1),
       j:()=>stepChange(1),k:()=>stepChange(-1),
@@ -899,7 +916,7 @@ const Diff=(()=>{
       pageup:()=>{readers[0].scrollTop-=readers[0].clientHeight-2*height}
     }[k];
     if(k==='escape'&&listOpen&&$('fileQuery').value){
-      e.preventDefault();$('fileQuery').value='';drawFiles();ensureFile();return;
+      e.preventDefault();$('fileQuery').value='';drawFiles();ensureFile(false);return;
     }
     if(k==='escape'&&listOpen&&compact.matches){e.preventDefault();toggleList(false);return}
     if(action&&(layout||!['home','end','pageup','pagedown'].includes(k))){e.preventDefault();action()}

@@ -167,6 +167,29 @@ class Portable(DashboardCase):
             if mix:
                 self.assertEqual(visible["binary.bin"], (None, None))
 
+    def test_saved_recreation_preserves_deletions_and_untracked_files(self):
+        server = self.dashboard()
+        key = server.list_trees()[0]["id"]
+        original = (self.repo / "util.py").read_text().splitlines()
+        self.git("rm", "-q", "util.py", "math.py")
+        self.file("util.py", "\n".join(original[:-1] + ["replacement"]) + "\n")
+        self.file("draft.txt", "new\n")
+        index = (self.store / "index").read_bytes()
+        summary = server.current(key, False)
+        saved = server.current(key, True, force=True)
+        files = materialize(saved["model"])
+        self.assertEqual(files["util.py"], (original, original[:-1] + ["replacement"]))
+        self.assertEqual(files["math.py"][1], [])
+        self.assertEqual(files["draft.txt"], ([], ["new"]))
+        for result in (summary, saved):
+            self.assertEqual((result["count"], result["added"], result["untracked"]), (3, 2, 1))
+            self.assertEqual(result["removed"], saved["removed"])
+        staged = server.current(key, True, force=True, scope="staged")
+        self.assertEqual(materialize(staged["model"])["util.py"], (original, []))
+        unstaged = server.current(key, True, force=True, scope="unstaged")
+        self.assertEqual(materialize(unstaged["model"])["util.py"], ([], files["util.py"][1]))
+        self.assertEqual((self.store / "index").read_bytes(), index)
+
     def test_read_only_staged_unstaged_and_partial_stage(self):
         server = self.dashboard()
         key = server.list_trees()[0]["id"]
@@ -290,6 +313,14 @@ class Portable(DashboardCase):
         with Dashboard(port=0) as other:
             self.assertEqual(other.list_trees(), [])
 
+    def test_picker_rejects_empty_git_directory(self):
+        with tempfile.TemporaryDirectory() as folder, running(Dashboard(0)) as server:
+            root = Path(folder)
+            (root / ".git").mkdir()
+            server.choose_checkout = lambda: root
+            self.assertIn("error", fetch(server, "open", "POST")[1])
+            self.assertNotIn(root, server.trees.selected)
+
     def test_repository_identity_and_landing_preference(self):
         with tempfile.TemporaryDirectory() as folder:
             # Identical name, HEAD and files, with independent Git directories.
@@ -409,6 +440,7 @@ class Portable(DashboardCase):
         lines[19:20] = ["    // Calculate the total before saving",
                         "    int total = 18;", "    " + "/* long comment */ " * 10]
         lines[8000] = "    int middle = 8000;"
+        lines[12000] = "// needle" + "\tword" * 900 + " needle"
         self.file(path, "\n".join(lines)+"\n")
         self.file("util.py", "print(7)\n")
         index = (self.store / "index").read_bytes()
@@ -447,7 +479,17 @@ class Portable(DashboardCase):
                 page.locator("#findQuery").fill("value1")
                 expect(page.locator("#matchCount")).to_contain_text(" / ")
                 self.assertGreater(int(page.locator("#matchCount").inner_text().split("/")[-1].replace(",", "")), 40)
-                page.locator("#findQuery").fill("middle")
+                query = page.locator("#findQuery")
+                query.fill("needle")
+                expect(page.locator("#matchCount")).to_have_text("1 / 2")
+                query.press("Enter")
+                expect(page.locator("#matchCount")).to_have_text("2 / 2")
+                expect(right.locator(".activeHit")).to_be_in_viewport(ratio=1)
+                self.assertAlmostEqual(left.evaluate("v=>v.scrollTop"), right.evaluate("v=>v.scrollTop"), delta=1)
+                query.press("Shift+Enter")
+                expect(page.locator("#matchCount")).to_have_text("1 / 2")
+                expect(right.locator(".activeHit")).to_be_in_viewport(ratio=1)
+                query.fill("middle")
                 expect(right.locator(".activeHit")).to_have_text("middle")
                 page.keyboard.press("Escape")
                 page.locator("#viewFlag").click()

@@ -136,15 +136,18 @@ class Repository:
         if memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
-    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False):
+    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False, index_file=None):
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
                "--bare" if objects_only else "--work-tree=" + str(self.root), "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
                "-c", "core.untrackedCache=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
                *self.options, *args]
+        env = git_environment()
+        if index_file is not None:
+            env["GIT_INDEX_FILE"] = str(index_file)
         with subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=self.store if objects_only else self.root,
+                              stderr=subprocess.DEVNULL, env=env, cwd=self.store if objects_only else self.root,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             deadline = Timer(30, child.kill)
             deadline.start()
@@ -179,7 +182,7 @@ class Repository:
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def patch(self, base, *, staged=False, end=None):
+    def patch(self, base, *, staged=False, end=None, index_file=None):
         if end is not None:
             refs = ("--ignore-submodules=none", base, end)
         elif staged:
@@ -189,7 +192,7 @@ class Repository:
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
         return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                          "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
-                         "--submodule=short", *refs, "--", objects_only=end is not None)
+                         "--submodule=short", *refs, "--", objects_only=end is not None, index_file=index_file)
 
     def base_files(self, commit, paths, *, objects=None):
         """Read immutable text in one bounded Git process per worktree refresh."""
