@@ -33,7 +33,12 @@ Review a change
   staged edits exist, PeekCub shows those edits and labels them. Staged
   compares HEAD to the index. Unstaged compares the index to saved files.
   Eligible new files appear in All changes and Unstaged.
-  Use the arrow keys to switch files (left/right) or changes (up/down).
+  The file tree groups changes by folder. Click a folder to collapse it,
+  Alt+click to toggle all its descendants, or use Collapse all above the tree.
+  In the tree, Up and Down move focus. Left and Right close and open folders.
+  Click the path above the diff to reveal the current file in the tree.
+
+  In the diff, use the arrow keys to switch files (left/right) or changes (up/down).
   Press Ctrl+F to find text or Ctrl+G to go to a line. S toggles split view,
   W wraps lines, V marks a file viewed, R refreshes, and ? shows shortcuts.
 

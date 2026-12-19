@@ -15,16 +15,36 @@
 .fileQuery{height:30px;flex:1;min-width:0;background:var(--field);border-radius:6px;padding:0 8px;gap:6px;border-color:var(--line)}
 .fileQuery i svg{width:15px}
 .fileQuery kbd{font-size:11px}
-#groupFiles{height:30px;width:30px}
-#changedFiles{padding:6px 7px 14px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:10px}
-.folder,.fileItem{width:100%;min-height:32px;text-align:left;font-size:13px;padding:5px 7px;gap:8px}
-.folder{color:var(--sub);margin:6px 0 2px;font-weight:570;gap:6px}
-.folder i svg{width:15px;height:15px}
-.folder i[data-icon=folder]{color:var(--info)}
-.folder i:first-child svg{width:12px;height:12px}
-.folderName{direction:rtl;text-align:left;unicode-bidi:plaintext}
-.folderCount{font:11px var(--mono);color:var(--muted);margin-left:auto}
-.fileItem{color:var(--sub);position:relative;min-height:34px;gap:8px}
+#groupFiles,#foldFiles{height:30px;width:30px}
+#changedFiles{padding:7px 7px 14px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:10px;container-type:inline-size}
+.folder,.fileItem{
+  --step:clamp(9px,calc((100cqi - 170px)/var(--tree-levels,1)),16px);
+  --offset:min(calc(var(--depth,0)*var(--step)),max(44px,100cqi - 138px));
+  width:100%;position:relative;min-height:31px;text-align:left;font-size:13px;
+  padding:4px 7px 4px calc(6px + var(--offset));gap:7px
+}
+.folder::before,.fileItem::before{
+  content:"";pointer-events:none;position:absolute;top:0;bottom:0;left:12px;width:var(--offset);
+  background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px var(--step))
+}
+.folder{color:var(--sub);font-weight:560;gap:6px}
+.folder i svg{width:16px;height:16px}
+.folder i[data-icon^=folder]{color:var(--info)}
+.folder i:first-child{color:var(--muted)}
+.folder i:first-child svg{width:13px;height:13px;stroke-width:2}
+.folderName{text-align:left;unicode-bidi:plaintext}
+.folderCount{font:11px var(--mono);color:var(--muted);margin-left:auto;flex:none;text-align:right}
+.folder.onPath i[data-icon^=folder]{color:var(--accent)}
+.folder.onPath .folderName{color:var(--fg)}
+.folder.onPath[aria-expanded=false]{background:var(--select);box-shadow:inset 2px 0 var(--accent)}
+.folder.onPath[aria-expanded=false] .folderName,.folder.onPath[aria-expanded=false] .folderCount{color:var(--sel-ink)}
+.fileItem{color:var(--sub);min-height:32px}
+.fileItem[aria-current=true]::before,.folder.onPath[aria-expanded=false]::before{opacity:.4}
+@container(max-width:216px){
+ .fileItem .numstat{display:none}
+ .fileItem{gap:5px}
+ .folder{gap:4px}
+}
 .fileItem:hover,.folder:hover{color:var(--fg);background:var(--hover)}
 .fileItem:focus-visible,.folder:focus-visible{outline-offset:-1px}
 .fileItem[aria-current=true]{color:var(--sel-ink);background:var(--select);box-shadow:inset 2px 0 var(--accent)}
@@ -54,7 +74,8 @@
 #toggleList{margin-right:6px}
 #toggleList[aria-expanded=true]{color:var(--accent)}
 .fileTitle{gap:5px;min-width:0;flex:1}
-#fileName{font:600 13.5px/1.5 var(--mono);color:var(--fg);letter-spacing:-.12px;text-overflow:clip;scrollbar-width:none;overflow-x:auto}
+#fileName{min-width:0;white-space:nowrap;text-align:left;border-radius:3px;font:600 13.5px/1.5 var(--mono);color:var(--fg);letter-spacing:-.12px;text-overflow:clip;scrollbar-width:none;overflow-x:auto}
+#fileName:hover,#fileName:hover .pathDir{color:var(--accent)}
 .pathDir{color:var(--muted);font-weight:400}
 #copyPath{color:var(--muted);width:25px;height:26px}
 #copyPath i svg{width:15px}

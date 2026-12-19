@@ -91,9 +91,10 @@
       <div class="listHeading"><h2>Changes <span id="fileCount"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
       <div class="fileOptions">
         <label class="fileQuery"><i data-icon="search"></i><input id="fileQuery" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/"><kbd>/</kbd></label>
+        <button class="tool" id="foldFiles" hidden title="Collapse all folders" aria-label="Collapse all folders"><i data-icon="collapse"></i></button>
         <button class="tool" id="groupFiles" title="Group files by folder" aria-label="Group files by folder" aria-pressed="true"><i data-icon="tree"></i></button>
       </div>
-      <div id="changedFiles"></div>
+      <div id="changedFiles" role="tree" aria-label="Changed files"></div>
       <div id="progress">
         <div><span id="viewCount"></span><button id="nextUnread">Next unviewed <i data-icon="right"></i></button></div>
         <progress id="viewProgress" max="1" value="0" aria-label="Files reviewed"></progress>
@@ -107,7 +108,7 @@
           <button id="fileBack" class="tool" aria-label="Previous file" title="Previous file (←)"><i data-icon="left"></i></button>
           <button id="fileNext" class="tool" aria-label="Next file" title="Next file (→)"><i data-icon="right"></i></button>
         </div>
-        <div class="fileTitle"><h2 id="fileName"></h2><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
+        <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
         <span id="fileStats" class="numstat"></span>
         <div class="rightTools">
           <button id="viewFlag" class="smallButton" title="Mark this file viewed (V)" aria-pressed="false"><i data-icon="check"></i><span>Viewed</span></button>
@@ -164,6 +165,8 @@
   <div class="shortcuts">
     <div><span>Search repositories, worktrees or files</span><kbd>/</kbd></div>
     <div id="openKey" hidden><span>Open repository from worktrees</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
+    <div><span>In the file tree, collapse / expand</span><kbd>←</kbd><kbd>→</kbd></div>
+    <div><span>Toggle a folder and all its children</span><kbd>Alt</kbd><kbd>Click</kbd></div>
     <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
     <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
     <div><span>Find in file</span><kbd>Ctrl</kbd><kbd>F</kbd></div>

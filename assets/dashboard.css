@@ -72,7 +72,7 @@ button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,b
 #preferenceNotice{font-size:13px;margin:4px 20px}
 #liveBar{min-width:0;gap:11px;border-left:1px solid var(--line2);padding-left:14px;height:26px;font-size:13.5px}
 #backHome{flex:none;gap:6px;color:var(--sub);height:31px;padding:0 7px}
-#liveName,.watchLabel,.watchHint,.treeBranch,.treeRepo,.fileTitle h2,.folderName,.baseName,#liveDetail,.jumpExcerpt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#liveName,.watchLabel,.watchHint,.treeBranch,.treeRepo,#fileName,.folderName,.baseName,#liveDetail,.jumpExcerpt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 #liveName{font-weight:600;max-width:22vw;flex-shrink:2}
 #liveBranch:not(:empty){display:flex;align-items:center;gap:6px;color:var(--accent);background:var(--deep);border-radius:5px;font:12.5px var(--mono);padding:4px 8px;min-width:0}
 #liveBranch i svg{width:14px;height:14px}
