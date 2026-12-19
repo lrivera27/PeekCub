@@ -1,6 +1,6 @@
 # Named call flows
 
-Once the code exists, pipe a UTF-8 outline to `--map`. Use the same worktree or repeat the branch option. For a one-off, use `peekcub.py BASE HEAD --map`.
+Start with the inferred map. It connects calls in changed files, including unambiguous imports and typed receivers across files. An approved proposal can supply its flows through `start "Task" --proposal`. For custom names, unchanged context or ambiguous calls, pipe a UTF-8 outline to `add --map` once the code exists. Use the same worktree or repeat the branch option. For a one-off, use `peekcub.py BASE HEAD --map`.
 
 ```powershell
 @'
@@ -16,7 +16,7 @@ orders.cancel
 ```
 
 - Use one root per heading. Indent each call by two spaces in source order. Include at least one changed function per flow.
-- Use `Owner.method` or `fileStem.function` across files. A bare child resolves in its caller’s file. Name new files with `--include` as usual.
+- Use `Owner.method` or `fileStem.function` across files. Qualify duplicates with `path:Owner.method` or `path:function`. A bare child resolves in its caller’s file. Name new files with `--include` as usual.
 - For moves or renames, write `old.save -> orders.persist`. For repeated calls, `store.write[2]` selects the second matching site in that caller.
 - Check the calls yourself. PeekCub matches source and order without running code. If a name or call is ambiguous, clarify the flagged line or use verified coordinates. Never guess.
 

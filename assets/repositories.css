@@ -1,0 +1,85 @@
+/* Browse the same inventory by repository or as one flat worktree list. */
+#browseNav,#browseNav button,.listTitleBlock,.repoHeading,.repoLatest,.repoFooter,.repoStatus{display:flex;align-items:center}
+body:not([data-mode=home]) #browseNav{display:none}
+#browseNav{gap:4px;height:100%;padding-left:16px;position:relative}
+#browseNav::before{content:"";position:absolute;left:0;top:calc(50% - 11px);height:22px;background:var(--line2);width:1px}
+#browseNav button{height:100%;padding-inline:11px;gap:7px;font-size:13.5px;white-space:nowrap;color:var(--muted);font-weight:540;border-radius:0;position:relative}
+#browseNav button:hover{color:var(--fg);background:var(--hover)}
+#browseNav button:focus-visible{outline-offset:-4px}
+#browseNav button[aria-pressed=true]{color:var(--fg)}
+#browseNav button[aria-pressed=true] i{color:var(--accent)}
+#browseNav button[aria-pressed=true]::after{content:"";position:absolute;inset:auto 6px -1px;height:2px;border-radius:3px;background:var(--accent)}
+.listTitleBlock{gap:12px;min-width:0}
+.listCaption{min-width:0}
+#backRepos{height:34px;width:34px;color:var(--sub);border:1px solid var(--line);background:var(--panel)}
+#backRepos:hover{background:var(--hover);color:var(--accent);border-color:var(--line2)}
+#backRepos svg{height:19px;width:19px}
+#listTitle,#projectPath,.repoName,.repoLocation,.repoCommit{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Keep the identifying parent directories visible when long paths elide. */
+.repoLocation,#projectPath{direction:rtl;text-align:left}
+#projectPath{display:block;margin-top:5px;color:var(--muted);font:12px/1.5 var(--mono)}
+#dashboard[data-view=repo] #total::after{content:" worktrees"}
+#dashboard[data-view=repo] #total[data-single=yes]::after{content:" worktree"}
+#dashboard[data-view=repo] .treeRepo{display:none}
+#dashboard[data-view=repo] .treeBranch{color:var(--accent)}
+#dashboard[data-view=repos] .treeControls{min-width:0}
+#dashboard[data-view=repos] .watchHeading{margin-bottom:24px}
+#repoList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.repoCard{min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:18px;text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:21px 21px 0;box-shadow:0 6px 28px #0509110a}
+.repoCard:hover,.repoCard:focus-visible{background:color-mix(in srgb,var(--panel) 60%,var(--hover));border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
+.repoHeading{gap:14px;min-width:0}
+.repoLabels{display:grid;gap:4px;min-width:0;flex:1}
+.repoGlyph{display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:var(--deep);color:var(--accent);flex:none}
+.repoGlyph i svg{width:24px;height:24px}
+.repoName{font-weight:625;letter-spacing:-.45px;font-size:19px;line-height:1.25;color:var(--fg)}
+.repoHeading>i{color:var(--dim);transition:transform .12s}
+.repoCard:hover .repoHeading>i,.repoCard:focus-visible .repoHeading>i{color:var(--accent);transform:translateX(2px)}
+.repoLocation,.repoDate{color:var(--muted);font:12px/1.55 var(--mono)}
+.repoLatest{gap:9px;color:var(--sub);font-size:13.5px}
+.repoCommit{flex:1}
+.repoLatest i,.repoFooter i{color:var(--muted)}
+.repoDate{flex:none;font-family:var(--ui);font-size:12px}
+.repoFooter{min-height:54px;gap:7px;border-top:1px solid var(--line);color:var(--sub);font-size:13px}
+.repoFooter i svg{width:16px;height:16px}
+.repoCount{margin-right:auto}
+.repoWarning{color:var(--gold);font-size:12px}
+.repoStatus{gap:7px;padding:4px 9px;border-radius:6px;background:var(--track);font-weight:550;color:var(--sub);font-size:12px}
+.repoStatus::before{content:"";width:6px;height:6px;flex:none;background:currentColor;border-radius:50%}
+.repoCard[data-state=changed] .repoStatus{color:var(--plus);background:var(--add)}
+.repoCard[data-state=unavailable] .repoStatus{color:var(--gold);background:color-mix(in srgb,var(--gold) 10%,var(--panel))}
+.repoCard[data-state=clean] .repoGlyph{background:var(--track);color:var(--sub)}
+@media(max-width:1130px) and (min-width:760px){
+  #dashboard[data-view=repos] .watchHeading{flex-direction:row;align-items:center}
+  #dashboard[data-view=repos] #searchBox{flex:auto;width:clamp(230px,35vw,340px)}
+  #dashboard[data-view=repos] #openRepo span{display:inline}
+}
+@media(max-width:950px){
+  .repoCard{padding:17px 16px 0;gap:14px}
+  #repoList{gap:12px}
+}
+@media(max-width:819px){
+  #repoList{grid-template-columns:minmax(0,1fr)}
+  #browseNav{gap:0;padding-left:9px}
+  #browseNav button{font-size:13px;padding-inline:9px}
+}
+@media(max-width:675px){
+  body[data-mode=home]:has(#browseNav:not([hidden])) #appBar{height:auto;min-height:50px;flex-wrap:wrap;row-gap:0;align-content:start}
+  #browseNav{order:3;flex-basis:100%;padding-left:0;height:40px}
+  #browseNav::before{display:none}
+  #browseNav button{flex:1;justify-content:center}
+  body[data-mode=home] .identity{height:48px}
+  #dashboard[data-view=repos] #searchBox{flex:1 1 50%}
+  #dashboard[data-view=repos] .watchHeading{margin-bottom:17px;gap:15px}
+  #listTitle{font-size:24px}
+  .repoHeading{gap:10px}
+  .repoGlyph{width:37px;height:37px;border-radius:10px}
+  .repoGlyph i svg{width:21px;height:21px}
+  .repoName{font-size:17.5px}
+  .repoFooter{flex-wrap:wrap;min-height:49px;padding-block:9px}
+  .repoDate{display:none}
+}
+@media(max-width:390px){
+  .repoWarning{flex-basis:100%;order:2}
+  #browseNav button{padding-inline:3px;gap:5px}
+  #appBar:has(#browseNav:not([hidden])){padding-inline:8px}
+}

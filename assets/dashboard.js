@@ -1,336 +1,653 @@
 
 // A session secret arrives only in the fragment. No token or source in request URLs.
 (() => {
-  const token = location.hash.slice(1) || history.state?.peekcub;
-  history.replaceState({peekcub: token}, '', '/');
-  const rows = new Map(), groups = new Map();
-  const refresh = 4000;
-  let active = null, stopped = false, selection = 0, pending = 0;
-  document.title = 'PeekCub · Reviews';
+  const resume=location.hash?null:history.state?.route;
+  let token = location.hash.slice(1) || history.state?.peekcub;
+  const managed=!!token?.startsWith('open.')||!!history.state?.managed;
+  history.replaceState({peekcub:token,managed}, '', '/');
+  const windowID=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  const rows = new Map(),lists=new Map();
+  const repos=repositoryIndex(id=>browse(id));
+  const dashboard=$('dashboard'),searchBox=$('searchReviews');
+  let view=null,landing=null,pendingOpen=null,requestAgain=false,returnScroll=0;
+  history.scrollRestoration='manual';
+  let active=null, stopped=false, listing=false, disconnected=false, selection=0;
+  const hasModal=()=>!!document.querySelector('dialog[open]');
+  document.title='PeekCub';
 
   function state(text, severity='') {
-    $('status').textContent = text;
+    if($('status').textContent!==text)$('status').textContent=text;
     $('status').dataset.state = severity;
   }
 
   function message(text, alert=false) {
-    $('liveDetail').textContent = text;
+    if($('liveDetail').textContent!==text)$('liveDetail').textContent=text;
+    if(!$('waitingPanel').hidden)$('waitingStatus').textContent=text;
     $('liveDetail').title = text;
     $('liveDetail').dataset.alert = alert ? 'yes' : 'no';
   }
 
-  async function request(path, method='GET', version='') {
+  async function request(path, method='GET', version='', force=false) {
     const headers={Authorization:'Bearer '+token};
+    if(path.startsWith('window/'))headers['X-PeekCub-Window']=windowID;
     if(version)headers['X-PeekCub-Version']=version;
+    if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
+    if(force)headers['X-PeekCub-Refresh']='1';
+    if(path.endsWith('/view'))headers['X-PeekCub-Scope']=active.scope;
     const response = await fetch('/api/' + path, {
       method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'same-origin',
-      headers, signal: AbortSignal.timeout(35000)
+      headers, keepalive:method==='POST'&&path!=='open', signal: path==='open'?undefined:AbortSignal.timeout(35000)
     });
     if (response.status === 404) return null;
     if (!response.ok) throw Error('Local request failed');
     return response.json();
   }
 
-  function icon(d) {
-    const node = document.createElementNS(NS, 'svg');
-    node.setAttribute('viewBox','0 0 20 20');
-    node.setAttribute('aria-hidden','true');
-    svg('path', {d}, node);
-    return node;
+  const dateLabel=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
+  const timeLabel=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
+  const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+
+  function orderRows(){
+    const order=$('treeSort').value;
+    const field=order==='commit'?'committed':'created';
+    text($('dateCaption'),field==='committed'?'Committed':'Created');
+    const ordered=Array.from(rows.values()).sort((a,b)=>{
+      const project=collator.compare(a.project,b.project);
+      if(order==='repo'&&project)return project;
+      const left=a[field],right=b[field];
+      if((left==null)!==(right==null))return left==null?1:-1;
+      return (order==='oldest'?left-right:right-left)||project||collator.compare(a.location,b.location);
+    });
+    const list=$('watchList');
+    ordered.forEach((row,n)=>{
+      if(list.children[n]!==row.node)list.insertBefore(row.node,list.children[n]||null);
+      const timestamp=row[field],date=timestamp?new Date(timestamp*1000):null;
+      const caption=field==='committed'?'Committed':'Created';
+      row.date.textContent=date?dateLabel.format(date):'Date unavailable';
+      row.hour.textContent=date?timeLabel.format(date):caption;
+      row.when.title=date?caption+' '+date.toLocaleString():'Creation time unavailable on this filesystem';
+    });
+    return ordered;
   }
 
-  function ensureGroup({group:key,project}) {
-    if (groups.has(key)) return groups.get(key);
-    const group = el('section','watchGroup'), title = el('h3');
-    title.append(icon('M2 5h6l2 2h8v10H2z M2 5V3h6l2 2h6v2'), el('span','',project));
-    title.title = project;
-    group.append(title);
-    $('watchList').append(group);
-    groups.set(key, group);
-    return group;
+  function describe(row){
+    const branch=row.label;
+    text(row.heading,row.subject||branch);
+    text(row.projectName,row.project);
+    text(row.branchName,branch);
+    text(row.hash,row.oid.slice(0,8));
+    text(row.hint,row.location);
+    row.node.title=[row.subject,row.oid,row.location].filter(Boolean).join('\n');
+    row.node.setAttribute('aria-label',[row.project,branch,row.subject,row.location,row.count.textContent,row.issue.textContent].filter(Boolean).join(' · '));
   }
 
-  function home(note='') {
-    const button = active?.open;
-    if(active&&model)active.saved=captureReview();
-    selection++;
-    active = null;
-    releaseReview();
-    document.title = 'PeekCub · Reviews';
-    $('watchNotice').textContent = note;
-    $('liveName').textContent = '';
-    message('');
-    button?.focus({preventScroll:true});
-    if(!stopped)for(const item of rows.values())item.requested=0;
+  const hideClean=$('hideClean');
+  let saving=Promise.resolve();
+  function preferenceWarning(){
+    $('preferenceNotice').hidden=false;
+    $('preferenceNotice').textContent='Could not access your saved settings. Changes may only last for this session.';
+  }
+  function savePreference(field,value){
+    saving=saving.then(()=>request('preferences/'+field+'/'+value,'POST')).catch(preferenceWarning);
   }
 
-  function forget(row) {
-    if (!rows.has(row.id)) return;
-    if (active === row) home('Review dismissed.');
-    row.saved = null;
-    rows.delete(row.id);
-    row.node.remove();
-    const group = groups.get(row.group);
-    if (group && group.children.length === 1) {
-      groups.delete(row.group);
-      group.remove();
+  // Store only opaque identifiers in history. Search text and scroll offsets
+  // stay in this page, separately for each repo and the all-worktrees list.
+  function route(push=false,parent=null){
+    const next={view,tree:active?.id,parent};
+    history[push?'pushState':'replaceState']({peekcub:token,managed,route:next},'', '/');
+  }
+  function presentList(){
+    const repo=repos.get(view),index=view==='repos';
+    const title=repo?.name||(index?'Repositories':'All worktrees');
+    dashboard.dataset.view=repo?'repo':view;
+    text($('listTitle'),title);
+    $('listTitle').title=title;
+    if(!active)document.title=title+' · PeekCub';
+    const path=$('projectPath');
+    path.hidden=$('backRepos').hidden=!repo;
+    text(path,repo?.location||'');
+    path.title=path.textContent;
+    $('browseNav').hidden=false;
+    $('browseRepos').setAttribute('aria-pressed',String(view!=='all'));
+    $('browseAll').setAttribute('aria-pressed',String(view==='all'));
+    $('repoList').hidden=!index;
+    $('watchList').hidden=$('tableHead').hidden=index;
+    $('cleanFilter').hidden=$('worktreeSort').hidden=index;
+    $('searchBox').hidden=!rows.size;
+    searchBox.placeholder=index?'Search repositories or paths':
+      repo?'Search commits, branches or paths':'Search commits, branches, repos or paths';
+    searchBox.setAttribute('aria-label',searchBox.placeholder);
+    if(!index)text($('legendText'),'Saved changes against HEAD');
+  }
+
+  function filterRows(){
+    if(!view||stopped)return;
+    const query=searchBox.value.toLowerCase().trim(),terms=query.split(/\s+/);
+    const index=view==='repos';
+    let size=0,shown=0,checking=0,matched=0;
+    if(index){
+      size=repos.size;
+      ({shown,checking}=repos.filter(terms));
+    }else for(const row of rows.values()){
+      const included=view==='all'||row.group===view;
+      if(included)size++;
+      const label=[row.project,row.label,row.location,row.subject,row.oid].join(' ').toLowerCase();
+      const matches=included&&terms.every(word=>label.includes(word));
+      if(matches&&row.matches===false&&Date.now()-row.lastCheck>=2000)row.lastCheck=0;
+      row.matches=matches;
+      const s=row.summary;
+      const clean=s.state==='clean'&&!s.skipped;
+      const pending=s.state==='checking'||(clean&&!row.lastCheck);
+      const hidden=!row.matches||hideClean.checked&&(pending||clean);
+      if(row.matches){
+        matched++;
+        if(pending)checking++;
+      }
+      if(hidden&&row.node===document.activeElement)searchBox.focus({preventScroll:true});
+      row.node.hidden=hidden;
+      if(!hidden)shown++;
     }
-    $('total').textContent = String(rows.size);
-    $('emptyPanel').hidden = rows.size > 0;
+    const total=$('total');
+    text(total,query||(!index&&hideClean.checked)?shown+' / '+size:String(size));
+    total.dataset.single=size===1?'yes':'no';
+    $('watchLegend').hidden=!rows.size||index&&!shown;
+    $('watchTable').hidden=index&&!!shown;
+    $('discovering').hidden=true;
+    $('noTrees').hidden=!!rows.size;
+    $('noResults').hidden=!rows.size||!!shown;
+    text($('checked'),disconnected?'Showing last results':checking?'Checking '+checking+'…':'Auto-refresh on');
+    text($('emptyReason'),disconnected?'Unable to check for changes.':index?'No matching repositories.':
+      !matched?'No matching worktrees.':checking?'Checking for changes…':
+      query?'All matching worktrees are clean.':'All worktrees are clean.');
+    setIcon($('emptyIcon'),disconnected?'alert':!matched?'search':checking?'refresh':'checkCircle');
+    $('showClean').hidden=index||!matched||!!checking;
+    $('clearSearch').hidden=!query;
   }
 
-  async function dismiss(row) {
-    if (row.closing) return;
-    row.closing = true;
-    const order = [...$('watchList').querySelectorAll('.unwatch')], n = order.indexOf(row.close);
-    const focus = order[n+1] || order[n-1] || $('stopServer');
-    try {
-      await request('reviews/' + row.id, 'DELETE');
-      forget(row);
-      focus.focus({preventScroll:true});
-    } catch {
-      row.closing = false;
-      $('watchNotice').textContent = 'Could not dismiss this review. Check the local server.';
+  function browse(next,how='push'){
+    if(stopped||active)return;
+    clearTimeout(searchTimer);
+    const previous=view;
+    if(previous===next){
+      if(how==='open'){
+        searchBox.value='';
+        filterRows();
+        dashboard.scrollTop=0;
+        checkVisible();
+      }
+      return;
+    }
+    if(previous)lists.set(previous,{query:searchBox.value,scroll:dashboard.scrollTop});
+    view=next;
+    const saved=how!=='open'&&lists.get(view);
+    searchBox.value=saved?.query||'';
+    $('watchNotice').textContent='';
+    presentList();
+    filterRows();
+    dashboard.scrollTop=saved?.scroll||0;
+    if(how!=='restore'){
+      route(how!=='replace',previous==='repos'&&repos.get(view)?'repos':null);
+      checkVisible();
+    }
+    const origin=view==='repos'&&repos.get(previous)?.node;
+    const focus=origin&&!origin.hidden?origin:searchBox.hidden?$('browseRepos'):searchBox;
+    focus.focus({preventScroll:true});
+  }
+
+  function restore(target){
+    if(stopped||!view)return;
+    if(active)home('',false);
+    const next=target?.view;
+    browse(next==='all'||repos.get(next)?next:'repos','restore');
+    const row=rows.get(target?.tree);
+    if(row&&(view==='all'||view===row.group))openWorktree(row,false);
+    else checkVisible();
+  }
+  addEventListener('popstate',event=>restore(event.state?.route));
+  function back(){
+    if(history.length>1&&history.state?.route?.parent===(active?'list':'repos'))history.back();
+    else if(active)home();
+    else if(repos.get(view))browse('repos','replace');
+  }
+  function chooseList(next){
+    landing=next;
+    savePreference('landing',next);
+    if(view!==next)browse(next);
+  }
+  $('browseRepos').onclick=()=>chooseList('repos');
+  $('browseAll').onclick=()=>chooseList('all');
+  $('backRepos').onclick=back;
+
+  function setFilter(){
+    savePreference('hideClean',hideClean.checked?'1':'0');
+    filterRows();
+  }
+  hideClean.onchange=setFilter;
+  $('showClean').onclick=()=>{
+    hideClean.checked=false;
+    setFilter();
+    hideClean.focus();
+  };
+
+  function paintRow(row,s,batch=false){
+    if(typeof s.binding==='string')row.label=s.binding||'Detached HEAD';
+    row.node.dataset.state=s.state;
+    row.delta.hidden=s.state!=='changed';
+    if(!row.delta.hidden){
+      if(s.added!==row.summary?.added||s.removed!==row.summary?.removed){
+        stats(row.delta,s.added,s.removed);
+        row.bar.replaceWith(row.bar=changeBar(s.added,s.removed));
+      }
+    }
+    row.bar.hidden=row.delta.hidden;
+    row.issue.textContent=s.reason||(s.skipped?'Some files omitted':s.indexOnly?'Staged only':
+      s.state==='checking'?'Checking…':s.state==='clean'?'Clean':'');
+    row.count.textContent=s.count?s.count+(s.count===1?' file':' files'):'';
+    row.summary=s;
+    describe(row);
+    if(!batch&&s.state!=='checking'&&!active)filterRows();
+    if(row===active)liveTitle(row);
+  }
+
+  function liveTitle(row){
+    text($('liveName'),row.project);
+    $('liveName').title=row.location;
+    if($('liveBranch').textContent!==row.label){
+      $('liveBranch').replaceChildren(icon('branch'),el('span','',row.label));
+      $('liveBranch').title=row.label;
+      document.title=row.label+' · PeekCub';
     }
   }
 
-  function describe(row) {
-    const hint=[row.kind];
-    if(row.binding&&row.binding!==row.label)hint.push(row.binding);
-    if(row.kind==='Worktree'&&row.folder!==row.project)hint.push(row.folder);
-    hint.push('from '+row.base.slice(0,7));
-    if(row.included)hint.push(row.included+' named');
-    if(row.summary.liveMap)hint.push('Live map');
-    if(row.summary.staged)hint.push(row.summary.staged+' staged');
-    hint.push(row.id.slice(0,6));
-    row.hint.textContent=hint.join(' · ');
-    row.open.title=[row.project,row.label,row.hint.textContent,'Base '+row.base,row.issue.textContent].join(' · ');
-    if(active===row){
-      $('liveName').textContent=row.project+' / '+row.label+' · '+row.hint.textContent;
-      $('liveName').title=row.open.title;
-      const title=row.label+' · '+row.project+' · PeekCub';
-      if(document.title!==title)document.title=title;
-    }
-  }
-
-  function nameRow(row,item) {
-    row.project=item.project;
-    row.label=item.label;
-    row.heading.textContent=item.label;
-    row.close.title='Dismiss '+item.project+' / '+item.label+' · '+item.id.slice(0,6)+' · Keep all files';
-    row.close.setAttribute('aria-label',row.close.title);
-  }
-
-  function newRow(item) {
-    const row = {...item, node: el('div','watchRow'), open: el('button','watchOpen'),
-      close: el('button','unwatch','×'), count: el('span','fileTotal'),
-      issue: el('span','watchIssue'), delta: el('span','numstat'), tip: el('span','revision')};
-    const target = el('span','watchTarget');
-    row.heading=el('span','watchLabel');
-    row.hint=el('span','watchHint');
-    target.append(row.heading,row.hint);
-    nameRow(row,item);
-    const glyph = item.kind === 'Proposal' ? 'M3 15L14 4l3 3L6 18H3z M12 6l3 3 M10 17h7' : item.kind === 'Worktree'
-      ? 'M3 3h14v11H3z M7 17h6 M10 14v3 M6 6l2 2-2 2 M10 10h3'
-      : 'M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4v6 M5 13a2 2 0 1 0 0 4 2 2 0 0 0 0-4 M15 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4q0 5-10 5';
-    row.open.append(icon(glyph),target,row.issue,row.count,row.delta,row.tip);
-    row.open.onclick = () => {
-      if (!row.ready||row.closing||stopped||active===row) return;
-      active = row;
-      selection++;
-      details(row);
-    };
-    row.close.onclick = () => dismiss(row);
-    row.node.append(row.open,row.close);
-    ensureGroup(item).append(row.node);
+  function createRow(item){
+    const row={...item,group:item.group??'ungrouped',node:el('button','watchRow'),heading:el('span','watchLabel'),
+      hint:el('span','watchHint'),issue:el('span','watchIssue'),count:el('span','fileTotal'),
+      when:el('span','treeDate'),date:el('span'),hour:el('small'),
+      projectName:el('span','treeRepo'),branchName:el('span','treeBranch'),hash:el('span','treeHash'),
+      delta:el('span','numstat'),bar:el('span','barStats')};
+    const open=el('span','watchOpen'),glyph=el('span','watchIcon'),target=el('span','watchTarget');
+    glyph.append(icon('branch'));
+    const meta=el('span','treeMeta');
+    meta.append(row.projectName,row.branchName,row.hash);
+    target.append(row.heading,meta,row.hint);
+    row.when.append(row.date,row.hour);
+    open.append(glyph,target);
+    const numbers=el('span','watchStats');
+    numbers.append(row.issue,row.count,row.delta,row.bar);
+    row.node.append(open,numbers,row.when,icon('right'));
+    row.node.onclick=()=>openWorktree(row);
+    $('watchList').append(row.node);
     rows.set(item.id,row);
-    update(row,{state:'checking'});
+    paintRow(row,{state:'checking'});
     return row;
   }
 
-  function update(row, s) {
-    const waiting=s.liveMap&&s.state==='clean';
-    const proposal = s.state==='proposal',changed = s.state==='changed',ready=proposal||changed||waiting;
-    if (row.summary?.version && s.version && row.summary.version !== s.version) {
-      row.node.classList.remove('updated');
-      void row.node.offsetHeight;
-      row.node.classList.add('updated');
-    }
-    row.summary = s;
-    row.node.dataset.state = s.state;
-    row.ready=ready;
-    row.open.setAttribute('aria-disabled',String(!ready));
-    row.issue.textContent = s.reason || (s.skipped?'Named files skipped':s.indexOnly?'Staged only':
-      s.staged?'Saved files only':
-      waiting?'Waiting for changes':s.state==='clean'?'No changes':ready?'':'Checking…');
-    row.tip.textContent = s.tip || '';
-    row.count.textContent = proposal ? s.count+(s.count===1?' signature':' signatures') :
-      changed ? s.count+(s.count===1?' file':' files') : '';
-    row.delta.hidden = !changed;
-    if (changed) stats(row.delta,s.added,s.removed);
-    else row.delta.replaceChildren();
-    describe(row);
-    if (active===row) {
-      if(waiting){
-        if(mode!=='waiting'){
-          releaseReview();row.saved=null;row.visible='';
-          mode='waiting';document.body.dataset.mode=mode;
-          $('watchNotice').textContent='';
-          $('backHome').focus();
-        }
-        message(s.skipped?'Named files skipped · Check ignore settings':'Watching for changes',s.skipped);
-      }
-      else if (s.state==='clean') home(row.label+' has no changes.');
-      else if (!ready) {
-        if(!model&&mode!=='waiting') $('watchNotice').textContent=row.issue.textContent;
-        else message('Paused · '+row.issue.textContent,true);
-      }
-      else if (!model || s.version !== row.visible) details(row);
-      else if (proposal) message('Proposed · '+row.base.slice(0,7));
-      else if (s.indexOnly)message('Staged only · Worktree matches base',true);
-      else if (s.skipped)message('Named files skipped · Custom ignores',true);
-      else if (model.mapIssue)message(model.mapIssue,true);
-      else if (model.automatic)message(s.staged?s.staged+' staged · Saved files · Inferred map':'Live · Inferred map');
-      else if (s.staged)message(s.staged+' staged · Showing saved files only'+(s.stale?' · Map outdated':''),true);
-      else if (s.liveMap&&!model.routes.length)message('Live diff · No matching functions');
-      else message(s.stale?'Diff live · Map needs refresh':'Live',s.stale);
-    }
+  function openWorktree(row,push=true){
+    if(stopped||active)return;
+    clearTimeout(searchTimer);
+    returnScroll=dashboard.scrollTop;
+    active=row;
+    if(push)route(true,'list');
+    selection++;
+    row.scope='saved';
+    row.savedViews??=new Map();
+    row.version='';
+    $('compare').hidden=true;
+    $('compare').value=row.scope;
+    waiting('Opening diff…','Reading saved files');
+    liveTitle(row);
+    $('backHome').focus();
+    state('Opening');
+    details(row);
   }
 
-  async function details(row) {
-    if (row.loading===selection || stopped || active!==row) return;
-    const seq=selection,opening=!model&&mode!=='waiting';
-    row.loading=seq;
-    if(opening)$('watchNotice').textContent='Opening '+row.label+'…';
-    const timer=setTimeout(()=>{if(!opening&&selection===seq&&row.loading===seq)message('Updating…')},500);
-    try {
-      const editing=()=>model?.proposal&&(model.proposal.draft||$('inputDialog').open);
-      // A local draft must survive polling. Only check metadata until it closes.
-      const summaryOnly=!!editing();
-      const data = await request('reviews/' + row.id + (summaryOnly?'':'/view'),'GET',
-                                 opening||summaryOnly?'':row.visible);
-      if (active!==row || selection!==seq || row.closing || stopped) return;
-      if (!data) {forget(row); return}
-      const {model: snapshot, ...summary} = data;
-      if (summary.state==='proposal' && summary.version!==row.visible && (summaryOnly||editing())){
-        message('Proposal updated · Reopen to load',true);
+  function home(note='',replace=true){
+    const row=active;
+    selection++;
+    if(row&&Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
+    active=null;
+    Diff.reset();
+    setMode('home');
+    state('Live','ok');
+    presentList();
+    if(replace)route();
+    $('watchNotice').textContent=note;
+    for(const item of rows.values()){
+      if(item===row)item.lastCheck=row.scope==='saved'?Date.now():0;
+      else if(Date.now()-item.lastCheck>=2000)item.lastCheck=0;
+    }
+    $('liveName').textContent='';
+    $('liveBranch').replaceChildren();
+    message('');
+    filterRows();
+    dashboard.scrollTop=returnScroll;
+    (row&&!row.node.hidden?row.node:searchBox).focus({preventScroll:true});
+    if(replace&&!stopped)poll();
+  }
+
+  function changeScope(scope){
+    if(!active||scope===active.scope)return;
+    const previous=Diff.hasData()?Diff.memory():null;
+    if(previous){
+      active.savedViews.set(active.scope,previous);
+      if(!active.savedViews.has(scope)){
+        const {path,listOpen,grouped,hideTests}=previous;
+        active.savedViews.set(scope,{path,listOpen,grouped,hideTests});
+      }
+    }
+    selection++;
+    active.scope=scope;
+    active.version='';
+    $('compare').value=scope;
+    Diff.reset();
+    waiting('Opening diff…','Reading comparison');
+    details(active);
+  }
+  $('compare').onchange=()=>changeScope($('compare').value);
+
+  async function details(row,force=false){
+    if(row.loading===selection||hasModal())return;
+    const visit=selection;
+    row.loading=visit;
+    try{
+      const response=await request('worktrees/'+row.id+'/view','GET',row.version,force);
+      if(stopped||active!==row||visit!==selection||hasModal())return;
+      if(!response){home('Worktree no longer available.');return}
+      const {model:snapshot,...s}=response;
+      if(row.scope==='saved')paintRow(row,s);
+      if(s.staged!=null){
+        if(!s.staged&&row.scope!=='saved'){
+          changeScope('saved');
+          notify('Nothing staged · Showing all changes');
+          return;
+        }
+        $('compare').hidden=!s.staged;
+        text($('compare').options[1],'Staged ('+s.staged+')');
+      }
+      if(s.state==='clean'){
+        if(Diff.hasData())Diff.reset();
+        row.savedViews.delete(row.scope);
+        row.version='';
+        const heading=s.skipped?'No displayable changes':row.scope==='unstaged'?'No unstaged changes':'No changes against HEAD';
+        waiting(heading,'Watching for saves',s.skipped?'alert':'checkCircle');
+      }else if(snapshot){
+        try{
+          Diff.load(snapshot,row.savedViews.get(row.scope));
+        }catch(error){
+          row.version='';
+          throw error;
+        }
+        row.version=s.version;
+      }else if(s.state!=='changed'){
+        if(!Diff.hasData())waiting('Diff unavailable','Retrying…','alert');
+        state('Paused','error');
+        message(s.reason||'Refreshing worktree…',true);
         return;
       }
-      if (!snapshot) {
-        update(row,summary);
-        return;
+      state('Live','ok');
+      if(s.skipped)message('Some new files omitted · Check ignores, links or size',true);
+      else if(row.scope==='staged')message('Staged changes · HEAD '+s.tip);
+      else if(s.indexOnly)message('Staged only · Saved files match HEAD',true);
+      else if(s.state==='clean')message(row.scope==='unstaged'?'Choose All changes to see staged edits.':
+        'Save a file in this worktree to see its changes here.');
+      else message([row.scope==='unstaged'?'Unstaged':s.staged&&s.staged+' staged',s.untracked&&s.untracked+' new',
+        'HEAD '+s.tip].filter(Boolean).join(' · '));
+    }catch{
+      if(active===row&&visit===selection){
+        state('Reconnecting…','error');
+        message('Refresh failed · Retrying…',true);
       }
-      if(opening || snapshot.proposal || !refreshDiff(snapshot)){
-        const prior=opening?null:model;
-        const previous=opening?row.saved:captureReview();
-        if(previous && row.visible!==summary.version){
-          if(!(snapshot.automatic||snapshot.named)||!previous.map?.key)previous.map=null;
-          if(snapshot.liveMap&&snapshot.routes.length&&!model?.routes.length&&!opening)previous.mode='map';
-        }
-        loadReview(snapshot,previous);
-        if(!opening&&(snapshot.automatic||snapshot.named))highlightUpdates(prior);
-      }
-      row.visible = summary.version;
-      update(row,summary);
-      if (opening) $('backHome').focus();
-    } catch {
-      if (active!==row || selection!==seq || stopped) return;
-      if (opening)home('Could not open this review. Select it again to retry.');
-      else message('Refresh failed · Showing previous review',true);
-    } finally {
-      clearTimeout(timer);
-      if(row.loading===seq)row.loading=null;
-    }
+    }finally{if(visit===row.loading)row.loading=null}
   }
 
-  async function refreshRow(row) {
-    if (row.pending || row.closing || row.loading || stopped || !rows.has(row.id)) return;
-    row.pending = true;
-    row.requested=Date.now();
-    pending++;
-    try {
-      const data = await request('reviews/'+row.id);
-      if (!rows.has(row.id) || row.closing || stopped || row===active) return;
-      if (!data)forget(row);
-      else update(row,data);
-    } catch {
-      if (rows.has(row.id) && !stopped && row!==active) update(row,{state:'unavailable',reason:'Refresh failed'});
-    } finally {
-      row.pending = false;
-      pending--;
-    }
+  async function summary(row,force=false){
+    if(row.busy||row===active)return;
+    row.busy=true;
+    try{
+      const data=await request('worktrees/'+row.id,'GET','',force);
+      if(!stopped&&rows.get(row.id)===row&&row!==active){
+        row.lastCheck=Date.now();
+        paintRow(row,data||{state:'unavailable',reason:'Refreshing…'});
+      }
+    }catch{
+      if(!stopped&&row!==active)paintRow(row,{state:'unavailable',reason:'Retrying…'});
+    }finally{row.busy=false}
   }
 
-  async function poll() {
-    if (stopped) return;
-    try {
-      const items = await request('reviews');
-      if (stopped) return;
-      const present = new Set(items.map(i=>i.id));
-      for (const row of rows.values()) if (!present.has(row.id)) forget(row);
-      const queue = items.map(item=>{
-        const row=rows.get(item.id)||newRow(item);
-        row.included=item.included;
-        if(row.project!==item.project||row.label!==item.label){
-          if(row.project!==item.project){
-            const title=ensureGroup(item).firstElementChild;
-            title.querySelector('span').textContent=title.title=item.project;
-          }
-          nameRow(row,item);
+  async function poll(force=false){
+    if(listing||stopped||document.hidden)return;
+    listing=true;
+    try{
+      const items=await request('worktrees','GET','',force);
+      if(stopped)return;
+      if(disconnected)for(const row of rows.values())row.lastCheck=0;
+      disconnected=false;
+      const present=new Set(items.map(r=>r.id));
+      for(const [key,row] of rows){
+        if(present.has(key))continue;
+        if(row===active)home('Worktree no longer available.');
+        rows.delete(key);
+        row.node.remove();
+      }
+      for(const {summary:recent,stale,...item} of items){
+        const row=rows.get(item.id)||createRow(item);
+        if(row.oid!==item.oid||row.label!==item.label){
+          row.lastCheck=0;
+          Object.assign(row,item);
           describe(row);
         }
-        return row;
-      });
-      $('total').textContent = String(rows.size);
-      $('emptyPanel').hidden = !!rows.size;
-      state('Live','ok');
-      if(active)details(active);
-      queue.sort((a,b)=>(a.requested||0)-(b.requested||0));
-      async function worker() {
-        while (queue.length && !stopped && pending<4) {
-          const row=queue.shift();
-          if(row===active || row.requested && Date.now()-row.requested<(active?20000:refresh-100))continue;
-          await refreshRow(row);
-          if(!stopped && !row.pending && row.summary?.state!=='checking'){
-            $('checked').textContent='Last result '+new Date().toLocaleTimeString();
+        if(stale)row.lastCheck=0;
+        if(recent){
+          row.lastCheck=Date.now();
+          if(recent.version!==row.summary?.version||recent.state!==row.summary?.state||recent.skipped!==row.summary?.skipped){
+            paintRow(row,recent,true);
           }
         }
       }
-      for(let i=0;i<3;i++)worker();
-      if(!rows.size)$('checked').textContent='';
-    } catch {
-      state('Disconnected','error');
-      $('checked').textContent = 'Retrying…';
-      if (active)message('Disconnected · Showing previous review',true);
-    } finally {
-      if (!stopped) setTimeout(poll, refresh);
+      const queue=orderRows();
+      repos.sync(rows.values());
+      if(!view){
+        const preferred=resume?.view;
+        view=preferred==='all'||preferred==='repos'||repos.get(preferred)?preferred:
+          landing||(repos.size===1?queue[0].group:'repos');
+        presentList();
+        filterRows();
+        const row=rows.get(resume?.tree);
+        if(row&&(view==='all'||view===row.group))openWorktree(row,false);
+        route(false,resume?.parent);
+      }else if(view!=='repos'&&view!=='all'&&!repos.get(view)){
+        browse('repos','restore');
+        route();
+        text($('watchNotice'),'Repository no longer available.');
+      }else if(!active){
+        presentList();
+        filterRows();
+      }
+      if(pendingOpen&&!active&&!requestAgain){
+        const id=pendingOpen;
+        pendingOpen=null;
+        if(repos.get(id))browse(id,'open');
+        else text($('watchNotice'),'The selected repository is no longer available.');
+      }
+      queue.sort((a,b)=>Number(!a.matches)-Number(!b.matches)||(a.lastCheck||0)-(b.lastCheck||0));
+      state('Live','ok');
+      async function worker(){
+        while(!active&&!stopped&&!document.hidden&&queue.length){
+          const row=queue.shift();
+          // Clean rows stay in the queue so a save can bring them back.
+          if(!row.matches)continue;
+          if(force||!row.lastCheck||Date.now()-row.lastCheck>2300)await summary(row,force);
+        }
+      }
+      await Promise.all([worker(),worker(),worker()]);
+      if(!active&&!stopped)filterRows();
+    }catch{
+      if(!stopped){
+        disconnected=true;
+        state('Reconnecting…','error');
+        filterRows();
+      }
+    }finally{
+      listing=false;
+      if(requestAgain){
+        requestAgain=false;
+        if(!active&&!stopped)poll();
+      }
     }
   }
-
-  $('backHome').onclick = () => home();
-  $('stopServer').onclick = async () => {
+  $('treeSort').onchange=()=>{
+    orderRows();
+    savePreference('sort',$('treeSort').value);
+  };
+  let searchTimer;
+  function checkVisible(){
+    if(active||stopped)return;
+    // Navigation can use the summaries already on screen. Request more only
+    // if the user has exposed a worktree that wasn't in the last scan.
+    for(const row of rows.values()){
+      if(row.matches&&(!row.lastCheck||Date.now()-row.lastCheck>2300)){
+        if(listing)requestAgain=true;
+        else poll();
+        return;
+      }
+    }
+  }
+  function search(){
+    filterRows();
+    clearTimeout(searchTimer);
+    searchTimer=setTimeout(checkVisible,150);
+  }
+  const openRepo=$('openRepo');
+  openRepo.onclick=async()=>{
+    if(stopped||active||openRepo.disabled)return;
+    openRepo.disabled=true;
+    $('watchNotice').textContent='';
+    try{
+      const result=await request('open','POST');
+      if(stopped||active)return;
+      if(result?.error){text($('watchNotice'),result.error);return}
+      if(!result?.group)return;
+      if(repos.get(result.group))browse(result.group,'open');
+      else{
+        pendingOpen=result.group;
+        if(listing)requestAgain=true;
+        else await poll();
+      }
+    }catch{
+      text($('watchNotice'),'Could not open the folder. Drop a local repository on the launcher.');
+    }finally{openRepo.disabled=false}
+  };
+  $('searchReviews').oninput=search;
+  $('clearSearch').onclick=()=>{
+    $('searchReviews').value='';
+    search();
+    $('searchReviews').focus();
+  };
+  document.addEventListener('keydown',e=>{
+    if(stopped||e.defaultPrevented||hasModal())return;
+    if(active)Diff.key(e);
+    else if(!openRepo.hidden&&e.ctrlKey&&!e.altKey&&!e.shiftKey&&e.key.toLowerCase()==='o'){
+      e.preventDefault();openRepo.click();return;
+    }
+    if(e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey)return;
+    if(!e.target.matches('input,textarea,select')){
+      if(e.key==='?'){e.preventDefault();$('aboutBtn').click();return}
+      if(e.key.toLowerCase()==='r'){e.preventDefault();$('refresh').click();return}
+    }
+    if(active){
+      if(e.key==='Escape'){e.preventDefault();back()}
+      return;
+    }
+    if(e.key==='Escape'){
+      e.preventDefault();
+      if(searchBox.value)$('clearSearch').click();
+      else if(repos.get(view))back();
+      return;
+    }
+    if(e.target!==searchBox){
+      if(e.key==='/'){e.preventDefault();searchBox.focus();searchBox.select()}
+      return;
+    }
+    if(e.key==='Enter'||e.key==='ArrowDown'){
+      e.preventDefault();
+      const first=view==='repos'?repos.first():$('watchList').querySelector('.watchRow:not([hidden])');
+      if(e.key==='Enter')first?.click();else first?.focus();
+    }
+  });
+  $('backHome').onclick=back;
+  $('refresh').onclick=async()=>{
+    const button=$('refresh');
+    button.disabled=true;button.classList.add('busy');
+    try{await (active?details(active,true):poll(true))}
+    finally{button.disabled=false;button.classList.remove('busy')}
+  };
+  $('theme').onclick=()=>{
+    const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+    theme(next);Diff.drawRail();savePreference('theme',next);
+  };
+  $('stopServer').onclick=async()=>{
     stopped=true;
-    home();
-    $('stopServer').disabled=true;
-    try {
+    $('stopServer').disabled=hideClean.disabled=$('treeSort').disabled=true;
+    try{
+      await saving;
       await request('stop','POST');
-      state('Stopping');
-      $('checked').textContent = '';
-      $('stopServer').disabled = true;
-      $('watchList').hidden = $('emptyPanel').hidden = true;
-      $('watchNotice').textContent = 'Stop requested. The terminal confirms shutdown. Restart to resume these reviews.';
-    } catch {
-      stopped=false;$('stopServer').disabled=false;
+      state('Stopped');
+      $('watchTable').hidden=$('repoList').hidden=$('browseNav').hidden=$('backRepos').hidden=true;
+      document.querySelector('.treeControls').hidden=true;
+      $('watchLegend').hidden=true;
+      $('watchNotice').textContent='Local session stopped.';
+    }catch{
+      stopped=false;
+      $('stopServer').disabled=hideClean.disabled=$('treeSort').disabled=false;
       state('Stop unconfirmed','error');
-      $('watchNotice').textContent='Check the terminal. Use Ctrl+C there if the server is running.';
-      poll();
     }
   };
-  if (token) poll();
-  else {
+  function tick(){
+    if(stopped||document.hidden)return;
+    if(active)details(active);
+    else if(!lastList||Date.now()-lastList>=2600){lastList=Date.now();poll()}
+  }
+  let lastList=0;
+  async function start(){
+    if(managed){
+      try{
+        if(token.startsWith('open.')){
+          token=(await request('session','POST')).token;
+          history.replaceState({peekcub:token,managed}, '', '/');
+        }
+        await request('window/open','POST');
+        addEventListener('pagehide',event=>{
+          if(!event.persisted&&!stopped)request('window/close','POST').catch(()=>{});
+        });
+      }catch{
+        state('Session expired','error');
+        $('discovering').hidden=true;
+        $('watchNotice').textContent='Open PeekCub again to start a local session.';
+        return;
+      }
+    }
+    hideClean.disabled=$('treeSort').disabled=true;
+    try{
+      const settings=await request('preferences');
+      hideClean.checked=settings.hideClean;
+      landing=settings.landing;
+      openRepo.hidden=$('openKey').hidden=!settings.canOpen;
+      $('treeSort').value=settings.sort;
+      theme(settings.theme||'dark');
+      Diff.settings(settings,savePreference);
+    }catch{preferenceWarning()}
+    if(stopped)return;
+    hideClean.disabled=$('treeSort').disabled=false;
+    tick();
+    setInterval(tick,650);
+    document.addEventListener('visibilitychange',()=>{lastList=0;tick()});
+  }
+  if(token)start();
+  else{
     state('Private session','error');
-    $('watchNotice').textContent = 'Open the private link printed in your PeekCub terminal.';
-    $('stopServer').disabled = true;
+    $('watchNotice').textContent='Open the private link printed in your PeekCub terminal.';
+    $('stopServer').disabled=true;
   }
 })();

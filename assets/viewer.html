@@ -16,11 +16,23 @@ __CSS__
     <button id="mapMode" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5v2a3 3 0 0 0 3 3h6m3 2v1a3 3 0 0 1-3 3H6M9 13l-3 3 3 3"/><circle cx="4" cy="4" r="2"/><circle cx="16" cy="10" r="2"/></svg>Map</button>
     <button id="diffMode" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="1.5"/><path d="M10 3v14M4 10h4m4 0h4m-2-2v4"/></svg>Diff <span class="fullCount"></span></button>
   </nav>
-  <div class="access"><label id="testFilter" title="Hide files matching common unit-test names and directories"><input type="checkbox" id="hideTests"> Hide tests</label><div class="meta" id="meta"></div><button id="editPlan" aria-haspopup="dialog">Model input</button><button id="aboutBtn" aria-label="About this review" title="About this review">i</button></div>
+  <div class="access">
+    <label id="testFilter" title="Hide files matching common unit-test names and directories"><input type="checkbox" id="hideTests"> Hide tests</label>
+    <div class="meta" id="meta"></div>
+    <button id="findBtn" aria-haspopup="dialog" aria-keyshortcuts="/" aria-label="Find a function or file" title="Find a file or function (/) or search this file (Ctrl+F)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 4.5 4.5"/></svg>
+      <span>Find</span><kbd>/</kbd>
+    </button>
+    <button id="editPlan" aria-haspopup="dialog">Edit proposal</button>
+    <button id="copyChanges" hidden>Copy changes</button>
+    <button id="aboutBtn" aria-label="About this review" title="About this review">i</button>
+  </div>
 </header>
 <main>  <section id="map" aria-label="Signature map" hidden>
   <div id="mapbar">
     <h2 id="question"></h2>
+    <button id="coverage" aria-haspopup="dialog" hidden></button>
+    <span id="lostPath" role="status" hidden>Selected path no longer mapped.</span>
     <span id="mapCounts"></span>
     <div class="mapbuttons">
       <button id="clear" title="Clear trace  Esc" hidden>Clear trace <span>×</span></button>
@@ -88,27 +100,67 @@ __CSS__
     </section>
   </div>
 </section>
-</main><dialog id="about">
-  <h2>Signature map</h2>
+</main>
+<dialog id="coverageDialog" aria-labelledby="coverageTitle">
+  <div class="coverageHead">
+    <h2 id="coverageTitle">Changed files</h2>
+    <button id="closeCoverage" aria-label="Close file index">×</button>
+  </div>
+  <p id="coverageHint"></p>
+  <input id="coverageQuery" type="search" placeholder="Filter by file or function" aria-label="Filter by file or function" autofocus>
+  <div id="coverageList"></div>
+</dialog>
+<dialog id="findDialog" aria-labelledby="findTitle">
+  <h2 id="findTitle">Find a function or file</h2>
+  <div id="findScope" hidden>
+    <label><input name="scope" id="findFiles" type="radio" checked> Changed files</label>
+    <label><input name="scope" id="findText" type="radio"> Text in this file</label>
+  </div>
+  <input type="search" id="findQuery" aria-labelledby="findTitle" role="combobox" aria-controls="matches" aria-expanded="true" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+  <div id="matches" role="listbox" aria-labelledby="findTitle"></div>
+  <form method="dialog"><span id="matchCount" role="status"></span><button>Close</button></form>
+</dialog>
+<dialog id="about">
+  <h2 id="helpTitle">Review</h2>
   <p id="scope"></p>
+  <div id="mapHelp">
   <p>Each numbered pair shows the full new signature first, with the old one faded underneath. A single + marks a new declaration. An = marks a signature that stayed the same, even if the body changed.</p>
   <p>Each group starts a separate call tree. Calls from the same function share a vertical guide in source order. Click a blue arrow to trace its path. Pause stops the animation. Files without mapped functions are still in Diff.</p>
   <p>Click either signature to see the full method with changes inline. Green additions come first, followed by faded red removals. Click again or press Esc to collapse. Double-click or press Enter for the corresponding diff. Double-click a faded declaration to open its original source. For unchanged context, this opens a related change.</p>
   <p>The path continues alongside expanded code. A dot at the bottom marks the end of a path. ↑ and ↓ move through changes. Esc clears the trace. Middle-drag pans, the wheel zooms, and Home fits the map. Use Read to return to normal size.</p>
-  <p>In Diff, ↑ and ↓ jump between whole sections. ← and → switch files. Shift with ↑ or ↓ moves between edits. V marks a file viewed. Esc returns to the map.</p>
+  </div>
+  <div id="diffHelp">
+  <p>Press / to find a changed file. Press Ctrl+F to search the current file, including unchanged lines and removed text. Use ↑ or ↓ to select a result and Enter to open it.</p>
+  <p>In Diff, ↑ and ↓ jump between whole sections. ← and → switch files. Shift with ↑ or ↓ moves between edits. V marks a file viewed.</p>
+  </div>
   <form method="dialog"><button>Close</button></form>
 </dialog>
 <dialog id="inputDialog" aria-labelledby="inputTitle">
-  <h2 id="inputTitle">Model input</h2>
-  <p>Start each flow with <code># Flow name</code> and indent calls by two spaces. Reuse the included <code>file:line</code> locations. <code>-&gt;</code> changes a signature. <code>+</code> adds a helper. <code>file:+ signature</code> starts a new file.</p>
-  <textarea id="planText" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="16384" aria-label="Proposed calls and signatures"></textarea>
+  <div class="editHeading">
+    <h2 id="inputTitle">Edit proposal</h2>
+    <div class="editMode" role="group" aria-label="Proposal editor">
+      <button id="showFields" aria-pressed="true">Signatures</button>
+      <button id="showOutline" aria-pressed="false">Outline</button>
+    </div>
+  </div>
+  <div id="planFields"></div>
+  <div id="rawPlan" hidden>
+    <p>Use <code># Flow name</code> and indent calls by two spaces. Reuse a name or location from this proposal. <code>-&gt;</code> changes a signature. <code>+</code> adds a helper. <code>file:+ signature</code> starts a new file.</p>
+    <textarea id="planText" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="16384" aria-label="Proposed calls and signatures"></textarea>
+  </div>
   <p id="formError" role="alert"></p>
   <div class="inputActions">
-    <button id="resetInput">Reset input</button>
-    <small>Edits stay in this view. To share a revision, paste the outline in chat before leaving.</small>
+    <button id="resetInput">Reset</button>
+    <small>Edits stay in this tab. Preview, then copy changes into chat.</small>
     <button id="cancelInput">Cancel</button>
-    <button id="applyInput" title="Update map  Ctrl+Enter">Update map</button>
+    <button id="applyInput" title="Preview changes  Ctrl+Enter">Preview changes</button>
   </div>
+</dialog>
+<dialog id="copyDialog" aria-labelledby="copyTitle">
+  <h2 id="copyTitle">Copy changes into chat</h2>
+  <p>Automatic copying is unavailable. Copy the selected text to share your revision.</p>
+  <textarea id="copyText" readonly wrap="off" aria-label="Changes for your agent"></textarea>
+  <form method="dialog"><button>Close</button></form>
 </dialog>
 <script type="application/json" id="snapshot">__DATA__</script>
 <script>__JS__</script>

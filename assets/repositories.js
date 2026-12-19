@@ -1,0 +1,101 @@
+'use strict';
+// The inventory already names the common Git directory with an opaque group ID.
+// Cards and the worktree table use the same rows, including their live summaries.
+function repositoryIndex(open){
+  const cards=new Map(),list=$('repoList');
+  const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+  const shortDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
+
+  function card(id){
+    const node=el('button','repoCard'),heading=el('span','repoHeading');
+    const glyph=el('span','repoGlyph'),labels=el('span','repoLabels');
+    const title=el('span','repoName'),path=el('span','repoLocation');
+    const last=el('span','repoLatest'),subject=el('span','repoCommit'),date=el('span','repoDate');
+    const footer=el('span','repoFooter'),count=el('span','repoCount');
+    const status=el('span','repoStatus'),notice=el('span','repoWarning');
+    glyph.append(icon('repo'));
+    labels.append(title,path);
+    heading.append(glyph,labels,icon('right'));
+    last.append(icon('commit'),subject,date);
+    footer.append(icon('branch'),count,notice,status);
+    node.type='button';
+    node.append(heading,last,footer);
+    node.onclick=()=>open(id);
+    return {id,node,title,path,last,subject,date,count,notice,status};
+  }
+
+  function sync(rows){
+    const groups=new Map();
+    for(const row of rows){
+      if(!groups.has(row.group))groups.set(row.group,[]);
+      groups.get(row.group).push(row);
+    }
+    for(const [id,repo] of cards)if(!groups.has(id)){
+      cards.delete(id);
+      repo.node.remove();
+    }
+    for(const [id,members] of groups){
+      const repo=cards.get(id)||card(id);
+      cards.set(id,repo);
+      const primary=members.find(item=>item.primary)||members[0];
+      const latest=members.reduce((a,b)=>(a.committed??0)>=(b.committed??0)?a:b,primary);
+      repo.members=members;
+      repo.name=primary.project;
+      repo.location=primary.location;
+      repo.search=[repo.name,...members.map(r=>r.location)].join(' ').toLowerCase();
+      text(repo.title,repo.name);
+      text(repo.path,repo.location);
+      repo.node.title=repo.location;
+      text(repo.subject,latest.subject||latest.label);
+      text(repo.date,latest.committed?shortDate.format(new Date(latest.committed*1000)):'');
+      repo.last.title=['Latest commit',latest.subject,latest.label,latest.oid].filter(Boolean).join(' · ');
+      text(repo.count,members.length+(members.length===1?' worktree':' worktrees'));
+    }
+    const order=[...cards.values()].sort((a,b)=>
+      collator.compare(a.name,b.name)||collator.compare(a.location,b.location));
+    order.forEach((repo,i)=>{
+      if(list.children[i]!==repo.node)list.insertBefore(repo.node,list.children[i]||null);
+    });
+  }
+
+  function paint(repo){
+    let changed=0,unknown=0,checking=0;
+    for(const row of repo.members){
+      const summary=row.summary;
+      if(summary.state==='changed')changed++;
+      if(summary.state==='checking'||(summary.state==='clean'&&!row.lastCheck))checking++;
+      else if(summary.skipped||!['changed','clean'].includes(summary.state))unknown++;
+    }
+    const label=changed?changed+' changed':checking?'Checking…':unknown?'Check needed':'Clean';
+    const detail=unknown?unknown+' incomplete':checking&&changed?checking+' checking':'';
+    text(repo.status,label);
+    text(repo.notice,detail);
+    repo.notice.hidden=!detail||(!changed&&unknown>0);
+    const state=changed?'changed':checking?'checking':unknown?'unavailable':'clean';
+    if(repo.node.dataset.state!==state)repo.node.dataset.state=state;
+    const description=[repo.name,repo.location,repo.count.textContent,label,repo.notice.hidden?'':detail]
+      .filter(Boolean).join(' · ');
+    if(repo.node.getAttribute('aria-label')!==description)repo.node.setAttribute('aria-label',description);
+    return {changed,checking};
+  }
+
+  function filter(terms){
+    let shown=0,changed=0,checking=0,trees=0;
+    for(const repo of cards.values()){
+      const visible=terms.every(word=>repo.search.includes(word));
+      repo.node.hidden=!visible;
+      for(const row of repo.members)row.matches=visible;
+      if(!visible)continue;
+      shown++;
+      trees+=repo.members.length;
+      const state=paint(repo);
+      changed+=state.changed;
+      checking+=state.checking;
+    }
+    text($('legendText'),trees+(trees===1?' worktree':' worktrees')+(changed?' · '+changed+' changed':''));
+    return {shown,checking};
+  }
+
+  return {sync,filter,get:id=>cards.get(id),get size(){return cards.size},
+    first:()=>list.querySelector('.repoCard:not([hidden])')};
+}

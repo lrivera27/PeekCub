@@ -1,0 +1,191 @@
+"""Live worktree discovery and full-file browsing in disposable Git checkouts."""
+from pathlib import Path
+import shutil
+import tempfile
+from threading import Thread
+import unittest
+
+from test_dashboard import DashboardCase
+from dashboard import Dashboard
+
+
+class WorktreeTests(DashboardCase):
+    def setUp(self):
+        super().setUp()
+        self.server = Dashboard(self.reg, port=0, roots=[self.repo])
+        self.addCleanup(self.server.server_close)
+
+    def test_discover_and_remove_linked_checkout_without_registration(self):
+        trees = self.server.trees
+        main, = trees.public()
+        self.assertTrue(main["primary"])
+        self.assertEqual(main["oid"], self.git("rev-parse", "HEAD").decode().strip())
+        self.assertEqual(main["subject"], self.git("log", "-1", "--format=%s").decode().strip())
+        self.assertEqual(main["committed"], int(self.git("log", "-1", "--format=%ct")))
+        with tempfile.TemporaryDirectory() as folder:
+            linked = Path(folder)/"other"
+            self.git("worktree", "add", "-q", "--detach", str(linked), "HEAD")
+            _, row = trees.public()
+            self.assertEqual(row["label"], "Detached HEAD")
+            self.assertEqual(row["group"], main["group"])
+            self.assertEqual(trees.include(linked)["group"], main["group"])
+            self.assertNotEqual(row["id"], main["id"])
+            self.assertEqual(main["subject"], row["subject"])
+            if main["created"] and row["created"]:
+                self.assertGreaterEqual(row["created"], main["created"])
+            (linked/"math.py").write_text("linked edit\n")
+            model = self.server.current(row["id"], True, tree=True)["model"]
+            self.assertEqual(model["diff"][0]["path"], "math.py")
+            self.assertEqual(self.server.current(main["id"], False, tree=True)["state"], "clean")
+            (linked/"math.py").write_bytes((self.repo/"math.py").read_bytes())
+            self.git("worktree", "remove", str(linked))
+            self.assertEqual(trees.public(), [main])
+            self.assertIsNone(trees.get(row["id"]))
+        self.assertEqual(self.reg.public(), [])
+
+    def test_tracks_head_and_respects_ignores(self):
+        self.file(".gitignore", "ignored.log\n")
+        self.commit("Exclude generated log")
+        self.file("ignored.log", "not visible")
+        self.file("draft.py", "print(42)\n")
+        self.file("math.py", "def answer(): return 42\n")
+        row, = self.server.trees.public()
+        key = row["id"]
+        first = self.server.current(key, True, tree=True)
+        self.assertEqual(first["count"], 2)
+        self.assertEqual(first["untracked"], 1)
+        same = self.server.current(key, True, first["version"], tree=True)
+        self.assertNotIn("model", same)
+        self.assertEqual({f["path"] for f in first["model"]["diff"]}, {"draft.py", "math.py"})
+        self.file(".gitignore", "ignored.log\ndraft.py\n")
+        snapshot = self.server.current(key, True, tree=True)["model"]
+        self.assertNotIn("draft.py", [f["path"] for f in snapshot["diff"]])
+        self.file(".gitignore", "ignored.log\n")
+        self.commit("Implement answer")
+        updated, = self.server.trees.public()
+        self.assertEqual(updated["subject"], "Implement answer")
+        self.assertEqual(updated["created"], row["created"])
+        self.assertEqual(self.server.current(key, True, tree=True)["state"], "clean")
+        self.git("switch", "-qc", "next-branch")
+        self.assertEqual(self.server.current(key, True, tree=True)["binding"], "next-branch")
+
+    def test_registered_checkout_also_discovers_siblings(self):
+        self.reg.register(self.repo, "HEAD~")
+        with Dashboard(self.reg, port=0) as other:
+            row, = other.trees.public()
+            self.assertEqual(other.current(row["id"], True, tree=True)["count"], 0)
+            self.assertEqual(other.current(self.reg.public()[0]["id"], True)["count"], 3)
+
+    def test_batch_matches_individual_git_blobs(self):
+        from live_git import target
+        self.file("new text.txt", "updated\n")
+        self.file("math.py", "def answer(): return 42\n")
+        repo, _, commit = target(self.repo, None)
+        paths = ["math.py", "new text.txt"]
+        self.assertEqual(repo.base_files(commit, paths),
+                         {(0, p): repo.source(commit, p) for p in paths})
+        row, = self.server.trees.public()
+        result = self.server.current(row["id"], True, tree=True)
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["model"]["routes"], [])
+
+    def test_preferences_survive_restart_and_ignore_invalid_settings(self):
+        path = self.home / "viewer" / "preferences.json"
+        with Dashboard(None, port=0, preferences=path) as first:
+            self.assertEqual(first.preferences.values, dict(sort="newest", hideClean=True))
+            first.preferences.update("sort", "commit")
+            first.preferences.update("hideClean", "0")
+            self.assertFalse(first.preferences.update("sort", "invalid"))
+        with Dashboard(None, port=0, preferences=path) as second:
+            self.assertEqual(second.preferences.values, dict(sort="commit", hideClean=False))
+        path.write_text("invalid", encoding="utf8")
+        with Dashboard(None, port=0, preferences=path) as third:
+            self.assertEqual(third.preferences.values, dict(sort="newest", hideClean=True))
+
+    def test_browser_click_worktree_to_watch_diff(self):
+        try:
+            from playwright.sync_api import sync_playwright, expect
+        except ImportError:
+            self.skipTest("Playwright unavailable")
+        binary = shutil.which("chromium") or shutil.which("google-chrome")
+        if not binary:
+            self.skipTest("Chromium unavailable")
+        thread = Thread(target=self.server.run)
+        thread.start()
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=binary)
+                page = browser.new_page()
+                page.set_default_timeout(7000)
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(self.server.origin + "/#" + self.server.token)
+                expect(page.locator(".watchIssue")).to_have_text("Clean")
+                toggle = page.locator("#hideClean")
+                expect(toggle).to_be_checked()
+                expect(page.locator(".watchRow")).to_be_hidden()
+                expect(page.locator("#total")).to_have_text("0 / 1")
+                expect(page.locator("#emptyReason")).to_have_text("All worktrees are clean.")
+                page.reload()
+                expect(toggle).to_be_checked()
+                expect(page.locator("#showClean")).to_be_visible()
+                page.locator("#showClean").click()
+                expect(toggle).not_to_be_checked()
+                expect(page.locator(".watchRow")).to_be_visible()
+                toggle.check()
+                self.file("util.py", "changed while reading\n")
+                expect(page.locator(".watchRow")).to_be_visible(timeout=10000)
+                expect(page.locator("#total")).to_have_text("1 / 1")
+                page.locator(".watchRow").click()
+                expect(page.locator("#diffPanes")).to_contain_text("changed while reading")
+                self.file("fresh.py", "new source\n")
+                expect(page.locator(".fileItem")).to_have_count(2, timeout=8500)
+                page.locator('.fileItem[aria-label="fresh.py"]').click()
+                expect(page.locator("#diffPanes")).to_contain_text("new source")
+                self.commit("Save work")
+                expect(page.locator("#waitingPanel")).to_be_visible(timeout=8500)
+                page.locator("#backHome").click()
+                expect(toggle).to_be_checked()
+                expect(page.locator(".watchRow")).to_be_hidden()
+                expect(page.locator("#searchReviews")).to_be_focused()
+                page.locator("#searchReviews").fill("Save work")
+                expect(page.locator("#emptyReason")).to_have_text("All matching worktrees are clean.", timeout=10000)
+                self.file("util.py", "another change\n")
+                expect(page.locator(".watchRow")).to_be_visible(timeout=10000)
+                page.locator(".watchRow").click()
+                expect(page.locator("#diffPanes")).to_contain_text("another change", timeout=8500)
+                page.locator("#backHome").click()
+                expect(page.locator(".watchRow")).to_have_count(1)
+                expect(page.locator(".watchLabel")).to_have_text("Save work")
+                short = self.git("rev-parse", "HEAD").decode()[:8]
+                page.locator("#searchReviews").fill("save " + short)
+                expect(page.locator(".watchRow")).to_be_visible()
+                page.locator("#searchReviews").fill("not-a-match")
+                expect(page.locator("#noResults")).to_be_visible()
+                page.locator("#clearSearch").click()
+                page.keyboard.press("Enter")
+                expect(page.locator("#diff")).to_be_visible()
+                # A failed check must never be mistaken for a clean worktree.
+                page.locator("#backHome").click()
+                page.locator("#searchReviews").fill("")
+                rows = [dict(id=str(n)*32, project="Demo", label=label, location="/"+label,
+                             subject="", oid="", created=n, committed=n)
+                        for n, label in enumerate(("clean", "edited", "unavailable"), 1)]
+                page.route("**/api/worktrees", lambda route: route.fulfill(json=rows))
+                for item, status in zip(rows, ("clean", "changed", "unavailable")):
+                    page.route("**/api/worktrees/"+item["id"],
+                               lambda route, request, state=status: route.fulfill(json=dict(
+                                   state=state, count=int(state=="changed"), added=1, removed=0,
+                                   reason="Check failed" if state=="unavailable" else "")))
+                page.reload()
+                expect(page.locator("#total")).to_have_text("2 / 3")
+                expect(page.locator(".watchRow:visible .treeBranch")).to_have_text(["unavailable", "edited"])
+                page.locator("#searchReviews").fill("clean")
+                expect(page.locator("#emptyReason")).to_have_text("All matching worktrees are clean.")
+                page.route("**/api/worktrees", lambda route: route.abort())
+                expect(page.locator("#emptyReason")).to_have_text("Unable to check for changes.")
+                self.assertEqual(errors, [])
+                browser.close()
+        finally:
+            self.server.stopping.set()
+            thread.join(timeout=4)

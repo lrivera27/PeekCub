@@ -7,13 +7,14 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import tempfile
 import time
 
-from live_git import Checkout, LiveRepo, safe_path, scan, target
-from local_git import ReviewError, link, local_directory
+from live_git import Checkout, LiveRepo, scan, target
+from local_git import ReviewError, link, local_directory, safe_path
 from named_map import parse_outline
-from proposal import proposal, validate_plan, validate_title
+from proposal import follow_plan, proposal, revise_plan, validate_plan, validate_title
 from snapshot import require
 
 RECORD_PREFIX = b'{"peekcub":"registration","format":1,'
@@ -71,6 +72,8 @@ def map_fields(spec):
 
 class Registry:
     def __init__(self, home=None):
+        if os.name == "nt" and sys.version_info < (3, 13):
+            raise ReviewError("Private Windows registrations require Python 3.13 or newer.")
         self.home = home or default_directory()
         local_directory(self.home.parent)
         self.home.mkdir(mode=0o700, exist_ok=True)
@@ -145,6 +148,9 @@ class Registry:
             require(record["branch"] is None and not record["include"], "Invalid proposal.")
         else:
             require("proposal" not in record, "Invalid review.")
+            if "follows" in record or "planRevision" in record:
+                require("outline" in record and re.fullmatch("[0-9a-f]{32}", record["follows"])
+                        and re.fullmatch("[0-9a-f]{16}", record["planRevision"]), "Invalid proposal link.")
             if "outline" in record:
                 require("map" not in record and "mapped" not in record, "Conflicting map formats.")
                 parse_outline(record["outline"])
@@ -175,6 +181,7 @@ class Registry:
         result = []
         records = sorted(self.records(), key=lambda pair: pair[1]["created"])
         roots = {}
+        proposals = {r["id"]: r["revision"] for _, r in records if "proposal" in r}
         for _, r in records:
             if not r.get("damaged"):
                 project = Path(r["store"])
@@ -202,6 +209,8 @@ class Registry:
                         kind="Branch" if r["branch"] else "Worktree", included=len(r["include"]))
             if "proposal" in r:
                 item["kind"] = "Proposal"
+            elif r.get("follows") and proposals.get(r["follows"]) == r.get("planRevision"):
+                item["proposalId"] = r["follows"]
             result.append(item)
         return result
 
@@ -217,17 +226,21 @@ class Registry:
                     return True
         return False
 
+    def proposal_path(self, root, binding, pin, title):
+        key = json.dumps([os.path.normcase(root), binding, pin, title]).encode()
+        return self.home / ("proposal-" + sha256(key).hexdigest() + ".json")
+
     def propose(self, root, title, text, base=None):
         repo = LiveRepo(Checkout.locate(root), working=False)
         binding = repo.branch()
         pin = repo.commit(base or "HEAD")
-        # Validate against Git now, then discard the resolved source. Older
-        # dashboards must never mistake a proposal for a live worktree review.
-        proposal(repo, pin, title, text)
-        key = json.dumps([os.path.normcase(root), binding, pin, title]).encode()
-        path = self.home / ("proposal-" + sha256(key).hexdigest() + ".json")
+        path = self.proposal_path(root, binding, pin, title)
         self.verify_home()
         prior = self.read(path) if path.exists() else None
+        if text.startswith("@revise "):
+            text = revise_plan(prior, text)
+        # Validate against Git now, then discard the resolved source.
+        proposal(repo, pin, title, text)
         if prior:
             require(prior["identity"] == repo.checkout.identity() and prior["store"] == str(repo.store),
                     "Dismiss the replaced proposal checkout before trying again.")
@@ -241,15 +254,26 @@ class Registry:
                           include=[], title=title, proposal=text)
         return self.publish(path, record, prior)
 
-    def register(self, root, base=None, branch=None, include=(), spec=None, *, live_map=False, title=None):
+    def review_path(self, root, branch, binding):
+        key = json.dumps([os.path.normcase(root), branch, binding]).encode()
+        return self.home / ("review-" + sha256(key).hexdigest() + ".json")
+
+    def current_review(self, root, branch=None):
+        repo, binding, _ = target(root, branch)
+        path = self.review_path(repo.root, branch, binding)
+        self.verify_home()
+        require(path.exists(), 'No review here. Run start "Task" first.')
+        return self.read(path)
+
+    def register(self, root, base=None, branch=None, include=(), spec=None, *, live_map=False, title=None,
+                 from_proposal=False):
         if title is not None:
             validate_title(title)
         require(not branch or not include, "A branch follows commits. Register a worktree for new files.")
         for path in include:
             safe_path(path)
         repo, binding, tip = target(root, branch)
-        key = json.dumps([os.path.normcase(repo.root), branch, binding]).encode()
-        path = self.home / ("review-" + sha256(key).hexdigest() + ".json")
+        path = self.review_path(repo.root, branch, binding)
         require(len(include) <= 64, "Select up to 64 new files.")
         self.verify_home()
         try:
@@ -267,6 +291,21 @@ class Registry:
                           project=repo.checkout.common.parent.name, root=str(repo.root),
                           store=str(repo.store), identity=repo.checkout.identity(), branch=branch, binding=binding,
                           base=repo.commit(base) if base else tip, include=[])
+        plan = None
+        if from_proposal:
+            require(title and not branch and not spec, "Choose a titled worktree proposal.")
+            path_plan = self.proposal_path(repo.root, binding, record["base"], title)
+            require(path_plan.exists(), "No matching proposal. Check the title, checkout and --base.")
+            plan = self.read(path_plan)
+            require(plan["identity"] == record["identity"] and plan["store"] == record["store"]
+                    and plan["base"] == record["base"] and plan["binding"] == binding and plan["title"] == title,
+                    "The proposal no longer matches this checkout.")
+            spec, new_files = follow_plan(repo, record["base"], title, plan["proposal"])
+            include = set(include).union(new_files)
+            record.update(follows=plan["id"], planRevision=plan["revision"])
+        elif spec:
+            record.pop("follows", None)
+            record.pop("planRevision", None)
         record["include"] = sorted(set(record["include"]).union(include))
         if title is not None:
             record["title"] = title
@@ -278,16 +317,18 @@ class Registry:
             record.pop("map", None)
             record.pop("mapped", None)
             record["outline"] = spec
-            scan(record, attach=True)
+            if not from_proposal:
+                scan(record, attach=True)
         elif spec:
             record.pop("outline", None)
             record["map"] = map_fields(spec)
             record["mapped"] = scan(record, attach=True)["version"]
         if prior == record:
             return prior
-        return self.publish(path, record, prior, reuse=not spec and not include and not live_map and title is None)
+        return self.publish(path, record, prior, plan=plan,
+                            reuse=not spec and not include and not live_map and title is None)
 
-    def publish(self, path, record, prior, *, reuse=False):
+    def publish(self, path, record, prior, *, reuse=False, plan=None):
         # A title-only edit is visible in the list. Keep the open map and diff intact.
         if not (prior and "title" in record and record == dict(prior, title=record["title"])):
             record["revision"] = secrets.token_hex(8)
@@ -295,6 +336,10 @@ class Registry:
         require(len(data) <= 131072, "Registration is too large.")
         with self.locked():
             self.recover()
+            if plan:
+                plan_path = self.proposal_path(plan["root"], plan["binding"], plan["base"], plan["title"])
+                require(plan_path.exists() and self.read(plan_path) == plan,
+                        "Proposal changed. Review it again before starting.")
             current = self.read(path) if path.exists() else None
             if current != prior:
                 if current and not prior and reuse:

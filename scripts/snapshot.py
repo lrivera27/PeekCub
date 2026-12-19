@@ -13,7 +13,7 @@ def require(condition, message):
         raise ReviewError(message)
 
 
-def parse_patch(raw):
+def parse_patch(raw, *, base_objects=None):
     require(raw, "The two commits have no differences.")
     metadata, sep, patch = raw.partition(b"\0\0")
     fields = metadata.split(b"\0")
@@ -27,7 +27,9 @@ def parse_patch(raw):
     for header, path in zip(fields[::2], fields[1::2]):
         part = next(patches)
         path = path.decode("utf-8")
-        old_mode, new_mode, _, _, status = header[1:].split()
+        old_mode, new_mode, old_id, _, status = header[1:].split()
+        if base_objects is not None:
+            base_objects[path] = old_id.decode("ascii")
         if status == b"T":
             next(patches)
         hunks = []
@@ -261,7 +263,9 @@ def build_model(repo, commits, files, spec, *, sources=None):
         file = project(change, selected[path])
         if change["kind"] == "M" and file["rows"]:
             old = sources.get((0, path))
-            if old is None:
+            if old is None and (0, path) in sources:
+                file.update(rows=[], sections=[], note="Non-UTF-8 content omitted")
+            elif old is None:
                 try:
                     old = repo.source(commits[0], path)
                 except UnicodeDecodeError:

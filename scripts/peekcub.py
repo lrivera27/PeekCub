@@ -11,23 +11,31 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
 
 from local_git import Repository, ReviewError, clear, local_repo, publish
-from proposal import proposal, read_plan
 from snapshot import require, snapshot
+
+
+def workspace(assets):
+    """Assemble only the worktree viewer, with no proposal or map assets."""
+    def bundle(*names):
+        return "\n".join((assets / name).read_text(encoding="utf-8") for name in names)
+    logo = "data:image/svg+xml;base64," + base64.b64encode((assets / "cub.svg").read_bytes()).decode()
+    html = bundle("dashboard.html")
+    css = bundle("dashboard.css", "repositories.css", "diff.css")
+    js = bundle("ui.js", "diff_model.js", "paint.js", "diff.js", "repositories.js", "dashboard.js")
+    digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
+    return (html.replace("__LOGO__", logo).replace("__HASH__", digest)
+            .replace("__CSS__", css).replace("__JS__", js)).encode()
 
 
 def render(model, *, dashboard=False):
     assets = SCRIPTS.parent / "assets"
+    if dashboard:
+        return workspace(assets)
     html = (assets / "viewer.html").read_text(encoding="utf-8")
     css = (assets / "viewer.css").read_text(encoding="utf-8")
     js = (assets / "viewer.js").read_text(encoding="utf-8")
-    if dashboard or model and "proposal" in model:
+    if model and "proposal" in model:
         js += (assets / "proposal.js").read_text(encoding="utf-8")
-    if dashboard:
-        panel = (assets / "dashboard.html").read_text(encoding="utf-8")
-        html = html.replace('data-mode="map">', 'data-mode="home">' + panel)
-        html = html.replace("connect-src 'none'", "connect-src 'self'")
-        css += (assets / "dashboard.css").read_text(encoding="utf-8")
-        js += (assets / "dashboard.js").read_text(encoding="utf-8")
     digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
     # Insert untrusted text last, as inert JSON. No source may end the script element.
     data = json.dumps(model, allow_nan=False, separators=(",", ":")).replace("<", r"\u003c")
@@ -50,6 +58,7 @@ def read_map():
 
 
 def main():
+    from proposal import proposal, read_plan
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("base", nargs="?", help="Local base revision")
     parser.add_argument("head", nargs="?", help="Local head revision (default HEAD)")

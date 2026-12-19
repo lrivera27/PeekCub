@@ -1,16 +1,13 @@
 """Resolve an indented, ordered outline against the same source as the Git diff."""
-import ast
 from copy import copy
 from dataclasses import dataclass
-from pathlib import PurePosixPath
 import re
 
-from auto_map import (BRACES, IGNORE, MAX_SOURCE, PYTHON, VB, VB_IGNORE,
-                      apply_hunks, declarations, track_edits)
-from local_git import ReviewError
+from auto_map import MAX_SOURCE, apply_hunks, declarations, track_edits
+from calls import BRACES, IDENT, PYTHON, VB, call_sites, extension, prepare_calls, stem
+from local_git import ReviewError, safe_path
 from snapshot import build_model, require
 
-IDENT = r"(?:[^\W\d]|[$])[\w$]*"
 SYMBOL = rf"(?:{IDENT})(?:\.(?:{IDENT}))?"
 STEP = re.compile(rf"(?:(?P<old>{SYMBOL}) -> )?(?P<new>{SYMBOL})(?:\[(?P<site>[1-9]\d{{0,3}})\])?")
 SUPPORTED = BRACES | PYTHON | VB
@@ -23,6 +20,7 @@ class Step:
     name: str
     old: str | None
     site: int | None
+    file: str | None = None
 
     def check(self, ok, reason):
         require(ok, f"Outline line {self.line} · {self.name} · {reason}")
@@ -50,6 +48,10 @@ def parse_outline(text):
         depth, extra = divmod(len(line)-len(token), 2)
         require(not extra and depth <= min(len(stack), 16) and (depth or not steps),
                 label + " needs one root per flow and two spaces per level.")
+        path, separator, token = token.rpartition(":")
+        if separator:
+            safe_path(path)
+            require(extension(path) in SUPPORTED, label + " needs a supported source file.")
         match = STEP.fullmatch(token)
         require(match and len(token) <= 360, label + " needs a method or Owner.method.")
         site = match["site"]
@@ -58,7 +60,7 @@ def parse_outline(text):
         require(count <= 128, "Use at most 128 steps across the flows.")
         parent = stack[depth-1] if depth else -1
         stack[depth:] = [len(steps)]
-        steps.append(Step(n, parent, match["new"], match["old"], int(site) if site else None))
+        steps.append(Step(n, parent, match["new"], match["old"], int(site) if site else None, path or None))
     require(groups and groups[-1][1], "Each flow needs a starting method.")
     return groups
 
@@ -68,12 +70,15 @@ def split(name):
     return owner, method
 
 
-def stem(path):
-    return PurePosixPath(path).stem
-
-
-def extension(path):
-    return PurePosixPath(path).suffix.lower()
+def source_paths(repo, base):
+    """Only regular files from the pinned tree can supply unchanged context."""
+    entries = repo.read("ls-tree", "-rz", "--full-tree", base)
+    for entry in entries.split(b"\0"):
+        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+            continue
+        path = entry.partition(b"\t")[2].decode("utf8", "surrogateescape")
+        if extension(path) in SUPPORTED:
+            yield path
 
 
 class SourceIndex:
@@ -89,17 +94,14 @@ class SourceIndex:
         self.sites = {}
         self.prepared = {}
         self.changed = {p for p, f in files.items() if extension(p) in SUPPORTED and not f["note"]}
-        # Unchanged context is opt-in by file stem. Never walk the working directory.
-        owners = {split(name)[0] for _, steps in groups for step in steps
+        # Unchanged context is opt-in by exact path or file stem.
+        exact = {s.file for _, steps in groups for s in steps if s.file and s.file not in files}
+        owners = {split(name)[0] for _, steps in groups for step in steps if not step.file
                   for name in (step.name, step.old) if name and "." in name}
         self.context = set()
-        if owners:
-            entries = self.repo.read("ls-tree", "-rz", "--full-tree", base)
-            for entry in entries.split(b"\0"):
-                if not entry.startswith((b"100644 blob ", b"100755 blob ")):
-                    continue
-                path = entry.partition(b"\t")[2].decode("utf8", "surrogateescape")
-                if path not in files and stem(path) in owners and extension(path) in SUPPORTED:
+        if owners or exact:
+            for path in source_paths(self.repo, base):
+                if path not in files and (path in exact or stem(path) in owners):
                     self.context.add(path)
 
     def read(self, path):
@@ -123,7 +125,9 @@ class SourceIndex:
     def lookup(self, step, side, parent=None):
         owner, name = split(step.name if side else step.old)
         paths = self.changed | self.context
-        if not owner and parent:
+        if step.file:
+            paths &= {step.file}
+        elif not owner and parent:
             paths = {parent[0]}
             owner = parent[1].owner
         elif owner:
@@ -134,7 +138,7 @@ class SourceIndex:
         found = []
         for path in sorted(paths):
             found.extend(self.matches(side, path, owner, name))
-        if not found and parent and "." not in step.name:
+        if not found and not step.file and parent and "." not in step.name:
             # A method may directly call a free function in the same file.
             found = [(parent[0], f) for f in self.functions[side, parent[0]]
                      if not f.owner and f.name == name]
@@ -195,7 +199,7 @@ class SourceIndex:
 
 
 def unique(step, matches):
-    step.check(len(matches) == 1, "Ambiguous declaration or overload. Qualify the name or use JSON coordinates.")
+    step.check(len(matches) == 1, "Ambiguous declaration or overload. Use path:Owner.method or JSON coordinates.")
     path, f = matches[0]
     step.check(f.last and f.last-f.first < 1000, "Unsupported declaration. Use explicit JSON coordinates.")
     return path, f
@@ -215,140 +219,6 @@ def ordered_sites(steps, choices):
         step.check(pos == last, "Multiple call sites. Append [1] or [2] to choose the occurrence.")
         limit = last
     return selected
-
-
-@dataclass(frozen=True)
-class Site:
-    line: int
-    method: str
-    receiver: str = ""
-
-    def matches(self, caller, callee):
-        path, f = callee
-        if self.method != f.name:
-            return False
-        same_scope = caller[0] == path and (caller[1].scope, caller[1].owner) == (f.scope, f.owner)
-        if self.receiver in ("self", "cls", "this", "Me"):
-            return same_scope
-        if self.receiver:
-            return self.receiver == (f.owner or stem(path))
-        return same_scope or not f.owner and not f.scope
-
-
-def prepare_calls(ext, lines):
-    text = "\n".join(lines)
-    if ext in PYTHON:
-        return ast.parse(text)
-    ignore = VB_IGNORE if ext in VB else IGNORE
-    return ignore.sub(lambda m: " " + "\n"*m[0].count("\n"), text).split("\n")
-
-
-def python_sites(path, code, f):
-    defs = (ast.FunctionDef, ast.AsyncFunctionDef)
-    scope = code.body if not f.owner else [n for c in code.body if isinstance(c, ast.ClassDef)
-                                          and c.name == f.owner for n in c.body]
-    node = next(n for n in scope if isinstance(n, defs) and n.lineno == f.first)
-    modules, imported, instances = {}, {}, {}
-    for child in code.body:
-        if isinstance(child, ast.Import):
-            for a in child.names:
-                modules[a.asname or a.name.split(".")[0]] = a.name.split(".")[-1]
-        if isinstance(child, ast.ImportFrom) and child.module:
-            for a in child.names:
-                imported[a.asname or a.name] = child.module.split(".")[-1]
-        if isinstance(child, defs):
-            imported[child.name] = stem(path)
-    shadowed = {a.arg for a in ast.walk(node.args) if isinstance(a, ast.arg)}
-    sites, todo = [], list(node.body)
-    while todo:
-        child = todo.pop()
-        if isinstance(child, (*defs, ast.ClassDef)):
-            shadowed.add(child.name)
-            continue
-        if isinstance(child, ast.Lambda):
-            continue
-        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
-            shadowed.add(child.id)
-        if isinstance(child, ast.Assign) and len(child.targets) == 1 and isinstance(child.targets[0], ast.Name):
-            value = child.value
-            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-                instances.setdefault(child.targets[0].id, set()).add(value.func.id)
-        if isinstance(child, ast.alias):
-            shadowed.add(child.asname or child.name.split(".")[0])
-        if isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-            shadowed.add(child.name)
-        if isinstance(child, ast.Call):
-            name = child.func
-            if isinstance(name, ast.Name):
-                sites.append((name.lineno, name.col_offset, name.id, ""))
-            elif isinstance(name, ast.Attribute) and isinstance(name.value, ast.Name):
-                sites.append((name.end_lineno, name.col_offset, name.attr, name.value.id))
-        todo.extend(ast.iter_child_nodes(child))
-    result = []
-    for line, _, method, receiver in sorted(sites):
-        if not receiver:
-            if method in shadowed:
-                continue
-            receiver = imported.get(method, "")
-        elif receiver in shadowed and receiver not in ("self", "cls"):
-            if len(instances.get(receiver, ())) != 1:
-                continue
-            receiver = next(iter(instances[receiver]))
-        else:
-            receiver = modules.get(receiver, receiver)
-        result.append(Site(line, method, receiver))
-    return result
-
-
-# Match whole call tokens after removing comments and strings. A receiver must
-# be the type/module itself or a variable with an explicit type in this scope.
-INVOKE = re.compile(rf"(?<![\w.$])(?:(?:this\.|self\.|Me\.)?({IDENT})\s*\.\s*)?"
-                    rf"({IDENT})(?:<[^;{{}}()<>]{{1,120}}>)?\s*\(")
-PARAM = re.compile(rf"(?<![\w$])({IDENT})(?:<[^;{{}}()<>]{{1,120}}>)?\??[ \t]+({IDENT})(?=\s*[,);=])")
-TYPED = re.compile(rf"(?<![\w$])({IDENT})\s*(?:\:\s*|\s+As\s+|\s*=\s*new\s+)({IDENT})")
-CALLBACK = re.compile(rf"\.\w+\(\s*({IDENT})\s*\)")
-
-
-def call_sites(path, f, clean):
-    ext = extension(path)
-    if ext in PYTHON:
-        return python_sites(path, clean, f)
-    # Include the enclosing type's constructor parameters for injected receivers.
-    start = f.first-1
-    if f.owner:
-        pattern = re.compile(r"\b(?:class|struct|record|Class|Module|Structure)\s+" + re.escape(f.owner) + r"\b")
-        start = next((i for i in range(start-1, -1, -1) if pattern.search(clean[i])), start)
-    scope = "\n".join(clean[start:f.last])
-    types = {}
-    for typename, var in PARAM.findall(scope):
-        if typename not in ("return", "throw", "new", "var", "let", "const", "yield"):
-            types.setdefault(var, set()).add(typename)
-    for var, typename in TYPED.findall(scope):
-        types.setdefault(var, set()).add(typename)
-    sites = []
-    local = set(f.calls)
-    shadowed = set(re.findall(r"[\w$]+", " ".join(clean[f.first-1:f.signature])))
-    for line in clean[f.signature:f.last-1]:
-        shadowed.update(re.findall(r"(?<![\w$])([\w$]+)\s*=(?![=>])", line))
-    for i in range(f.signature, f.last-1):
-        line = clean[i]
-        hits = []
-        for m in INVOKE.finditer(line):
-            receiver, method = m.groups()
-            if not receiver and (i+1, method) not in local:
-                continue
-            if receiver in types:
-                if len(types[receiver]) != 1:
-                    continue
-                receiver = next(iter(types[receiver]))
-            hits.append((m.start(2), Site(i+1, method, receiver or "")))
-        if ext == ".cs":
-            # Explicitly named method groups such as items.All(IsValid).
-            for m in CALLBACK.finditer(line):
-                if m[1] not in shadowed:
-                    hits.append((m.start(1), Site(i+1, m[1], "this")))
-        sites.extend(site for _, site in sorted(hits, key=lambda x: x[0]))
-    return sites
 
 
 def named_model(repo, commits, files, text, *, refresh=False):

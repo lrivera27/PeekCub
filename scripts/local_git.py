@@ -1,6 +1,7 @@
 """Read two local commits and publish one private preview in the same checkout."""
 import os
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import re
 import shutil
@@ -20,6 +21,27 @@ class ReviewError(Exception):
     pass
 
 
+def read_bounded(stream, limit):
+    """Read through the first excess byte without allocating the entire budget."""
+    # Windows can touch all pages of a requested pipe buffer, even for a
+    # 40-byte object ID. Keep the temporary read to a conventional 64 KiB.
+    output = BytesIO()
+    while output.tell() <= limit:
+        part = stream.read(min(64 * 1024, limit + 1 - output.tell()))
+        if not part:
+            break
+        output.write(part)
+    return output.getvalue()
+
+
+def safe_path(name):
+    if not (isinstance(name, str) and name and len(name) <= 4096
+            and not re.search(r"[:\\\x00-\x1f]", name)
+            and all(part and part.casefold() != ".git" and not part.endswith((".", " "))
+                    for part in name.split("/"))):
+        raise ReviewError("Expected a repository-relative file name.")
+
+
 def link(entry):
     return stat.S_ISLNK(entry.st_mode) or (
         getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -32,8 +54,6 @@ def local_directory(root):
         raise ReviewError("Use an absolute local directory.")
     if os.name == "nt":
         import ctypes
-        if sys.version_info < (3, 13):
-            raise ReviewError("Private Windows previews require Python 3.13 or newer.")
         if (root.drive.startswith("\\\\") or any(":" in s or s.endswith((" ", ".")) for s in root.parts[1:])
                 or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3):
             raise ReviewError("Use a local fixed drive.")
@@ -88,12 +108,16 @@ class Repository:
         for name in ("commondir", "objects/info/alternates", "objects/info/http-alternates"):
             if os.path.lexists(common / name):
                 raise ReviewError("Use a self-contained checkout.")
-        config_id = sha256()
-        for path in dict.fromkeys((common / "config", common / "config.worktree", store / "config.worktree")):
+        # Flag validation is scoped to the common repository and the exact
+        # configuration layers. Sibling checkouts often have byte-identical
+        # config.worktree files; their absolute paths are not configuration.
+        config_id = sha256(os.fsencode(common))
+        layers = dict.fromkeys((common / "config", common / "config.worktree", store / "config.worktree"))
+        for layer, path in enumerate(layers):
             if not path.exists():
                 continue
             config = path.read_bytes().removeprefix(b"\xef\xbb\xbf")
-            config_id.update(os.fsencode(path)+b"\0"+config+b"\0")
+            config_id.update(bytes([layer]) + len(config).to_bytes(8, "big") + config)
             if re.search(rb"(?im)^\s*\[\s*include(?:if)?\b", config):
                 raise ReviewError("A checkout with Git config includes is unsupported.")
             if re.search(rb"(?im)^\s*(?:partialclone(?:filter)?|promisor)\b", config):
@@ -122,7 +146,7 @@ class Repository:
         if live and memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
-    def read(self, *args):
+    def read(self, *args, stdin=subprocess.DEVNULL):
         # Keep commit-only diffs independent of unstaged and indexed .gitattributes.
         cwd = self.root if self.working else self.store
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
@@ -131,12 +155,13 @@ class Repository:
                "-c", "core.untrackedCache=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
                *self.options, *args]
-        with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=cwd) as child:
+        with subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=git_environment(), cwd=cwd,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             deadline = Timer(30, child.kill)
             deadline.start()
             try:
-                data = child.stdout.read(self.remaining + 1)
+                data = read_bounded(child.stdout, self.remaining)
                 self.remaining -= len(data)
                 self.lines_left -= data.count(b"\n")
                 if self.remaining < 0 or self.lines_left < 0:
@@ -160,7 +185,7 @@ class Repository:
         if staged:
             refs = ("--cached", "--ignore-submodules=dirty", base)
         elif head is None:
-            refs = ("--ignore-submodules=all", base)
+            refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
         else:
             refs = ("--ignore-submodules=none", base, head)
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
@@ -168,12 +193,53 @@ class Repository:
                          "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
                          "--submodule=short", *refs, "--")
 
+    def base_files(self, commit, paths, *, objects=None):
+        """Read immutable text in one bounded Git process per worktree refresh."""
+        if not paths:
+            return {}
+        # A seekable list of object names avoids blocking on two full pipes.
+        # Source content only travels through the bounded stdout reader.
+        with tempfile.TemporaryFile() as names:
+            for path in paths:
+                safe_path(path)
+                if objects is None:
+                    target = commit + ":" + path
+                else:
+                    # git diff --raw supplies the exact index blob observed when
+                    # the patch was read. Never resolve a moving index again.
+                    target = objects.get(path, "")
+                    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", target):
+                        raise ReviewError("Invalid base object in the index.")
+                names.write((target + "\n").encode("utf-8"))
+            names.seek(0)
+            data = self.read("cat-file", "--batch", stdin=names)
+        result = {}
+        offset = 0
+        for path in paths:
+            start = data.index(b"\n", offset) + 1
+            header = data[offset:start-1].split()
+            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+                raise ReviewError("Cannot read the base file.")
+            end = start + int(header[2])
+            if end-start > self.source_limit or data[end:end+1] != b"\n":
+                raise ReviewError("A base file exceeds the review limit.")
+            try:
+                result[0, path] = self.text_lines(data[start:end])
+            except UnicodeDecodeError:
+                result[0, path] = None
+            offset = end+1
+        if offset != len(data):
+            raise ReviewError("Unexpected base file output.")
+        return result
+
     def source(self, commit, path):
-        # Only explicitly mapped functions need unchanged lines. Read the blob in memory.
         target = commit + ":" + path
         if int(self.read("cat-file", "-s", target)) > self.source_limit:
             raise ReviewError("The mapped file is too large.")
-        blob = self.read("cat-file", "blob", target)
+        return self.text_lines(self.read("cat-file", "blob", target))
+
+    @staticmethod
+    def text_lines(blob):
         if b"\0" in blob:
             raise ReviewError("Map entries must refer to text.")
         if not blob:
@@ -214,6 +280,8 @@ def clear(store):
 
 
 def publish(store, html):
+    if os.name == "nt" and sys.version_info < (3, 13):
+        raise ReviewError("Private Windows previews require Python 3.13 or newer.")
     target = store / "peekcub.html"
     check_destination(target)
     # Python 3.13+ creates 0700 directories with a private Windows ACL too.

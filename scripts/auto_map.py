@@ -1,22 +1,21 @@
 """Conservative local outlines for live reviews. Git remains the source of the diff."""
 import ast
-from collections import Counter
+from collections import Counter, defaultdict
 from copy import copy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import PurePosixPath
 import re
 
+from calls import BRACES, IGNORE, JAVASCRIPT, PYTHON, VB, VB_IGNORE, call_sites, extension, prepare_calls, stem
 from local_git import ReviewError
 from snapshot import build_model
 
 # Keep the optional scan small enough to repeat after saves. Never truncate a function.
 MAX_FILES = 20
 MAX_STEPS = 64
+MAX_PATH = 8
 MAX_SOURCE = 512 * 1024
-BRACES = {".cs", ".java", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".c", ".cpp", ".cc"}
-PYTHON = {".py", ".pyw"}
-VB = {".vb", ".vbs"}
 
 
 @dataclass
@@ -84,11 +83,6 @@ VB_HEAD = re.compile(r"^\s*(?:(?:Public|Private|Protected|Friend|Shared|Overload
                      r"MustOverride|NotOverridable|Shadows|Partial|Async|Iterator|Static)\s+)*"
                      r"(Sub|Function)\s+(\w+)\s*\(", re.I)
 VB_END = re.compile(r"^\s*End\s+(Sub|Function)\b", re.I)
-VB_IGNORE = re.compile(r"""' [^\n]* | " (?: [^"\n] | "" )* " """, re.X)
-# Discard comments and quoted text before looking for structure or call names.
-IGNORE = re.compile(r"""//[^\n]* | /\* .*? (?:\*/|\Z) | "{3} .*? (?:"{3}|\Z) |
-                     @"(?:[^"]|"")*" | "(?:[^"\\\n]|\\.)*" | '(?:[^'\\\n]|\\.)*' |
-                     \x60(?:[^\x60\\]|\\.)*\x60 """, re.X | re.S)
 CALL = re.compile(r"(?<![\w.$])(?:(?:this|self|Me)\.)?([a-zA-Z_$][\w$]*)\s*\(")
 
 
@@ -261,13 +255,13 @@ def paths(path, ext, old, new, hunks, available):
         group, seen = [], set()
 
         def add(k, parent=None, call=None):
-            if k in seen or len(group) >= min(8, available) or k not in previous and k not in changed:
+            if k in seen or len(group) >= min(MAX_PATH, available) or k not in previous and k not in changed:
                 return
             if k not in changed and len(seen - changed) >= 2:
                 return
             seen.add(k)
             f = current[k]
-            step = dict(name=f.name, file=path, after=f.span())
+            step = dict(name=f.name, file=path, after=f.span(), declaration=f, changed=k in changed)
             if k in previous:
                 step["before"] = previous[k].span()
                 if previous[k].name != f.name:
@@ -276,7 +270,8 @@ def paths(path, ext, old, new, hunks, available):
                 step.update(parent=parent, call=call)
             index = len(group)
             group.append(step)
-            if k in changed:
+            # Keep the incoming edge to a shared helper without repeating its subtree.
+            if k in changed and k not in covered:
                 for child, line in edges[k].items():
                     add(child, index, line)
 
@@ -289,6 +284,121 @@ def paths(path, ext, old, new, hunks, available):
         covered.update(seen & changed)
         available -= len(group)
         yield dict(title=PurePosixPath(path).name+" · "+current[start].name, steps=group)
+
+
+def join_paths(groups, sources, files):
+    """Link existing trees only. Never open another file or expose more source."""
+    if len(groups) < 2 or len({group["steps"][0]["file"] for group in groups}) < 2:
+        return groups
+    def language(path):
+        ext = extension(path)
+        return ".js" if ext in JAVASCRIPT else ext
+
+    modules = Counter(stem(path) for path in files if extension(path) in PYTHON)
+    roots = defaultdict(list)
+    for i, group in enumerate(groups):
+        root = group["steps"][0]
+        path, f = root["file"], root["declaration"]
+        if extension(path) in PYTHON:
+            if f.owner or modules[stem(path)] != 1:
+                continue
+            owner = stem(path)
+        elif extension(path) in JAVASCRIPT and not f.owner:
+            owner = stem(path)
+        else:
+            owner = f.owner
+        if root["changed"] and owner:
+            roots[language(path), owner, f.name].append((i, path, f))
+    if not roots:
+        return groups
+
+    # A second possible parent or a repeated call needs a deliberate outline.
+    prepared, incoming, positions = {}, defaultdict(list), {}
+    for i, group in enumerate(groups):
+        for j, step in enumerate(group["steps"]):
+            if not step["changed"]:
+                continue
+            path = step["file"]
+            ext = extension(path)
+            if path not in prepared:
+                prepared[path] = prepare_calls(ext, sources[1, path])
+            caller = path, step["declaration"]
+            sites = call_sites(path, step["declaration"], prepared[path])
+            for position, site in enumerate(sites):
+                if not site.external:
+                    positions.setdefault((i, j, site.line, site.method), position)
+                    continue
+                candidates = roots.get((language(path), site.receiver, site.method), ())
+                targets = [n for n, file, f in candidates if file != path and
+                           (f.owner or site.module or ext in PYTHON) and site.matches(caller, (file, f))]
+                if len(targets) == 1:
+                    incoming[targets[0]].append((i, j, site.line, position))
+
+    children, nested = defaultdict(list), set()
+    for target, matches in incoming.items():
+        if len(matches) == 1:
+            caller, index, line, position = matches[0]
+            children[caller, index].append((line, position, target, 0))
+            nested.add(target)
+    if not nested:
+        return groups
+    for i, group in enumerate(groups):
+        for j, step in enumerate(group["steps"][1:], 1):
+            position = positions.get((i, step["parent"], step["call"], step["name"]), 0)
+            children[i, step["parent"]].append((step["call"], position, i, j))
+
+    # Keep each original tree intact. Cycles and oversized subtrees start a new path.
+    covered = set()
+    result = []
+    for root in sorted(range(len(groups)), key=lambda index: index in nested):
+        if root in covered:
+            continue
+        steps = []
+        size = 0
+
+        def append(i, j, parent=None, line=None):
+            nonlocal size
+            if not j:
+                if i in covered or size + len(groups[i]["steps"]) > MAX_PATH:
+                    return
+                covered.add(i)
+                size += len(groups[i]["steps"])
+            step = dict(groups[i]["steps"][j])
+            if parent is not None:
+                step.update(parent=parent, call=line)
+            index = len(steps)
+            steps.append(step)
+            for call, _, group, n in sorted(children[i, j]):
+                append(group, n, index, call)
+
+        append(root, 0)
+        result.append(dict(title=groups[root]["title"], steps=steps))
+    return result
+
+
+def spread_paths(batches):
+    """Give smaller files their full trees, then share the remaining steps evenly."""
+    sizes = [sum(len(g["steps"]) for g in batch) for batch in batches]
+    remaining = MAX_STEPS
+    limits = {}
+    for n, i in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
+        limits[i] = min(sizes[i], remaining // (len(sizes) - n))
+        remaining -= limits[i]
+    result = []
+    for i, batch in enumerate(batches):
+        room = limits[i]
+        for group in batch:
+            if not room:
+                break
+            steps = group["steps"][:room]
+            if len(steps) == 1 and not steps[0]["changed"]:
+                # There is space for the change but not its unchanged caller.
+                steps = [dict(group["steps"][1])]
+                steps[0].pop("parent")
+                steps[0].pop("call")
+            result.append(dict(group, steps=steps))
+            room -= len(steps)
+    return result, sum(sizes) > MAX_STEPS
 
 
 def apply_hunks(old, hunks):
@@ -307,29 +417,32 @@ def apply_hunks(old, hunks):
     return result
 
 
+def map_candidate(file):
+    return (file["kind"] in ("A", "M") and not file["note"]
+            and extension(file["path"]) in BRACES | PYTHON | VB)
+
+
 def automatic_model(repo, commits, files):
     # Keep the optional reads independent of the final checkout consistency check.
     reader = copy(repo)
     reader.source_limit = MAX_SOURCE
-    sources, groups, budget = {}, [], MAX_STEPS
-    candidates = 0
-    for path, f in files.items():
-        ext = PurePosixPath(path).suffix.lower()
-        if not budget or candidates == MAX_FILES or reader.remaining <= 0 or reader.lines_left <= 0:
+    sources, batches = {}, []
+    candidates = [f for f in files.values() if map_candidate(f)]
+    for f in candidates[:MAX_FILES]:
+        if reader.remaining <= 0 or reader.lines_left <= 0:
             break
-        if ext not in BRACES | PYTHON | VB or f["note"] or f["kind"] not in ("A", "M"):
-            continue
-        candidates += 1
+        path = f["path"]
         try:
             old = reader.source(commits[0], path) if f["kind"] == "M" else []
             new = apply_hunks(old, f["hunks"])
-            selected = list(paths(path, ext, old, new, f["hunks"], budget))
+            selected = list(paths(path, extension(path), old, new, f["hunks"], MAX_STEPS+1))
         except (SyntaxError, RecursionError, UnicodeError, ValueError, ReviewError, OSError):
             continue
         if selected:
             sources[0, path], sources[1, path] = old, new
-            groups.extend(selected)
-            budget -= sum(len(group["steps"]) for group in selected)
+            batches.append(selected)
+    groups, limited = spread_paths(batches)
+    groups = join_paths(groups, sources, files)
     titles = Counter(group["title"] for group in groups)
     for group in groups:
         if titles[group["title"]] > 1:
@@ -337,6 +450,8 @@ def automatic_model(repo, commits, files):
     model = build_model(repo, commits, files, groups, sources=sources)
     if groups:
         model["automatic"] = True
+        if limited or len(candidates) > MAX_FILES:
+            model["limited"] = True
         track_edits(model, sources)
     return model
 

@@ -138,7 +138,7 @@ function marks() {
   c.beginPath();c.moveTo(13.6,18);c.quadraticCurveTo(16,17,18.4,18);c.quadraticCurveTo(16,22,13.6,18);c.fill();
   c.beginPath();c.moveTo(16,19);c.lineTo(16,21.4); c.stroke();
 }
-let selected=0,mode='map',visible=[];
+let selected=0,mode=document.body.dataset.mode,visible=[];
 const columns=['before','after'];
 const info=n=>model.refs[model.steps[n][1]];
 
@@ -292,6 +292,90 @@ function renderSignature(n){
   nodes.append(item);board.buttons[n]=item;
   return item;
 }
+// A file may occur below another file's entry point, or in several paths.
+function fileIndex(){
+  const files=new Map(model.diff.map(({path},index)=>[path,{path,index,paths:[]}]));
+  for(const section of model.sections){
+    const hits=new Map();
+    for(let i=section.start;i<section.end;i++){
+      const ref=info(i);
+      if(ref.context||!files.has(ref.file))continue;
+      if(!hits.has(ref.file))hits.set(ref.file,[]);
+      hits.get(ref.file).push(i);
+    }
+    for(const [file,steps] of hits){
+      const target=steps.find(i=>info(i).changed||info(i).edited||info(i).helper)??steps[0];
+      files.get(file).paths.push({section,steps,target});
+    }
+  }
+  return [...files.values()];
+}
+function focusPath(section,target){
+  $('coverageDialog').close();
+  choose(target);
+  const buttons=board.buttons.slice(section.start,section.end);
+  const top=(board.headings.get(section.start)??buttons[0]).offsetTop;
+  const last=buttons.at(-1);
+  const height=last.offsetTop+last.offsetHeight-top;
+  const width=Math.max(...buttons.map(b=>b.offsetLeft+b.offsetWidth));
+  const zoom=Math.max(.85,Math.min(1.1,(vp.clientHeight-50)/height,(vp.clientWidth-60)/width));
+  Object.assign(board,{fit:false,overview:false,zoom});
+  vp.classList.toggle('reading',canScroll());
+  positionView(Math.max(28,(vp.clientWidth-width*zoom)/2),24-top*zoom);
+  const button=board.buttons[target];
+  button.focus({preventScroll:true});
+  reveal(button);
+}
+function listCoverage(){
+  const query=$('coverageQuery').value.trim().toLowerCase();
+  const list=$('coverageList');
+  list.replaceChildren();
+  const files=fileIndex().filter(f=>f.path.toLowerCase().includes(query)||
+    f.paths.some(p=>p.steps.some(i=>info(i).method.toLowerCase().includes(query))));
+  for(const mapped of [false,true]){
+    const group=files.filter(f=>!!f.paths.length===mapped);
+    if(!group.length)continue;
+    list.append(el('h3','',(mapped?'On the map':'Outside the map')+' · '+group.length));
+    for(const {path,index,paths} of group){
+      const row=el('div','coverageRow');
+      const diff=el('button','fileDiff','Diff →');
+      diff.setAttribute('aria-label','Open diff for '+path);
+      diff.onclick=()=>{
+        $('coverageDialog').close();
+        switchTo('diff');
+        goFile(index);
+        $('mapMode').focus();
+      };
+      row.append(el('span','',path),diff);
+      for(const {section,steps,target} of paths){
+        const match=steps.find(i=>query&&info(i).method.toLowerCase().includes(query));
+        if(match===undefined&&!path.toLowerCase().includes(query))continue;
+        const hit=match??target;
+        const chain=callPath(hit).map(i=>info(i).method+'()').join(' → ');
+        const jump=el('button','pathJump',chain);
+        const root=info(section.start);
+        if(root.file!==path)jump.append(el('small','',' from '+root.file));
+        jump.onclick=()=>focusPath(section,hit);
+        row.append(jump);
+      }
+      list.append(row);
+    }
+  }
+  if(!files.length)list.append(el('p','','No matching files or functions.'));
+  list.scrollTop=0;
+}
+$('coverage').onclick=()=>{
+  $('coverageHint').textContent=(model.limited?'Partial map. ':'')+
+    'Choose a path to trace it. A mapped file can still have changes outside the map.';
+  $('coverageQuery').value='';
+  listCoverage();
+  $('coverageDialog').showModal();
+  syncPulse();
+};
+$('coverageQuery').oninput=listCoverage;
+$('closeCoverage').onclick=()=>$('coverageDialog').close();
+$('coverageDialog').onclose=()=>$('coverageList').replaceChildren();
+
 function drawMap(){
   nodes.replaceChildren();
   changesInView=visible.filter(n=>info(n).changed);
@@ -299,11 +383,17 @@ function drawMap(){
   const files=new Set(visible.filter(i=>!info(i).context).map(i=>info(i).file));
   const coverage=files.size===model.diff.length?files.size+(files.size===1?' file':' files'):
     files.size+' of '+model.diff.length+' files';
+  $('coverage').hidden=!model.automatic;
+  $('question').hidden=!!model.automatic;
+  if(model.automatic)$('coverage').textContent=coverage+' mapped ▾';
   $('question').textContent=model.proposal?model.proposal.title:
     routes.length>1?coverage+' mapped':routes[0].title;
   const added=visible.length-changesInView.length-same.length;
   const bodies=same.filter(i=>info(i).edited).length,context=same.length-bodies;
-  $('mapCounts').textContent=[model.automatic?'Inferred calls':routes.length>1?routes.length+' flows':'',changesInView.length&&changesInView.length+' changed',bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',context&&context+' for context'].filter(Boolean).join('   ·   ');
+  const kind=model.automatic?(model.limited?'Partial map':'Inferred calls'):routes.length>1?routes.length+' flows':'';
+  $('mapCounts').textContent=[kind,changesInView.length&&changesInView.length+' changed',
+    bodies&&bodies+(bodies===1?' body changed':' bodies changed'),added&&added+' new',
+    context&&context+' for context'].filter(Boolean).join('   ·   ');
   const camera=board;
   board={buttons:[],labels:[],wires:[],headings:new Map(),children:visible.map(()=>[]),x:0,y:0,zoom:1,fit:true};
   for(const [i,[p]] of model.steps.entries())if(p>=0)board.children[p].push(i);
@@ -327,9 +417,10 @@ function layoutSignatures(){
   nodes.querySelectorAll('#inlineBody').forEach(node=>node.remove());
   board.rails=svg('g',{class:'guides'});
   board.wires=[];board.labels=[];board.body=null;
+  board.indent=vp.clientWidth<600?60:117;
   let bottom=0;
   function visit(n,depth,end,parent=null){
-    const x=depth*117;
+    const x=depth*board.indent;
     const r=info(n),button=board.buttons[n];
     const h=button.offsetHeight,head=pos(x,bottom+h/2,r.helper?7:r.changed?17:9);
     setPos(button,head.x,head.y);board.labels.push({node:button,n,c:head});
@@ -400,7 +491,7 @@ function makeBody(n){
   }
   return body;
 }
-function canScroll(){return !!expanded||routes.length>1}
+function canScroll(){return !!expanded||routes.length>1||board.zoom>fitZoom()}
 function setExtent(left,top){
   if(!canScroll()){
     extent.style.removeProperty('height');extent.style.removeProperty('width');
@@ -464,7 +555,8 @@ function changeBody(n,open,animate,restore=null){
     const previous=restore?.target??expanded?.target??trace;
     const target=previous!==n&&callPath(previous).includes(n)?previous:board.children[n][0]??n;
     const fontSize=restore?.fontSize??expanded?.fontSize??Math.min(17,13/board.zoom);
-    selected=trace=n;
+    $('lostPath').hidden=true;
+  selected=trace=n;
     expanded={n,target,anchor:{left:before.left,top:before.top},fontSize};
   }else{
     expanded=null;trace=null;
@@ -495,19 +587,26 @@ function toggleBody(n,animate=true){
 
 function updateHint(path){
   const r=info(selected),focus=diffRef(selected);
+  const compact=vp.clientWidth<745;
   $('clear').hidden=trace===null;
   $('clear').firstChild.textContent=expanded?'Collapse ':'Clear trace ';
   $('clear').title=expanded?'Collapse function  Esc':'Clear trace  Esc';
   if(model.proposal){
     $('activeNode').textContent=trace===null?'':r.source||'New in '+r.file;
-    $('traceNote').textContent=trace===null?'Dashed arrows show planned calls   ·   Click to trace   ·   Wheel to zoom   ·   Middle-drag to pan':'Esc clears the trace';
+    const hint=compact?'Tap a signature to trace calls   ·   Drag to pan':
+      'Dashed arrows show planned calls   ·   Click to trace   ·   Wheel to zoom   ·   Middle-drag to pan';
+    $('traceNote').textContent=trace===null?hint:'Esc clears the trace';
     return;
   }
   $('activeNode').textContent=trace===null?'':base(r.file)+'  ·  '+r.versions[1].line;
   $('goCode').textContent=r.context?'Related diff →':'Open diff →';
   $('goCode').title='Go to '+base(focus.file)+' line '+focus.versions[1].line;
   const status=$('traceNote');
-  if(trace===null){status.textContent='Click to expand   ·   Click an arrow to trace   ·   ↑ ↓ next change   ·   Double-click for diff';return}
+  if(trace===null){
+    status.textContent=compact?'Tap a signature to expand   ·   Drag to pan':
+      'Click to expand   ·   Click an arrow to trace   ·   ↑ ↓ next change   ·   Double-click for diff';
+    return;
+  }
   status.replaceChildren();
   for(const [index,i] of path.entries()){
     if(index)status.append('  →  ');
@@ -585,7 +684,7 @@ function syncPulse(){
   button.hidden=!active;
   button.textContent=paused?'Play':'Pause';
   button.title=paused?'Play path animation':'Pause path animation';
-  if(!active||paused||document.hidden||$('about').open||$('inputDialog').open){
+  if(!active||paused||document.hidden||document.querySelector('dialog[open]')){
     if(pulse?.frame)cancelAnimationFrame(pulse.frame);
     if(pulse){pulse.frame=0;pulse.previous=null}
     return;
@@ -596,7 +695,7 @@ function syncPulse(){
 $('pauseTrace').onclick=()=>{paused=!paused;syncPulse()};
 reducedMotion.addEventListener?.('change',e=>{if(e.matches){paused=true;syncPulse()}});
 document.addEventListener('visibilitychange',syncPulse);
-for(const dialog of [$('about'),$('inputDialog')])dialog.addEventListener('close',syncPulse);
+for(const dialog of document.querySelectorAll('dialog'))dialog.addEventListener('close',syncPulse);
 
 function highlight(){
   stopPulse();
@@ -621,6 +720,7 @@ function highlight(){
 }
 function choose(n,focus=false){
   collapseBody();
+  $('lostPath').hidden=true;
   selected=trace=n;
   highlight();
   if(focus){const b=board.buttons[n];b.focus({preventScroll:true});reveal(b)}
@@ -649,9 +749,11 @@ function fitAll(overview=true){
   const reading=routes.length>1?Math.max(.85,fit):fit;
   board.overview=overview&&reading>fit;
   board.zoom=overview?fit:reading;
+  vp.classList.toggle('reading',canScroll());
   board.fit=true;
   const z=board.zoom;
-  positionView(Math.max(24,(vp.clientWidth-w*z)/2)+17*z,Math.max(22,(vp.clientHeight-h*z)/2));
+  const margin=vp.clientWidth<600?12:24;
+  positionView(Math.max(margin,(vp.clientWidth-w*z)/2)+17*z,Math.max(22,(vp.clientHeight-h*z)/2));
   showMapUpdates();
 }
 function reveal(b){
@@ -714,6 +816,7 @@ window.addEventListener('resize',()=>{if(mode==='map'&&board){
   stopDrag();
   if(board.width===vp.clientWidth&&board.height===vp.clientHeight)return;
   if(expanded){const old=expanded;collapseBody();fitAll(false);changeBody(old.n,true,false,old);framePath()}
+  else if((vp.clientWidth<600)!==(board.indent===60)){layoutSignatures();fitAll(!!board.overview);highlight()}
   else if(board.fit)fitAll(!!board.overview);
   else positionView(board.x-vp.scrollLeft,board.y-vp.scrollTop);
 }});
@@ -750,14 +853,21 @@ function prepare(file){
   });
   return {...file,rows,groups,edits};
 }
-const currentFile=()=>review.files[review.file];
+// File lists only need metadata. Prepare line pairs on the first visit.
+function currentFile(){
+  const file=review.files[review.file];
+  if(file.groups)return file;
+  return review.files[review.file]=prepare(file);
+}
 function selectSection(index){
+  review.matchSide=null;
   const f=currentFile();
   review.section=index;
   review.line=f.sections[index][0];
   review.group=Math.min(f.edits[index].first,f.groups.length-1);
 }
 function selectChange(index){
+  review.matchSide=null;
   review.line=null;
   review.group=index;
   review.section=sectionAt(currentFile(),currentFile().groups[index].start);
@@ -779,11 +889,11 @@ function refreshDiff(next){
       if(previous.seen)viewed.add(i);
       return previous.file;
     }
-    return prepare(file);
+    return file;
   });
   reviews.clear();sources.clear();fullReview=model=next;
   Object.assign(review,{files,file:index,viewed});reviews.set(model,review);
-  $('diffMode').querySelector('.fullCount').textContent=files.length+' files';
+  $('diffMode').querySelector('.fullCount').textContent=files.length+(files.length===1?' file':' files');
   $('filePosition').textContent=(index+1)+' / '+files.length;
   $('meta').replaceChildren(...[model.labels[0],svgArrow(),model.labels[1]]);
   for(const tag of $('sideNames').querySelectorAll('code')){
@@ -795,11 +905,11 @@ function refreshDiff(next){
 }
 function openDiff(force,side=1){
   if(!reviews.has(model)){
-    const files=model.diff.map(prepare);
+    const files=model.diff.slice();
     reviews.set(model,{files,file:0,group:0,source:-1,viewed:new Set()});
   }
   review=reviews.get(model);
-  const resume=review.resume;
+  const resume=force&&board?null:review.resume;
   review.resume=null;
   if(resume){
     review.source=selected;
@@ -813,7 +923,8 @@ function openDiff(force,side=1){
       else review.line=target;
     }
   }else if(force||review.source!==selected){
-    const ref=diffRef(selected);
+    // Direct entry starts at the first file. Only follow a selection made on the map.
+    const ref=board?diffRef(selected):null;
     review.source=selected;
     if(!ref){
       selectSection(0);
@@ -839,18 +950,27 @@ function openDiff(force,side=1){
 function drawFileList(){
   const list=$('changedFiles');list.replaceChildren();
   let plus=0,minus=0;
+  const counts=new Map();
+  for(const file of review.files){
+    const name=base(file.path);
+    counts.set(name,(counts.get(name)||0)+1);
+  }
   for(const [i,file] of review.files.entries()){
     plus+=file.added;minus+=file.removed;
     const button=el('button','fileItem');button.title=file.path;
     button.setAttribute('aria-label',file.path);
     const num=el('span','numstat');stats(num,file.added,file.removed);
     const type=fileKind(file);
-    button.append(el('span','fileKind '+type,type),el('span','baseName',base(file.path)),num);
+    const name=base(file.path),label=el('span','baseName',name);
+    if(counts.get(name)>1){
+      label.append(el('small','fileFolder',file.path.slice(0,-name.length)||'./'));
+    }
+    button.append(el('span','fileKind '+type,type),label,num);
     button.onclick=()=>goFile(i);
     list.append(button);
   }
   stats($('overallStats'),plus,minus);
-  $('fileCount').textContent=review.files.length+' files';
+  $('fileCount').textContent=review.files.length+(review.files.length===1?' file':' files');
   toggleList(listOpen);
 }
 function updateViewed(){
@@ -883,6 +1003,9 @@ function toggleList(on){
   $('toggleList').setAttribute('aria-expanded',String(on));
   if(on)bringFileIntoView();
 }
+window.matchMedia('(max-width:930px)').addEventListener('change',e=>{
+  if(e.matches&&listOpen)toggleList(false);
+});
 function goFile(i,last=false,edit=false){
   review.file=(i+review.files.length)%review.files.length;
   if(edit)selectChange(last?currentFile().groups.length-1:0);
@@ -933,15 +1056,25 @@ function lineWindow(view,table,file,side,unified){
     const n=Math.floor(view.scrollTop/LINE_HEIGHT),first=Math.max(0,n-16);
     const last=Math.min(entries.length,n+Math.ceil(view.clientHeight/LINE_HEIGHT)+16);
     if(first===start&&last===stop)return;
-    start=first;stop=last;
-    const fragment=document.createDocumentFragment();
-    for(let j=start;j<stop;j++){
-      const [index,i]=entries[j],line=makeLine(file.rows[index],index,i,unified);
-      if(anchors[index]===j&&index===view.selectedRow)line.classList.add('current');
-      fragment.append(line);
+    // Keep overlapping DOM rows and their syntax highlighting on small scrolls.
+    function range(from,to){
+      const fragment=document.createDocumentFragment();
+      for(let j=from;j<to;j++){
+        const [index,i]=entries[j],line=makeLine(file.rows[index],index,i,unified);
+        if(index===view.selectedRow&&view.topOf(index,review.matchSide)===j*LINE_HEIGHT)line.classList.add('current');
+        fragment.append(line);
+      }
+      return fragment;
     }
+    if(first>=stop||last<=start)canvas.replaceChildren(range(first,last));
+    else{
+      for(let j=start;j<first;j++)canvas.firstChild.remove();
+      for(let j=stop;j>last;j--)canvas.lastChild.remove();
+      if(first<start)canvas.prepend(range(first,start));
+      if(last>stop)canvas.append(range(stop,last));
+    }
+    start=first;stop=last;
     canvas.style.top=start*LINE_HEIGHT+'px';
-    canvas.replaceChildren(fragment);
   };
 }
 function makeLine(row,index,i,unified){
@@ -993,7 +1126,7 @@ function drawFile(){
     if(mode!=='diff'||!readers.includes(v))return;
     v.paintWindow();
     for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-v.scrollTop)>1)peer.scrollTop=v.scrollTop;
-    const y=v.scrollTop,here=v.topOf(v.selectedRow);
+    const y=v.scrollTop,here=v.topOf(v.selectedRow,review.matchSide);
     if(here>=y-4&&here<y+v.clientHeight-8)return;
     const next=rowAt(groupOffsets,y+v.clientHeight*.45);
     if(next!==review.group){selectChange(next);showPosition()}
@@ -1030,7 +1163,10 @@ function showPosition(){
   for(const v of readers){
     v.querySelector('.current')?.classList.remove('current');
     v.selectedRow=review.line??g.start;
-    v.querySelector('[data-line="'+v.selectedRow+'"]')?.classList.add('current');
+    const selector='[data-line="'+v.selectedRow+'"]';
+    const side=review.matchSide;
+    const match=side==null?null:v.querySelector(selector+'.'+columns[side]);
+    (match??v.querySelector(selector))?.classList.add('current');
   }
 }
 function moveToChange(){
@@ -1052,8 +1188,22 @@ $('nextUnread').onclick=()=>{
 };
 $('fileBack').onclick=()=>stepFile(-1);$('fileNext').onclick=()=>stepFile(1);
 $('hunkBack').onclick=()=>stepSection(-1);$('hunkNext').onclick=()=>stepSection(1);
-$('sideBySide').onclick=()=>{if(!splitView){splitView=true;drawFile()}};
-$('oneSide').onclick=()=>{if(splitView){splitView=false;drawFile()}};
+function changeLayout(split){
+  if(split===splitView)return;
+  const view=readers[0],top=view.scrollTop;
+  const [row,side]=view.atTop(top);
+  const offset=top-view.topOf(row,side);
+  const left=view.scrollLeft;
+  splitView=split;
+  drawFile();
+  const y=readers[0].topOf(row,side)+offset;
+  for(const reader of readers){
+    reader.scrollTo(left,y);
+    reader.paintWindow();
+  }
+}
+$('sideBySide').onclick=()=>changeLayout(true);
+$('oneSide').onclick=()=>changeLayout(false);
 
 
 function switchTo(next,force=false,side=1){
@@ -1070,6 +1220,7 @@ function switchTo(next,force=false,side=1){
   $('meta').replaceChildren(model.labels[0],svgArrow(),model.labels[1]);
   if(model.proposal)$('meta').textContent=(model.proposal.draft?'Local draft':'Proposal')+' · '+model.labels[0];
   if(map){
+    if(!model.proposal&&!sources.size)indexSources();
     visible=model.steps.map((_,i)=>i);
     // A double-click can target a different diff while a body stays open.
     if(expanded)selected=trace=expanded.n;
@@ -1124,13 +1275,139 @@ $('mapMode').onclick=()=>{
 };
 $('diffMode').onclick=()=>{if(mode!=='diff')switchTo('diff',!!expanded)};
 $('goCode').onclick=()=>switchTo('diff',true);
+
+function findItems(){
+  if(mode==='diff')return (review?.files??[]).map(({path},index)=>({index,label:path}));
+  return visible.map(index=>{
+    const ref=info(index);
+    const label=ref.method?ref.owner+'.'+ref.method:ref.versions[1].code;
+    const flow=routes[model.sections.findIndex(s=>s.start<=index&&index<s.end)];
+    const detail=ref.file+(model.automatic?'':' · '+flow.title);
+    return {index,label,detail};
+  });
+}
+function pointToMatch(item){
+  const current=$('matches').querySelector('[aria-selected=true]');
+  current?.setAttribute('aria-selected','false');
+  item.setAttribute('aria-selected','true');
+  $('findQuery').setAttribute('aria-activedescendant',item.id);
+  item.scrollIntoView({block:'nearest'});
+}
+// Native Find sees only the virtualized window. Search the complete line pairs.
+function textMatches(query,limit){
+  const hits=[];
+  if(!query)return hits;
+  const {rows}=currentFile();
+  for(let index=0;index<rows.length;index++){
+    const row=rows[index];
+    for(const side of [1,0]){
+      if(!side&&!row.changed)continue;
+      const text=row.text[side];
+      if(text===null)continue;
+      const at=text.toLowerCase().indexOf(query);
+      if(at<0)continue;
+      const start=Math.max(0,at-45),end=at+query.length+75;
+      const label=(start?'…':'')+text.slice(start,end).trim()+(end<text.length?'…':'');
+      const version=row.changed?(side?'After':'Before'):'Unchanged';
+      hits.push({index,side,label,detail:version+' · Line '+row.numbers[side]});
+      if(hits.length>limit)return hits;
+    }
+  }
+  return hits;
+}
+function revealMatch(index,side){
+  selectSection(sectionAt(currentFile(),index));
+  review.line=index;
+  review.matchSide=side;
+  if(innerWidth<=930)toggleList(false);
+  showPosition();
+  for(const v of readers){
+    v.scrollTop=Math.max(0,v.topOf(index,side)-v.clientHeight*.35);
+    v.paintWindow();
+  }
+  (readers[side]??readers[0]).focus({preventScroll:true});
+}
+function listMatches(){
+  const query=$('findQuery').value.trim().toLowerCase();
+  const text=mode==='diff'&&$('findText').checked,limit=40;
+  const hits=text?textMatches(query,limit):findItems().filter(v=>(v.label+' '+(v.detail||'')).toLowerCase().includes(query));
+  const list=$('matches');
+  list.replaceChildren();
+  $('findQuery').removeAttribute('aria-activedescendant');
+  for(const {index,label,detail,side} of hits.slice(0,limit)){
+    const node=el('div','match');
+    node.id='match-'+list.childElementCount;
+    node.setAttribute('role','option');
+    node.setAttribute('aria-selected','false');
+    node.append(el('span','',label));
+    if(detail)node.append(el('small','',detail));
+    node.onclick=()=>{
+      $('findDialog').close();
+      if(mode==='map')choose(index,true);
+      else if(text)revealMatch(index,side);
+      else goFile(index);
+    };
+    list.append(node);
+  }
+  if(hits.length)pointToMatch(list.firstElementChild);
+  $('matchCount').textContent=text&&!query?'Search both versions, including unchanged lines':
+    text&&hits.length>limit?'First '+limit+' matches · Type to narrow':hits.length>limit?'First '+limit+' of '+hits.length+' · Type to narrow':
+    hits.length===1?'1 match':hits.length?hits.length+' matches':'No matches';
+}
+function updateFind(){
+  const text=mode==='diff'&&$('findText').checked;
+  $('findTitle').textContent=text?base(currentFile().path):mode==='diff'?'Find a changed file':'Find a mapped function';
+  $('findQuery').placeholder=text?'Search before and after':mode==='diff'?'File name or path':'Function, file or flow';
+  listMatches();
+  $('findQuery').focus();
+}
+function openFind(text){
+  clearMatches();
+  $('findScope').hidden=mode!=='diff'||!review||!!currentFile().note;
+  $(text?'findText':'findFiles').checked=true;
+  $('findDialog').showModal();
+  syncPulse();
+  updateFind();
+}
+$('findScope').onchange=updateFind;
+$('findBtn').onclick=()=>openFind(false);
+$('findQuery').oninput=listMatches;
+$('findQuery').onkeydown=e=>{
+  const hit=$('matches').querySelector('[aria-selected=true]');
+  if(e.key==='Escape'){e.preventDefault();$('findDialog').close();return}
+  if(!hit)return;
+  if(e.key==='Enter'){e.preventDefault();hit.click();return}
+  if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;
+  e.preventDefault();
+  pointToMatch(e.key==='ArrowDown'?hit.nextElementSibling||$('matches').firstElementChild:
+    hit.previousElementSibling||$('matches').lastElementChild);
+};
+function clearMatches(){
+  $('findQuery').value='';
+  $('findQuery').removeAttribute('aria-activedescendant');
+  $('matches').replaceChildren();
+}
+// A queued close event from the last search can arrive after a quick reopen.
+$('findDialog').onclose=()=>{if(!$('findDialog').open)clearMatches()};
 $('aboutBtn').onclick=()=>{
+  $('helpTitle').textContent=mode==='diff'?'Full-file diff':'Signature map';
+  $('mapHelp').hidden=mode!=='map';
+  $('diffHelp').hidden=mode!=='diff';
+  $('scope').hidden=!!model.proposal;
   $('scope').textContent=model.labels.join(' → ')+'. Diff includes whole changed text files. Unchanged files contribute only selected functions.';
   $('about').showModal();
   syncPulse();
 };
 document.addEventListener('keydown',e=>{
-  if(!model||e.defaultPrevented||$('about').open||$('inputDialog').open||e.ctrlKey||e.metaKey||e.altKey)return;
+  if(!model||e.defaultPrevented||document.querySelector('dialog[open]')||e.altKey)return;
+  if(e.ctrlKey||e.metaKey){
+    if(!e.shiftKey&&e.key.toLowerCase()==='f'&&mode==='diff'&&review&&!currentFile().note){
+      e.preventDefault();
+      openFind(true);
+    }
+    return;
+  }
+  if(e.key==='/'){e.preventDefault();$('findBtn').click();return}
   if(mode==='map'){
     const k=e.key;
     if(k==='Escape'){clearTrace();return}
@@ -1159,7 +1436,7 @@ document.addEventListener('keydown',e=>{
     const action={arrowup:()=>e.shiftKey?stepChange(-1):stepSection(-1),arrowdown:()=>e.shiftKey?stepChange(1):stepSection(1),
       arrowleft:()=>stepFile(-1),arrowright:()=>stepFile(1),pageup:()=>pageDiff(-1),pagedown:()=>pageDiff(1),
       j:()=>stepChange(1),k:()=>stepChange(-1),'[':()=>stepFile(-1),']':()=>stepFile(1),v:markFile,
-      escape:()=>{if(innerWidth<=930&&!$('fileList').hidden)toggleList(false);else if(routes.length)switchTo('map')}}[e.key.toLowerCase()];
+      escape:()=>{if(innerWidth<=930&&!$('fileList').hidden)toggleList(false);}}[e.key.toLowerCase()];
     if(action){e.preventDefault();action()}
   }
 });
@@ -1168,8 +1445,19 @@ function releaseReview(){
   stopDrag();clearTimeout(clickTimer);
   $('mapMode').classList.remove('hasUpdates');
   $('mapMode').title='Signature map';
+  if($('coverageDialog').open)$('coverageDialog').close();
+  $('coverageQuery').value='';
+  $('coverage').textContent='';
+  $('lostPath').hidden=true;
   if($('about').open)$('about').close();
   if($('inputDialog').open)$('inputDialog').close();
+  if($('copyDialog').open)$('copyDialog').close();
+  if($('findDialog').open)$('findDialog').close();
+  clearMatches();
+  $('copyChanges').hidden=true;
+  $('copyChanges').textContent='Copy changes';
+  $('copyText').value='';
+  $('planFields').replaceChildren();
   $('planText').value='';$('formError').textContent='';
   for(const id of ['nodes','edges','changedFiles','diffPanes','sideNames','traceNote',
                    'scope','fileName','question','activeNode','fileRange','meta'])$(id).replaceChildren();
@@ -1222,7 +1510,7 @@ function captureReview(){
   }
   return saved;
 }
-function loadReview(next,saved=null){
+function loadReview(next,saved=null,requestedView=null){
   releaseReview();
   if(next.proposal)Object.assign(next,proposalMap(next.proposal,next.proposal.text));
   fullReview=next;
@@ -1237,23 +1525,29 @@ function loadReview(next,saved=null){
     'Signature map. Up and down select changed signatures. Enter opens the diff.');
   $('afterKey').textContent=model.proposal?'Proposed':'After';
   $('beforeKey').textContent=model.proposal?'Current':'Before';
-  if(!model.proposal&&routes.length)indexSources();
+
+  $('mapMode').hidden=!routes.length;
   $('mapMode').disabled=!routes.length;
   splitView=saved?.splitView??false;listOpen=saved?.listOpen??true;
   if(saved&&model.diff.length){
     const seen=new Set();
     const index=model.diff.findIndex(f=>f.path===saved.diff?.path);
     model.diff.forEach((f,i)=>{if(saved.viewed.has(f.path)&&saved.viewed.get(f.path)===f.version)seen.add(i)});
-    reviews.set(model,{files:model.diff.map(prepare),file:0,group:0,source:-1,viewed:seen,
+    reviews.set(model,{files:model.diff.slice(),file:0,group:0,source:-1,viewed:seen,
       resume:index<0||routes.length&&saved.diff?.fromMap?null:{...saved.diff,index}});
   }
   if(!routes.length){switchTo('diff',true);return}
-  setMap(saved?.mode==='diff'?'diff':'map');
+  const start=model.proposal?'map':requestedView||saved?.mode||'diff';
+  setMap(start);
+  if(start==='diff')return;
   // A save can insert a group or move a function. Restore by identity.
   if(saved?.map?.key){
     const old=saved.map;
     let index=model.steps.findIndex(([,k,focus])=>model.refs[k].key===old.key&&info(focus).key===old.focusKey);
-    if(index<0)index=model.steps.findIndex(([,k])=>model.refs[k].key===old.key);
+    if(index<0){
+      $('lostPath').hidden=!old.trace;
+      index=model.steps.findIndex(([,k])=>model.refs[k].key===old.key);
+    }
     if(index<0)saved.map=null;
     else{
       old.selected=index;

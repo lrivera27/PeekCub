@@ -60,6 +60,28 @@ class FullReviewTests(DashboardCase):
             page.goto(self.preview.as_uri())
             expect(page.locator("#fileList")).to_be_visible()
             expect(page.locator("#toggleList")).to_have_attribute("aria-expanded", "true")
+            # Reuse the visible lines on a small scroll, even deep in an unchanged gap.
+            reader = page.locator(".reader").first
+            reader.evaluate("v=>v.scrollTop=19*5000+3")
+            anchor = page.locator('.sourceLine[data-line="5005"]').first
+            expect(anchor).to_be_visible()
+            original = anchor.element_handle()
+            first = reader.locator(".sourceLine").first.get_attribute("data-line")
+            reader.evaluate("v=>v.scrollTop+=19")
+            expect(reader.locator(".sourceLine").first).not_to_have_attribute("data-line", first)
+            self.assertTrue(original.evaluate("node=>node.isConnected"))
+            anchor_y = anchor.bounding_box()["y"]
+            for layout in ("sideBySide", "oneSide"):
+                page.locator("#"+layout).click()
+                self.assertAlmostEqual(anchor.bounding_box()["y"], anchor_y, delta=1)
+                expect(anchor).to_be_visible()
+            for query, text in (("value17321", "value17321"), ("value19989", "value19989"),
+                                ("middle insertion", "middle insertion")):
+                page.keyboard.press("Control+f")
+                page.locator("#findQuery").fill(query)
+                page.keyboard.press("Enter")
+                expect(reader.locator(".current")).to_contain_text(text)
+            page.locator(".fileItem").first.click()
             page.locator("#hideTests").check()
             self.assertEqual(page.locator(".fileItem").count(), 2)
             self.assertFalse(page.get_by_role("button", name="OrderTests.cs", exact=True).count())
@@ -85,13 +107,13 @@ class FullReviewTests(DashboardCase):
             self.assertEqual(errors, [])
             # Exercise the actual live dashboard as well as the standalone file.
             self.reg.register(self.repo, "HEAD~", live_map=True)
+            self.file("Big.cs", "\n".join(self.old) + "\n")
             server = Dashboard(self.reg, port=0)
             thread = Thread(target=server.run)
             thread.start()
             try:
                 page.goto(server.origin + "/#" + server.token)
                 page.locator(".watchOpen").click()
-                page.locator("#diffMode").click()
                 expect(page.locator("#fileName")).to_have_text("Big.cs")
                 page.locator("#hunkNext").click()
                 expect(page.locator("#diffPanes")).to_contain_text("middle insertion")
@@ -101,6 +123,7 @@ class FullReviewTests(DashboardCase):
                 thread.join(timeout=4)
                 server.server_close()
 
+            self.file("Big.cs", "\n".join(self.new) + "\n")
             # Test-only changes have a recoverable empty state in the viewer.
             self.file("OrderTests.cs", "class FinalTest {}\n")
             self.commit("Only unit tests")
@@ -128,6 +151,8 @@ class FullReviewTests(DashboardCase):
             subprocess.run([sys.executable, "-I", "-S", "-B", str(CLI), "HEAD~", "--map"],
                            cwd=self.repo, input=json.dumps(outline).encode(), capture_output=True, check=True)
             page.reload()
+            expect(page.locator("#diff")).to_be_visible()
+            page.locator("#mapMode").click()
             expect(page.locator(".plot")).to_have_count(2)
             page.locator("#hideTests").check()
             expect(page.locator(".plot")).to_have_count(1)
@@ -137,7 +162,7 @@ class FullReviewTests(DashboardCase):
             self.assertEqual(errors, [])
             browser.close()
 
-    def test_browser_opens_centered_map_and_open_file_list(self):
+    def test_browser_opens_live_diff_and_open_file_list(self):
         try:
             from playwright.sync_api import expect, sync_playwright
         except ImportError:
@@ -169,39 +194,10 @@ class FullReviewTests(DashboardCase):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(server.origin + "/#" + server.token)
                 page.locator(".watchOpen").click()
-                expect(page.locator(".plot")).to_have_count(12)
-                zoom = int(page.locator("#percent").text_content().rstrip("%"))
-                self.assertLess(zoom, 85)
-                # Every node must fit. The graph's visible bounds should be
-                # centered horizontally and vertically, not its selected node.
-                bounds = page.evaluate("""() => {
-                    const viewport = document.querySelector('#viewport').getBoundingClientRect();
-                    const nodes = [...document.querySelectorAll('.plot,.mapHeading')]
-                        .map(e=>e.getBoundingClientRect());
-                    return [
-                        Math.min(...nodes.map(r=>r.left))-viewport.left,
-                        viewport.right-Math.max(...nodes.map(r=>r.right)),
-                        Math.min(...nodes.map(r=>r.top))-viewport.top,
-                        viewport.bottom-Math.max(...nodes.map(r=>r.bottom))
-                    ];
-                }""")
-                self.assertTrue(all(side >= 0 for side in bounds), bounds)
-                self.assertAlmostEqual(bounds[0], bounds[1], delta=20)
-                self.assertAlmostEqual(bounds[2], bounds[3], delta=20)
-
-                page.locator("#plus").click()
-                zoomed = page.locator("#percent").text_content()
-                self.assertNotEqual(zoomed, str(zoom)+"%")
-                self.file("wide.py", changed.replace(": bytes", ": tuple"))
-                expect(page.locator(".plot").first).to_contain_text("tuple", timeout=12000)
-                expect(page.locator("#percent")).to_have_text(zoomed)
-
-                page.locator("#diffMode").click()
+                expect(page.locator("#diff")).to_be_visible()
+                expect(page.locator("#mapMode")).to_be_hidden()
                 expect(page.locator("#fileList")).to_be_visible()
                 page.locator("#toggleList").click()
-                expect(page.locator("#fileList")).to_be_hidden()
-                page.locator("#mapMode").click()
-                page.locator("#diffMode").click()
                 expect(page.locator("#fileList")).to_be_hidden()
                 self.file("wide.py", changed.replace(": bytes", ": bool"))
                 expect(page.locator("#diffPanes")).to_contain_text("bool", timeout=12000)

@@ -1,30 +1,182 @@
-<section id="dashboard" aria-label="Live reviews">
-  <div class="watchBar">
-    <h1><svg viewBox="0 0 32 30" class="cub" aria-hidden="true"><path d="M5 13C-3 8 3-3 10 6Q16 3 22 6C29-3 35 8 27 13C32 24 24 27 16 27S0 24 5 13Z"/><path d="M10 14h.1M22 14h.1M14 19h4l-2 1v2"/></svg>PeekCub</h1>
-    <span class="liveState" id="status" role="status">Connecting</span>
-    <button id="stopServer" type="button" title="Stop this local session and keep registrations">Stop server</button>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-__HASH__'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>PeekCub · Worktrees</title>
+<link rel="icon" href="__LOGO__">
+<style>__CSS__</style>
+</head>
+<body data-mode="home">
+<header id="appBar">
+  <div class="identity"><img src="__LOGO__" alt=""><strong>PeekCub</strong></div>
+  <nav id="browseNav" aria-label="Browse" hidden>
+    <button id="browseRepos" aria-pressed="true"><i data-icon="repo"></i><span>Repositories</span></button>
+    <button id="browseAll" aria-pressed="false"><i data-icon="branch"></i><span>All worktrees</span></button>
+  </nav>
+  <div id="liveBar">
+    <button type="button" id="backHome" title="Worktrees (Esc)" aria-label="Back to worktrees"><i data-icon="back"></i><span>Worktrees</span></button>
+    <span class="crumb">/</span>
+    <b id="liveName"></b><span id="liveBranch"></span>
+    <select id="compare" hidden aria-label="Compare changes" title="Choose a read-only Git comparison">
+      <option value="saved">All changes</option>
+      <option value="staged">Staged</option>
+      <option value="unstaged">Unstaged</option>
+    </select>
   </div>
+  <div class="utilities">
+    <span id="status" role="status" data-state="checking">Connecting</span>
+    <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
+    <button id="theme" class="tool" title="Switch color theme" aria-label="Switch color theme"><i data-icon="sun"></i></button>
+    <button id="aboutBtn" class="tool" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><i data-icon="keys"></i></button>
+    <button id="stopServer" class="tool" title="Stop PeekCub" aria-label="Stop server"><i data-icon="power"></i></button>
+  </div>
+</header>
+<p id="preferenceNotice" role="status" hidden></p>
+<section id="dashboard" aria-labelledby="listTitle">
   <div class="watchContent">
     <div class="watchHeading">
-      <h2>Reviews<span id="total"></span></h2>
-      <span id="checked"></span>
-    </div>
-    <div id="watchList"></div>
-    <div id="emptyPanel" hidden>
-      <h3>No reviews yet</h3>
-      <p>Ask your agent to track a worktree with PeekCub, or run this from a checkout.</p>
-      <code>python -I -S -B "&lt;skill&gt;/scripts/dashboard.py" add --live-map --title "Validate orders before saving"</code>
+      <div class="listTitleBlock">
+        <button id="backRepos" class="tool" title="Back to repositories (Esc)" aria-label="Back to repositories" hidden><i data-icon="back"></i></button>
+        <div class="listCaption">
+          <h1><span id="listTitle">Repositories</span> <span id="total" role="status"></span></h1>
+          <span id="projectPath" hidden></span>
+        </div>
+      </div>
+      <div class="treeControls">
+        <label id="searchBox">
+          <i data-icon="search"></i>
+          <input type="search" id="searchReviews" placeholder="Search commits, branches, repos or paths" aria-label="Search commits, branches, repos or paths" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </label>
+        <label id="cleanFilter" hidden title="Hide worktrees confirmed to have no changes">
+          <input id="hideClean" type="checkbox" checked aria-controls="watchList"> Hide clean
+        </label>
+        <label class="sort" id="worktreeSort" hidden><i data-icon="sort"></i>
+          <select id="treeSort" aria-label="Sort worktrees">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="commit">Latest commit</option>
+            <option value="repo">Repository A–Z</option>
+          </select><i data-icon="down"></i>
+        </label>
+        <button id="openRepo" hidden title="Choose a local Git repository or worktree for this session (Ctrl+O)" aria-label="Open repository folder" aria-keyshortcuts="Control+O"><i data-icon="folder"></i><span>Open folder</span></button>
+      </div>
     </div>
     <p id="watchNotice" role="status"></p>
-    <div id="watchLegend">Proposals show planned calls. Worktrees include saved edits and named new files. Branches follow commits. × dismisses a row.</div>
+    <div id="repoList" aria-label="Repositories" hidden></div>
+    <div class="watchTable" id="watchTable">
+      <div id="tableHead" class="treeColumns"><span>Latest commit · Worktree</span><span>Changes</span><span id="dateCaption">Created</span><span></span></div>
+      <div id="watchList"></div>
+      <div id="noTrees" class="nothing" hidden>
+        <i data-icon="folder"></i><h2>No worktrees found</h2>
+        <p>Start PeekCub inside a checkout or pass a local repository folder to the launcher.</p>
+      </div>
+      <div id="noResults" class="nothing" hidden>
+        <i id="emptyIcon" data-icon="search"></i>
+        <h2 id="emptyReason"></h2>
+        <div><button id="showClean" hidden>Show clean worktrees</button><button id="clearSearch" hidden>Clear search</button></div>
+      </div>
+      <div class="pending" id="discovering"><i data-icon="refresh"></i>Finding local worktrees…</div>
+    </div>
+    <div id="watchLegend" hidden>
+      <span><i data-icon="branch"></i><span id="legendText">Saved changes against HEAD</span></span>
+      <span id="checked"></span>
+    </div>
   </div>
 </section>
-<div id="liveBar">
-  <button type="button" id="backHome">← Reviews</button>
-  <span id="liveName"></span>
-  <span id="liveDetail" role="status"></span>
-</div>
-<section id="waitingPanel" role="status">
-  <h2>Waiting for saved changes</h2>
-  <p>The diff and any inferred calls will appear here when changes arrive.</p>
+<main id="diff" hidden>
+  <div id="fileArea">
+    <aside id="fileList" aria-label="Changed files">
+      <div class="listHeading"><h2>Changes <span id="fileCount"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
+      <div class="fileOptions">
+        <label class="fileQuery"><i data-icon="search"></i><input id="fileQuery" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/"><kbd>/</kbd></label>
+        <button class="tool" id="groupFiles" title="Group files by folder" aria-label="Group files by folder" aria-pressed="true"><i data-icon="tree"></i></button>
+      </div>
+      <div id="changedFiles"></div>
+      <div id="progress">
+        <div><span id="viewCount"></span><button id="nextUnread">Next unviewed <i data-icon="right"></i></button></div>
+        <progress id="viewProgress" max="1" value="0" aria-label="Files reviewed"></progress>
+      </div>
+    </aside>
+    <div id="resizeFiles" role="separator" aria-label="Resize changed files" aria-orientation="vertical" tabindex="0" aria-valuemin="196" aria-valuemax="520" aria-valuenow="282"></div>
+    <section id="fileContent" aria-label="Full file diff">
+      <div id="fileBar">
+        <div class="fileActions">
+          <button id="toggleList" class="tool" title="Toggle changed files (B)" aria-label="Toggle changed files" aria-expanded="true" aria-controls="fileList"><i data-icon="sidebar"></i></button>
+          <button id="fileBack" class="tool" aria-label="Previous file" title="Previous file (←)"><i data-icon="left"></i></button>
+          <button id="fileNext" class="tool" aria-label="Next file" title="Next file (→)"><i data-icon="right"></i></button>
+        </div>
+        <div class="fileTitle"><h2 id="fileName"></h2><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
+        <span id="fileStats" class="numstat"></span>
+        <div class="rightTools">
+          <button id="viewFlag" class="smallButton" title="Mark this file viewed (V)" aria-pressed="false"><i data-icon="check"></i><span>Viewed</span></button>
+          <div class="diffStyle" role="group" aria-label="Layout">
+            <button id="oneSide" aria-pressed="true" title="Inline diff"><i data-icon="inline"></i>Inline</button>
+            <button id="sideBySide" aria-pressed="false" title="Side by side"><i data-icon="split"></i>Split</button>
+          </div>
+          <button id="findBtn" class="tool" aria-label="Find text in this file" title="Find in this file (Ctrl+F)"><i data-icon="search"></i></button>
+        </div>
+      </div>
+      <div id="diffTools">
+        <div id="meta"></div>
+        <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i></button>
+        <label id="testFilter"><input type="checkbox" id="hideTests"> Hide tests</label>
+        <div class="changeButtons">
+          <button id="hunkBack" class="tool" aria-label="Previous change" title="Previous change (↑)"><i data-icon="up"></i></button>
+          <button id="hunkPosition" aria-haspopup="dialog" title="Jump to a change"></button>
+          <button id="hunkNext" class="tool" aria-label="Next change" title="Next change (↓)"><i data-icon="down"></i></button>
+        </div>
+      </div>
+      <div id="findBar" role="search" hidden>
+        <div class="searchField"><i data-icon="search"></i><input id="findQuery" aria-label="Find text" type="text" placeholder="Find in file" autocomplete="off" spellcheck="false"><span id="matchCount" role="status"></span></div>
+        <button id="matchCase" class="tool" title="Case sensitive" aria-label="Case sensitive" aria-pressed="false">Aa</button>
+        <button id="matchBack" class="tool" title="Previous match (Shift+Enter)" aria-label="Previous match"><i data-icon="up"></i></button>
+        <button id="matchNext" class="tool" title="Next match (Enter)" aria-label="Next match"><i data-icon="down"></i></button>
+        <button id="closeFind" class="tool" title="Close (Esc)" aria-label="Close search"><i data-icon="close"></i></button>
+      </div>
+      <div id="sideNames"></div>
+      <div id="sheet">
+        <div id="diffPanes"></div>
+        <div id="rail" aria-hidden="true"><canvas></canvas><div id="windowThumb"></div></div>
+        <div id="railTip" hidden></div>
+      </div>
+      <div id="emptyDiff" class="nothing" hidden><i data-icon="folder"></i><h2>All changed files are hidden</h2><button id="showTests">Show test files</button></div>
+      <footer id="diffStatus">
+        <span id="filePosition"></span>
+        <button id="fileRange" title="Go to line (Ctrl+G)"></button>
+        <span id="ending"></span>
+        <span id="liveDetail" role="status"></span>
+      </footer>
+    </section>
+  </div>
+</main>
+<section id="waitingPanel" class="nothing" role="status" hidden>
+  <i data-icon="checkCircle"></i><h2>Opening diff…</h2><p id="waitingStatus">Reading saved changes</p>
 </section>
+<dialog id="jumpDialog" aria-labelledby="jumpTitle">
+  <div class="dialogHead"><h2 id="jumpTitle">Jump to a change</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <div class="jumpSearch"><input id="jumpNumber" type="text" inputmode="numeric" autocomplete="off" placeholder="Line number" aria-label="Line number"><select id="jumpSide" aria-label="Version"><option value="1">After</option><option value="0">Before</option></select><button id="jumpGo">Go</button></div>
+  <p id="jumpNotice" role="status"></p><div id="jumpList"></div>
+</dialog>
+<dialog id="about" aria-labelledby="keyTitle">
+  <div class="dialogHead"><h2 id="keyTitle">Keyboard shortcuts</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <div class="shortcuts">
+    <div><span>Search repositories, worktrees or files</span><kbd>/</kbd></div>
+    <div id="openKey" hidden><span>Open repository from worktrees</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
+    <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
+    <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
+    <div><span>Find in file</span><kbd>Ctrl</kbd><kbd>F</kbd></div>
+    <div><span>Next / previous match</span><kbd>Enter</kbd><kbd>Shift + Enter</kbd></div>
+    <div><span>Go to line</span><kbd>Ctrl</kbd><kbd>G</kbd></div>
+    <div><span>Toggle the file sidebar</span><kbd>B</kbd></div>
+    <div><span>Switch Inline / Split</span><kbd>S</kbd></div>
+    <div><span>Wrap long lines</span><kbd>W</kbd></div>
+    <div><span>Mark file viewed</span><kbd>V</kbd></div>
+    <div><span>Refresh</span><kbd>R</kbd></div>
+    <div><span>Close panel or go back</span><kbd>Esc</kbd></div>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>__JS__</script>
+</body></html>

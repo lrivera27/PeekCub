@@ -37,6 +37,110 @@ def names(model):
 
 
 class LiveMapTests(DashboardCase):
+    def test_cross_file_calls_follow_imports_in_source_order_without_an_outline(self):
+        self.file("orders.py", "def checkout():\n    pass\n\ndef cancel():\n    pass\n")
+        self.file("ledger.py", "def write():\n    pass\n\ndef refund():\n    pass\n")
+        self.file("pricing.py", "def total():\n    pass\n")
+        self.commit("Before checkout")
+        row = self.reg.register(self.repo, live_map=True)
+        self.file("orders.py", "from pricing import total\nimport ledger as store\n"
+                  "def checkout():\n    validate()\n    amount = total()\n    store.write(amount)\n"
+                  "def validate():\n    return True\ndef cancel():\n    store.refund(1)\n")
+        self.file("ledger.py", "def write(amount):\n    return amount\ndef refund(n):\n    return -n\n")
+        self.file("pricing.py", "def total():\n    return 10\n")
+        view = scan(row, detail=True)["model"]
+        self.assertEqual(names(view), ["checkout", "validate", "total", "write", "cancel", "refund"])
+        self.assertEqual([route["steps"] for route in view["routes"]],
+                         [[[-1,"0"], [0,"1"], [0,"2"], [0,"3"]], [[-1,"4"], [0,"5"]]])
+        self.assertEqual(view["context"], [])
+        self.assertTrue(view["automatic"])
+
+    def test_cross_file_receivers_need_unambiguous_evidence(self):
+        row = self.reg.register(self.repo, live_map=True)
+        self.file("util.py", "def normalize(x):\n    return x\n")
+        for source in ("def run():\n    normalize(1)", "def run():\n    util.normalize(1)",
+                       "import util\ndef run(util):\n    util.normalize(1)",
+                       "from util import normalize\nnormalize = custom\ndef run():\n    normalize(1)",
+                       "import util\ndef run():\n    util.normalize(1)\n    util.normalize(2)",
+                       "import util\ndef run():\n    return 'util.normalize(1)'"):
+            with self.subTest(source=source):
+                self.file("math.py", source+"\n")
+                view = scan(row, detail=True)["model"]
+                self.assertEqual(len(view["routes"]), 2)
+        self.file("math.py", "import util\ndef run():\n    util.normalize(1)\n")
+        self.assertEqual(len(scan(row, detail=True)["model"]["routes"]), 1)
+        (self.repo / "other").mkdir()
+        self.file("other/util.py", "def normalize(x):\n    return 0\n")
+        row = self.reg.register(self.repo, include=["other/util.py"])
+        self.assertEqual(len(scan(row, detail=True)["model"]["routes"]), 3)
+
+    def test_cross_file_typed_receiver_and_cycle_are_bounded(self):
+        self.file("Order.cs", "class Order(Audit audit) {\n    void Save() {\n        audit.Log();\n    }\n}\n")
+        self.file("Audit.cs", "class Audit {\n    void Log() {\n        Write();\n    }\n}\n")
+        row = self.reg.register(self.repo, live_map=True, include=["Order.cs","Audit.cs"])
+        model = scan(row, detail=True)["model"]
+        self.assertEqual(names(model), ["Save", "Log"])
+        self.assertEqual(len(model["routes"]), 1)
+        self.file("Audit.cs", "class Audit(Order order) {\n    void Log() {\n        order.Save();\n    }\n}\n")
+        model = scan(row, detail=True)["model"]
+        self.assertCountEqual(names(model), ["Save", "Log"])
+        self.assertEqual(len(model["routes"]), 1)
+
+    def test_static_module_imports_match_the_exact_changed_file(self):
+        (self.repo / "lib").mkdir()
+        self.file("lib/price.ts", "export function total() {\n    return 10;\n}\n")
+        self.file("price.ts", "export function total() {\n    return 20;\n}\n")
+        row = self.reg.register(self.repo, live_map=True, include=["app.ts", "price.ts", "lib/price.ts"])
+        for prefix, arg, call, linked in [
+            ('import { total } from "./lib/price";', '', 'total()', True),
+            ("import * as prices from './lib/price.ts';", '', 'prices.total()', True),
+            ("import * as prices from './lib/price.ts';", 'prices', 'prices.total()', False),
+            ('import { total } from "other/price";', '', 'total()', False),
+            ('import { total } from "./missing/price";', '', 'total()', False),
+            ('import { total } from "./lib/price";', 'total', 'total()', False),
+            ('/*\nimport { total } from "./lib/price";\n*/', '', 'total()', False),
+        ]:
+            with self.subTest(prefix=prefix, arg=arg):
+                self.file("app.ts", prefix+"\nfunction run("+arg+") {\n    return "+call+";\n}\n")
+                view = scan(row, detail=True)["model"]
+                self.assertEqual(len(view["routes"]), 2 if linked else 3)
+                if linked:
+                    self.assertEqual(view["refs"]["1"]["file"], "lib/price.ts")
+
+    def test_local_and_imported_calls_on_one_line_keep_source_order(self):
+        self.file("view.tsx", "import { write } from './store';\nimport { total } from './bill';\n"
+                  "function save() {\n  write(); verify(); total();\n}\nfunction verify() {\n  return true;\n}\n")
+        self.file("store.ts", "export function write() {\n  return true;\n}\n")
+        self.file("bill.ts", "export function total() {\n  return 1;\n}\n")
+        row = self.reg.register(self.repo, live_map=True, include=["view.tsx", "store.ts", "bill.ts"])
+        view = scan(row, detail=True)["model"]
+        self.assertEqual(names(view), ["save", "write", "verify", "total"])
+        self.assertEqual(len(view["routes"]), 1)
+
+    def test_busy_first_file_does_not_spend_the_entire_map_budget(self):
+        self.file("math.py", "".join(f"def f{i}():\n    return {i}\n" for i in range(70)))
+        self.file("util.py", "def normalize(x):\n    return x\n")
+        row = self.reg.register(self.repo, live_map=True)
+        model = scan(row, detail=True)["model"]
+        self.assertEqual(len(model["refs"]), 64)
+        self.assertIn("normalize", names(model))
+        self.assertTrue(model["limited"])
+        self.assertEqual(len(model["diff"]), 2)
+
+    def test_limited_tree_always_keeps_the_changed_method_before_context(self):
+        paths = [f"group{i}.py" for i in range(20)]
+        for path in paths:
+            self.file(path, "def caller():\n    return child()\n\ndef child():\n    return 1\n")
+        self.commit("Shared context")
+        for path in paths:
+            self.file(path, "def run():\n    pass\n\ndef more():\n    pass\n"
+                      "def caller():\n    return child()\n\ndef child():\n    return 2\n")
+        row = self.reg.register(self.repo, live_map=True)
+        model = scan(row, detail=True)["model"]
+        self.assertEqual({r["file"] for r in model["refs"].values() if not r["context"]}, set(paths))
+        self.assertEqual(names(model).count("child"), 20)
+        self.assertEqual(len(model["refs"]), 64)
+
     def begin(self):
         self.file("math.py", OLD)
         self.commit("Starting point")
