@@ -10,11 +10,12 @@ function text(node,value){
   if(node.textContent!==value)node.textContent=value;
 }
 const glyphs={
+  menu:'M3 6h18M3 12h18M3 18h18',
+  jump:'M5 4v9a3 3 0 0 0 3 3h13m-5-5 5 5-5 5',
   graph:'M6 2v4m0 4v5m0 4v3M6 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4M6 15a2 2 0 1 0 0 4 2 2 0 1 0 0-4M8 17c8 0 10-2 10-7m0-4V2m0 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4',
   layers:'m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5',
   plus:'M12 5v14M5 12h14',
   addStory:'M5 20V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15l-7-4zM9 9h6m-3-3v6',
-  more:'M5 12h.1M12 12h.1M19 12h.1',
   back:'M19 12H4m7-7-7 7 7 7',
   left:'m15 5-7 7 7 7', right:'m9 5 7 7-7 7', up:'m5 15 7-7 7 7', down:'m5 9 7 7 7-7',
   search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Zm-2 5 5 5',
@@ -88,7 +89,7 @@ function theme(mode){
   document.documentElement.dataset.theme=mode;
   const light=mode==='light';
   setIcon($('theme').firstElementChild,light?'moon':'sun');
-  $('theme').title=light?'Switch to dark theme':'Switch to light theme';
+  text($('theme').lastElementChild,light?'Use dark theme':'Use light theme');
 }
 let toastTimer;
 function notify(message){
@@ -103,10 +104,78 @@ function setMode(mode){
   $('waitingPanel').hidden=mode!=='waiting';
 }
 function waiting(title,info,kind='refresh'){
-  text($('waitingPanel').querySelector('h2'),title);
+  text($('waitingPanel').querySelector('h1'),title);
   setIcon($('waitingPanel').querySelector('i'),kind);
   text($('waitingStatus'),info);
   setMode('waiting');
+}
+
+// Menu commands use the same controls as the toolbar and keyboard shortcuts.
+// Restore focus before dispatch so dialogs return to a visible button.
+function applicationMenu(){
+  const trigger=$('menuButton'),menu=$('appMenu');
+  const commands={menuOpen:'openRepo',menuFind:'findBtn',menuJump:'fileRange',
+    menuCopy:'copyPath',menuNext:'nextUnread',menuUpdate:'updateBtn'};
+  for(const [id,target] of Object.entries(commands))$(id).onclick=()=>$(target).click();
+  const items=()=>Array.from(menu.querySelectorAll('button:not([hidden]):not(:disabled)'));
+  function open(last=false){
+    const home=document.body.dataset.mode==='home';
+    const reading=!$('diff').hidden&&!$('fileBar').hidden;
+    $('menuOpen').hidden=!home||$('openRepo').hidden||$('openRepo').disabled;
+    $('menuCopy').hidden=!reading;
+    $('menuFind').hidden=!reading||$('findBtn').disabled;
+    $('menuJump').hidden=!reading||$('fileRange').disabled;
+    $('menuNext').hidden=!reading||$('nextUnread').disabled;
+    $('menuDivider').hidden=$('menuOpen').hidden&&!reading;
+    $('stopDivider').hidden=$('stopServer').hidden=!home||$('stopServer').disabled;
+    menu.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    items().at(last?-1:0)?.focus();
+  }
+  function close(restore=false){
+    if(menu.hidden)return;
+    menu.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    if(restore)trigger.focus({preventScroll:true});
+  }
+  trigger.onclick=()=>menu.hidden?open():close(true);
+  trigger.onkeydown=e=>{
+    if(!['ArrowUp','ArrowDown'].includes(e.key))return;
+    e.preventDefault();
+    open(e.key==='ArrowUp');
+  };
+  menu.onkeydown=e=>{
+    e.stopPropagation();
+    if(e.key==='Escape'||e.key==='Tab'){
+      if(e.key==='Escape')e.preventDefault();
+      close(true);
+      return;
+    }
+    if(e.altKey||e.metaKey||e.ctrlKey)return;
+    const choices=items(),index=choices.indexOf(e.target);
+    const next={ArrowDown:(index+1)%choices.length,ArrowUp:(index+choices.length-1)%choices.length,
+      Home:0,End:choices.length-1};
+    if(Object.hasOwn(next,e.key)){
+      e.preventDefault();
+      choices[next[e.key]].focus();
+    }else if(e.key==='?'){
+      e.preventDefault();
+      $('aboutBtn').click();
+    }else if(e.key.length===1&&e.key.trim()){
+      const ordered=choices.slice(index+1).concat(choices.slice(0,index+1));
+      ordered.find(item=>item.textContent.trim().toLowerCase().startsWith(e.key.toLowerCase()))?.focus();
+    }
+  };
+  menu.addEventListener('click',e=>{
+    if(e.target.closest('button'))close(true);
+  },true);
+  function outside(e){
+    if(!trigger.parentElement.contains(e.target))close();
+  }
+  document.addEventListener('pointerdown',outside);
+  document.addEventListener('focusin',outside);
+  addEventListener('popstate',()=>close());
+  return menu;
 }
 $('aboutBtn').onclick=()=>$('about').showModal();
 for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>button.closest('dialog').close();

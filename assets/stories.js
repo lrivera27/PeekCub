@@ -108,7 +108,8 @@ function storyView({request,rows,open,active,showList,home}){
       done.title='Reviewed';done.append(icon('check'));
       badge.append(icon('check'));
     }
-    const edit=action('more','Edit slice '+item.title,()=>editItem(item));
+    const edit=action('edit','Edit slice '+item.title,()=>editItem(item));
+    edit.setAttribute('aria-haspopup','dialog');
     edit.classList.add('editSlice');
     line.append(button,edit);
     observer.observe(line);
@@ -129,12 +130,16 @@ function storyView({request,rows,open,active,showList,home}){
       },story.title,'storyTitle');
       const n=story.slices.length,done=completed(story);
       const progress=el('span','storyProgress',done+' / '+n+' reviewed');
+      progress.style.setProperty('--complete',n?100*done/n+'%':'0%');
       if(n&&done===n)progress.classList.add('complete');
       const addButton=action('plus','Add slice to '+story.title,()=>add(null,story.id),'Add slice','appendSlice');
-      const editButton=action('more','Edit story '+story.title,()=>editItem(story));
+      const editButton=action('edit','Edit story '+story.title,()=>editItem(story),'Edit','tool editStory');
+      for(const button of [addButton,editButton])button.setAttribute('aria-haspopup','dialog');
       heading.append(toggle,progress,addButton,editButton);
       card.dataset.key=story.id;
       const body=el('div','storyRows');
+      body.id='slices-'+story.id;
+      toggle.setAttribute('aria-controls',body.id);
       story.slices.forEach((row,i)=>body.append(sliceRow(row,i)));
       if(!n)body.append(el('p','emptyStory','Add a slice to start this review.'));
       card.append(heading,body);
@@ -162,7 +167,8 @@ function storyView({request,rows,open,active,showList,home}){
     groups=data;
     for(const group of groups){
       group.slices=group.slices.map(meta=>{
-        const row=Object.assign(previous.get(meta.id)||{},meta,{slice:true,owner:group,
+        const search=[group.title,meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
+        const row=Object.assign(previous.get(meta.id)||{},meta,{slice:true,owner:group,search,
           label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
         items.set(meta.id,row);
         return row;
@@ -200,8 +206,7 @@ function storyView({request,rows,open,active,showList,home}){
       const all=words.every(w=>name.includes(w));
       let matches=0;
       for(const item of story.slices){
-        const label=[name,item.title,item.project,item.branch,item.tip,item.baseline].join(' ').toLowerCase();
-        const visible=all||words.every(w=>label.includes(w));
+        const visible=all||words.every(w=>item.search.includes(w));
         item.node.parentElement.hidden=!visible;
         if(visible)matches++;
       }
@@ -354,6 +359,7 @@ function storyView({request,rows,open,active,showList,home}){
       else if(item.title!==title)await change({action:item.slice?'rename':'rename-story',id:item.id,value:title});
       editor.close();
       if(item.slice)items.get(item.id)?.node.focus();
+      else groups.find(group=>group.id===item.id)?.toggle.focus();
     }catch(error){text($('editStoryError'),error.message)}
     finally{$('saveStoryEdit').disabled=false}
   };
@@ -433,5 +439,5 @@ function storyView({request,rows,open,active,showList,home}){
     finally{if(readKey()===row.id)reviewState(row)}
   };
   return {add,filter,refresh,bar,sync,get:id=>items.get(id),
-    first:()=>list.querySelector('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};
+    results:()=>list.querySelectorAll('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};
 }

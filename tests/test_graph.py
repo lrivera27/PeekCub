@@ -120,6 +120,12 @@ class GraphTests(DashboardCase):
                 expect(page.locator("#listTitle")).to_have_text("All worktrees")
                 page.locator("#openGraph").click()
                 expect(page.locator(".graphRepo")).to_have_count(2)
+                page.locator("#graphFilter").press("ArrowDown")
+                expect(page.locator(".graphRepo").first).to_be_focused()
+                page.keyboard.press("End")
+                expect(page.locator(".graphRepo").last).to_be_focused()
+                page.keyboard.press("ArrowDown")
+                expect(page.locator("#graphFilter")).to_be_focused()
                 page.locator("#graphFilter").fill("no-result")
                 expect(page.locator("#graphNoMatch")).to_be_visible()
                 page.locator("#graphFilter").fill("other-project")
@@ -155,6 +161,7 @@ class GraphTests(DashboardCase):
                 page.goto(server.origin + "/#" + server.token)
 
                 def open_shortcuts(route):
+                    page.locator("#menuButton").click()
                     page.locator("#aboutBtn").click()
                     route.continue_()
 
@@ -175,10 +182,10 @@ class GraphTests(DashboardCase):
                 page.locator(".graphLive").click()
                 expect(page.locator("#fileName")).to_contain_text("working.md")
                 page.route("**/view", lambda route: route.abort(), times=1)
-                expect(page.locator("#waitingPanel h2")).to_have_text("Diff unavailable")
+                expect(page.locator("#waitingPanel h1")).to_have_text("Diff unavailable")
                 expect(page.locator("#diff")).to_be_visible()
                 self.git("switch", "-q", "-c", "different", "HEAD~1")
-                expect(page.locator("#waitingPanel h2")).to_have_text("Worktree moved", timeout=10000)
+                expect(page.locator("#waitingPanel h1")).to_have_text("Worktree moved", timeout=10000)
                 page.locator("#refresh").click()
                 expect(page.locator("#liveBranch")).to_contain_text("different")
                 page.locator("#graphSearch").fill("base")

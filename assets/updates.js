@@ -8,7 +8,8 @@ function updateNotice(request,reopen){
     current=info;
     const available=info.state==='available',installed=info.state==='installed',working=info.installing;
     const title=working?'Updating…':available?'Update available':'PeekCub updates';
-    button.hidden=false;
+    button.hidden=!available&&!working;
+    $('menuUpdate').hidden=false;
     button.classList.toggle('available',available);
     text(button.querySelector('span'),title);
     button.title=available&&!working?'PeekCub update available':title;

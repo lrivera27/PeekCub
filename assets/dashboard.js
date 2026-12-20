@@ -14,6 +14,7 @@
   let view=null,landing=null,pendingOpen=null,requestAgain=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, listing=false, disconnected=false, selection=0;
+  const menu=applicationMenu();
   const hasModal=()=>!!document.querySelector('dialog[open]');
   document.title='PeekCub';
 
@@ -75,6 +76,7 @@
   const timeLabel=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
   const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 
+  let orderedRows=[];
   function orderRows(){
     const order=$('treeSort').value;
     const field=order==='commit'?'committed':'created';
@@ -91,23 +93,26 @@
       if(list.children[n]!==row.entry)list.insertBefore(row.entry,list.children[n]||null);
       const timestamp=row[field],date=timestamp?new Date(timestamp*1000):null;
       const caption=field==='committed'?'Committed':'Created';
-      row.date.textContent=date?dateLabel.format(date):'Date unavailable';
-      row.hour.textContent=date?timeLabel.format(date):caption;
-      row.when.title=date?caption+' '+date.toLocaleString():'Creation time unavailable on this filesystem';
+      text(row.date,date?dateLabel.format(date):'Date unavailable');
+      text(row.hour,date?timeLabel.format(date):caption);
+      row.when.title=date?caption+' '+row.date.textContent+' '+row.hour.textContent:'Creation time unavailable on this filesystem';
     });
-    return ordered;
+    orderedRows=ordered;
   }
 
   function describe(row){
     const branch=row.label;
-    text(row.heading,row.subject||branch);
+    row.search=[row.project,branch,row.location,row.subject,row.oid].join(' ').toLowerCase();
+    text(row.heading,row.subject||'No commit message');
     text(row.projectName,row.project);
     text(row.branchName,branch);
     text(row.hash,row.oid.slice(0,8));
     text(row.hint,row.location);
     row.add.setAttribute('aria-label','Add '+row.project+' · '+branch+' to story');
     row.node.title=[row.subject,row.oid,row.location].filter(Boolean).join('\n');
-    row.node.setAttribute('aria-label',[row.project,branch,row.subject,row.location,row.count.textContent,row.issue.textContent].filter(Boolean).join(' · '));
+    row.node.setAttribute('aria-label',[row.project,branch,row.subject,row.location,row.count.textContent,
+      row.delta.hidden?'':row.summary.added+' additions, '+row.summary.removed+' deletions',
+      row.issue.textContent].filter(Boolean).join(' · '));
   }
 
   const hideClean=$('hideClean');
@@ -171,13 +176,14 @@
     $('openRepo').hidden=!folderDialog||(story&&!!rows.size);
     $('browseAll').setAttribute('aria-pressed',String(view==='all'));
     $('repoList').hidden=!index;
+    $('repoSummary').hidden=!index||!rows.size;
+    $('emptyOpen').hidden=!folderDialog;
     $('watchList').hidden=$('tableHead').hidden=index||story;
     $('cleanFilter').hidden=$('worktreeSort').hidden=index||story;
     $('searchBox').hidden=!rows.size&&!story;
-    searchBox.placeholder=story?'Search stories, slices or branches':index?'Search repositories or paths':
-      repo?'Search commits, branches or paths':'Search commits, branches, repos or paths';
+    searchBox.placeholder=story?'Find stories or slices':index?'Find repositories or paths':
+      'Find branches, commits or paths';
     searchBox.setAttribute('aria-label',searchBox.placeholder);
-    if(!index)text($('legendText'),'Saved changes against HEAD');
   }
 
   function filterRows(){
@@ -197,8 +203,7 @@
     }else for(const row of rows.values()){
       const included=view==='all'||row.group===view;
       if(included)size++;
-      const label=[row.project,row.label,row.location,row.subject,row.oid].join(' ').toLowerCase();
-      const matches=included&&terms.every(word=>label.includes(word));
+      const matches=included&&terms.every(word=>row.search.includes(word));
       if(matches&&row.matches===false&&Date.now()-row.lastCheck>=2000)row.lastCheck=0;
       row.matches=matches;
       const s=row.summary;
@@ -209,8 +214,8 @@
         matched++;
         if(pending)checking++;
       }
-      if(hidden&&row.node===document.activeElement)searchBox.focus({preventScroll:true});
-      row.entry.hidden=row.node.hidden=hidden;
+      if(hidden&&row.entry.contains(document.activeElement))searchBox.focus({preventScroll:true});
+      if(row.entry.hidden!==hidden)row.entry.hidden=row.node.hidden=hidden;
       if(!hidden)shown++;
     }
     const total=$('total');
@@ -267,7 +272,9 @@
     dashboard.scrollTop=saved?.scroll||0;
     if(!restoring)checkVisible();
     const origin=stories.get(visit?.slice)?.node||visit?.origin||(view==='repos'&&repos.get(previous)?.node);
-    const focus=origin?.isConnected&&origin.getClientRects().length?origin:searchBox.hidden?$('browseRepos'):searchBox;
+    const deviceKeyboard=matchMedia('(pointer: coarse)').matches;
+    const fallback=$('searchBox').hidden||deviceKeyboard?$('listTitle'):searchBox;
+    const focus=origin?.isConnected&&origin.getClientRects().length?origin:fallback;
     focus.focus({preventScroll:true});
   }
 
@@ -312,7 +319,10 @@
     hideClean.focus();
   };
 
+  let filterFrame=0;
   function paintRow(row,s,batch=false){
+    const previous=row.summary;
+    if(s.version&&s.version===previous?.version&&s.state===previous.state&&s.blocked===previous.blocked)return;
     if(typeof s.binding==='string')row.label=s.binding||'Detached HEAD';
     row.node.dataset.state=s.state;
     row.delta.hidden=s.state!=='changed';
@@ -328,7 +338,14 @@
     row.count.textContent=s.count?s.count+(s.count===1?' file':' files'):'';
     row.summary=s;
     describe(row);
-    if(!batch&&s.state!=='checking'&&!active)filterRows();
+    // Summary responses often arrive together. Recount the list once per
+    // frame, keeping the first results usable while other checkouts load.
+    if(!batch&&s.state!=='checking'&&!active&&!filterFrame){
+      filterFrame=requestAnimationFrame(()=>{
+        filterFrame=0;
+        if(!active)filterRows();
+      });
+    }
     if(row===active)liveTitle(row);
   }
 
@@ -351,8 +368,10 @@
     const open=el('span','watchOpen'),glyph=el('span','watchIcon'),target=el('span','watchTarget');
     glyph.append(icon('branch'));
     const meta=el('span','treeMeta');
-    meta.append(row.projectName,row.branchName,row.hash);
-    target.append(row.heading,meta,row.hint);
+    meta.append(row.projectName,row.branchName);
+    const latest=el('span','treeCommit');
+    latest.append(row.hash,row.heading);
+    target.append(meta,latest,row.hint);
     row.when.append(row.date,row.hour);
     open.append(glyph,target);
     const numbers=el('span','watchStats');
@@ -587,36 +606,50 @@
     try{
       const items=await request('worktrees','GET','',force);
       if(stopped)return;
+      let inventoryChanged=!view,summaryChanged=disconnected;
       if(disconnected)for(const row of rows.values())row.lastCheck=0;
       disconnected=false;
       const present=new Set(items.map(r=>r.id));
       for(const [key,row] of rows){
         if(present.has(key))continue;
         if(row===active)home('Worktree no longer available.');
+        inventoryChanged=true;
         rows.delete(key);
         row.entry.remove();
       }
       for(const {summary:recent,stale,...item} of items){
-        const row=rows.get(item.id)||createRow(item);
-        if(row.oid!==item.oid||row.label!==item.label){
+        let row=rows.get(item.id);
+        if(!row){
+          row=createRow(item);
+          inventoryChanged=true;
+        }else if(row.oid!==item.oid||row.label!==item.label||row.committed!==item.committed||
+                 row.subject!==item.subject||row.created!==item.created||row.binding!==item.binding){
+          inventoryChanged=true;
           row.lastCheck=0;
           Object.assign(row,item);
           describe(row);
         }
-        if(stale)row.lastCheck=0;
+        if(stale&&row.lastCheck){
+          row.lastCheck=0;
+          summaryChanged=true;
+        }
         if(recent){
+          if(!row.lastCheck)summaryChanged=true;
           row.lastCheck=Date.now();
           if(recent.version!==row.summary?.version||recent.state!==row.summary?.state||recent.blocked!==row.summary?.blocked){
+            summaryChanged=true;
             paintRow(row,recent,true);
           }
         }
       }
-      const queue=orderRows();
-      repos.sync(rows.values());
+      if(inventoryChanged){
+        orderRows();
+        repos.sync(rows.values());
+      }
       if(!view){
         const preferred=resume?.view;
         view=preferred==='all'||preferred==='repos'||preferred==='stories'||repos.get(preferred)?preferred:
-          landing||(repos.size===1?queue[0].group:'repos');
+          landing||(repos.size===1?orderedRows[0].group:'repos');
         if(view==='stories')await stories.refresh();
         presentList();
         filterRows();
@@ -627,8 +660,8 @@
       }else if(view!=='stories'&&view!=='repos'&&view!=='all'&&!repos.get(view)){
         browse('repos','replace');
         text($('watchNotice'),'Repository no longer available.');
-      }else if(!active){
-        presentList();
+      }else if(!active&&(inventoryChanged||summaryChanged)){
+        if(inventoryChanged)presentList();
         filterRows();
       }
       if(pendingOpen&&!active&&!requestAgain){
@@ -637,17 +670,22 @@
         if(repos.get(id))browse(id,'open');
         else text($('watchNotice'),'The selected repository is no longer available.');
       }
-      queue.sort((a,b)=>Number(!a.matches)-Number(!b.matches)||(a.lastCheck||0)-(b.lastCheck||0));
       if(!active)state('Live','ok');
+      const now=Date.now();
+      const queue=orderedRows.filter(row=>row.matches&&(force||!row.lastCheck||now-row.lastCheck>2300));
+      if(!queue.length)return;
+      queue.sort((a,b)=>(a.lastCheck||0)-(b.lastCheck||0));
+      let cursor=0;
       async function worker(){
-        while(!active&&!stopped&&!document.hidden&&queue.length){
-          const row=queue.shift();
+        while(!active&&!stopped&&!document.hidden&&cursor<queue.length){
+          const row=queue[cursor++];
           // Clean rows stay in the queue so a save can bring them back.
-          if(!row.matches)continue;
-          if(force||!row.lastCheck||Date.now()-row.lastCheck>2300)await summary(row,force);
+          if(row.matches)await summary(row,force);
         }
       }
       await Promise.all([worker(),worker(),worker()]);
+      cancelAnimationFrame(filterFrame);
+      filterFrame=0;
       if(!active&&!stopped)filterRows();
     }catch{
       if(!stopped){
@@ -686,6 +724,7 @@
     searchTimer=setTimeout(checkVisible,150);
   }
   const openRepo=$('openRepo');
+  $('emptyOpen').onclick=()=>openRepo.click();
   openRepo.onclick=async()=>{
     if(stopped||active||openRepo.disabled)return;
     const origin=current;
@@ -712,8 +751,28 @@
     search();
     $('searchReviews').focus();
   };
+  // Tab still visits each row's actions. Arrows stay on the main results,
+  // skipping filtered worktrees and slices inside closed stories.
+  function results(){
+    if(view==='stories')return stories.results();
+    if(view==='repos')return repos.results();
+    return $('watchList').querySelectorAll('.watchRow:not([hidden])');
+  }
+  function moveResult(e){
+    if(e.shiftKey||!e.target.matches('.repoCard,.watchRow,.sliceOpen'))return;
+    if(!['Home','End','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
+    if(view!=='repos'&&['ArrowLeft','ArrowRight'].includes(e.key))return;
+    const items=Array.from(results()),index=items.indexOf(e.target);
+    if(index<0)return;
+    const columns=view==='repos'&&items.length>1&&items[0].offsetTop===items[1].offsetTop?2:1;
+    const next={Home:0,End:items.length-1,ArrowLeft:index-1,ArrowRight:index+1,
+      ArrowUp:index-columns,ArrowDown:Math.min(items.length-1,index+columns)};
+    e.preventDefault();
+    const target=next[e.key]<0?searchBox:items[next[e.key]];
+    target?.focus();
+  }
   document.addEventListener('keydown',e=>{
-    if(stopped||e.defaultPrevented||hasModal())return;
+    if(stopped||e.defaultPrevented||hasModal()||!menu.hidden)return;
     if(active?.graph&&graph.key(e))return;
     if(active?.slice&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
         !e.target.matches('input,textarea,select')&&['ArrowLeft','ArrowRight'].includes(e.key)){
@@ -742,11 +801,12 @@
     }
     if(e.target!==searchBox){
       if(e.key==='/'){e.preventDefault();searchBox.focus();searchBox.select()}
+      else moveResult(e);
       return;
     }
     if(e.key==='Enter'||e.key==='ArrowDown'){
       e.preventDefault();
-      const first=view==='stories'?stories.first():view==='repos'?repos.first():$('watchList').querySelector('.watchRow:not([hidden])');
+      const first=results()[0];
       if(e.key==='Enter')first?.click();else first?.focus();
     }
   });
@@ -761,7 +821,9 @@
     const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
     theme(next);Diff.drawRail();savePreference('theme',next);
   };
-  $('stopServer').onclick=async()=>{
+  $('stopServer').onclick=()=>$('stopDialog').showModal();
+  $('confirmStop').onclick=async()=>{
+    $('stopDialog').close();
     stopped=true;
     $('stopServer').disabled=hideClean.disabled=$('treeSort').disabled=true;
     try{
@@ -769,10 +831,12 @@
       await request('stop','POST');
       state('Stopped');
       $('updateBtn').hidden=true;
+      $('refresh').disabled=$('menuButton').disabled=true;
       $('stories').hidden=$('storyBar').hidden=$('watchTable').hidden=$('repoList').hidden=$('browseNav').hidden=$('backRepos').hidden=true;
       document.querySelector('.treeControls').hidden=true;
-      $('watchLegend').hidden=true;
-      $('watchNotice').textContent='Local session stopped.';
+      $('watchLegend').hidden=$('projectPath').hidden=$('total').hidden=$('repoSummary').hidden=true;
+      text($('listTitle'),'Session stopped');
+      text($('watchNotice'),'You can close this window. Open PeekCub again to start a new session.');
     }catch{
       stopped=false;
       $('stopServer').disabled=hideClean.disabled=$('treeSort').disabled=false;
@@ -834,6 +898,7 @@
   else{
     state('Private session','error');
     $('watchNotice').textContent='Open the private link printed in your PeekCub terminal.';
-    $('stopServer').disabled=true;
+    $('stopServer').disabled=$('refresh').disabled=true;
+    $('discovering').hidden=true;
   }
 })();

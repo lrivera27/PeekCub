@@ -30,20 +30,34 @@
     <span id="status" role="status" data-state="checking">Connecting</span>
     <button id="updateBtn" class="tool" aria-label="PeekCub updates" aria-haspopup="dialog" title="PeekCub updates" hidden><i data-icon="update"></i><span>Update available</span></button>
     <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
-    <button id="theme" class="tool" title="Switch color theme" aria-label="Switch color theme"><i data-icon="sun"></i></button>
-    <button id="aboutBtn" class="tool" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><i data-icon="keys"></i></button>
-    <button id="stopServer" class="tool" title="Stop PeekCub" aria-label="Stop server"><i data-icon="power"></i></button>
+    <div class="menuAnchor">
+      <button id="menuButton" type="button" aria-label="PeekCub menu" aria-controls="appMenu" aria-expanded="false" aria-haspopup="menu" title="PeekCub menu"><i data-icon="menu"></i><span>Menu</span></button>
+      <div id="appMenu" role="menu" aria-labelledby="menuButton" hidden>
+        <button id="menuOpen" role="menuitem" tabindex="-1" hidden><i data-icon="folder"></i>Open folder…<kbd>Ctrl O</kbd></button>
+        <button id="menuFind" role="menuitem" tabindex="-1" hidden><i data-icon="search"></i>Find in file<kbd>Ctrl F</kbd></button>
+        <button id="menuJump" role="menuitem" tabindex="-1" hidden><i data-icon="jump"></i>Go to line…<kbd>Ctrl G</kbd></button>
+        <button id="menuCopy" role="menuitem" tabindex="-1" hidden><i data-icon="copy"></i>Copy relative path</button>
+        <button id="menuNext" role="menuitem" tabindex="-1" hidden><i data-icon="right"></i>Next unviewed file</button>
+        <hr id="menuDivider" hidden>
+        <button id="theme" role="menuitem" tabindex="-1"><i data-icon="sun"></i><span>Use light theme</span></button>
+        <button id="aboutBtn" role="menuitem" tabindex="-1" aria-haspopup="dialog"><i data-icon="keys"></i>Keyboard shortcuts<kbd>?</kbd></button>
+        <button id="menuUpdate" role="menuitem" tabindex="-1" aria-haspopup="dialog" hidden><i data-icon="update"></i>PeekCub updates</button>
+        <hr id="stopDivider">
+        <button id="stopServer" role="menuitem" tabindex="-1" aria-haspopup="dialog"><i data-icon="power"></i>Stop session…</button>
+      </div>
+    </div>
   </div>
 </header>
 <p id="preferenceNotice" role="status" hidden></p>
-<section id="dashboard" aria-labelledby="listTitle">
+<main id="dashboard" aria-labelledby="listTitle">
   <div class="watchContent">
     <div class="watchHeading">
       <div class="listTitleBlock">
         <button id="backRepos" class="tool" title="Back to repositories (Esc)" aria-label="Back to repositories" hidden><i data-icon="back"></i></button>
         <div class="listCaption">
-          <h1><span id="listTitle">Repositories</span> <span id="total" role="status"></span></h1>
+          <h1><span id="listTitle" tabindex="-1">Repositories</span> <span id="total" role="status"></span></h1>
           <span id="projectPath" hidden></span>
+          <span id="repoSummary" hidden></span>
         </div>
       </div>
       <div class="treeControls">
@@ -79,11 +93,12 @@
     </section>
     <div id="repoList" aria-label="Repositories" hidden></div>
     <div class="watchTable" id="watchTable">
-      <div id="tableHead" class="treeColumns"><span>Latest commit · Worktree</span><span>Changes</span><span id="dateCaption">Created</span><span></span></div>
+      <div id="tableHead" class="treeColumns"><span>Worktree &amp; latest commit</span><span>Changes</span><span id="dateCaption">Created</span><span>Actions</span></div>
       <div id="watchList"></div>
       <div id="noTrees" class="nothing" hidden>
         <i data-icon="folder"></i><h2>No worktrees found</h2>
         <p>Open a local Git folder or pass the checkout path when starting PeekCub.</p>
+        <button id="emptyOpen" hidden><i data-icon="folder"></i>Open folder</button>
       </div>
       <div id="noResults" class="nothing" hidden>
         <i id="emptyIcon" data-icon="search"></i>
@@ -97,12 +112,12 @@
       <span id="checked"></span>
     </div>
   </div>
-</section>
+</main>
 <section id="graph" hidden aria-label="Git graph">
   <div class="graphTools">
     <strong>Git graph</strong>
     <select id="graphBranch" aria-label="Branch"></select>
-    <input id="graphSearch" type="search" maxlength="200" placeholder="Search" aria-label="Search by commit message, author or hash" title="Search by commit message, author or hash">
+    <input id="graphSearch" type="search" maxlength="200" placeholder="Search history" aria-label="Search by commit message, author or hash" title="Search by commit message, author or hash">
     <button id="graphBase" class="smallButton" title="Choose a starting commit, then select another commit">Compare from</button>
     <span id="graphStatus" role="status"></span>
     <button id="foldGraph" class="tool" aria-expanded="true" aria-controls="graphScroll graphDivider" title="Toggle graph" aria-label="Toggle graph"><i data-icon="down"></i></button>
@@ -129,21 +144,23 @@
   </div>
 </nav>
 <main id="diff" hidden>
+  <h1 id="reviewHeading" class="srOnly">File comparison</h1>
   <div id="fileArea">
     <aside id="fileList" aria-label="Changed files">
-      <div class="listHeading"><h2>Changes <span id="fileCount"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
+      <div class="listHeading"><h2>Changes <span id="fileCount" role="status"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
       <div class="fileOptions">
         <label class="fileQuery"><i data-icon="search"></i><input id="fileQuery" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/"><kbd>/</kbd></label>
         <button class="tool" id="foldFiles" hidden title="Collapse all folders" aria-label="Collapse all folders"><i data-icon="collapse"></i></button>
         <button class="tool" id="groupFiles" title="Group files by folder" aria-label="Group files by folder" aria-pressed="true"><i data-icon="tree"></i></button>
       </div>
       <div id="changedFiles" role="tree" aria-label="Changed files"></div>
+      <div class="noFiles" id="noFiles" hidden><span role="status" id="noFilesReason"></span><button id="clearFiles">Clear filter</button></div>
       <div id="progress">
-        <div><span id="viewCount"></span><button id="nextUnread">Next unviewed <i data-icon="right"></i></button></div>
+        <div><span id="viewCount" role="status"></span><button id="nextUnread">Next unviewed <i data-icon="right"></i></button></div>
         <progress id="viewProgress" max="1" value="0" aria-label="Files reviewed"></progress>
       </div>
     </aside>
-    <div id="resizeFiles" role="separator" aria-label="Resize changed files" aria-orientation="vertical" tabindex="0" aria-valuemin="196" aria-valuemax="520" aria-valuenow="282"></div>
+    <div id="resizeFiles" role="separator" aria-label="Resize changed files" aria-orientation="vertical" tabindex="0" aria-valuemin="196" aria-valuemax="520" aria-valuenow="294"></div>
     <section id="fileContent" aria-label="Full file diff">
       <div id="fileBar">
         <div class="fileActions">
@@ -164,7 +181,7 @@
       </div>
       <div id="diffTools">
         <div id="meta"></div>
-        <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i></button>
+        <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i><span>Wrap</span></button>
         <label id="testFilter"><input type="checkbox" id="hideTests"> Hide tests</label>
         <div class="changeButtons">
           <button id="hunkBack" class="tool" aria-label="Previous change" title="Previous change (↑)"><i data-icon="up"></i></button>
@@ -195,9 +212,14 @@
     </section>
   </div>
 </main>
-<section id="waitingPanel" class="nothing" role="status" hidden>
-  <i data-icon="checkCircle"></i><h2>Opening diff…</h2><p id="waitingStatus">Reading saved changes</p>
-</section>
+<main id="waitingPanel" class="nothing" aria-live="polite" hidden>
+  <i data-icon="checkCircle"></i><h1>Opening diff…</h1><p id="waitingStatus">Reading saved changes</p>
+</main>
+<dialog id="stopDialog" aria-labelledby="stopTitle" aria-describedby="stopHint">
+  <div class="dialogHead"><h2 id="stopTitle">Stop this session?</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <p id="stopHint">All windows connected to this session will disconnect. Your Git files, stories and settings stay on this computer.</p>
+  <div class="storyActions"><button data-close autofocus>Cancel</button><button id="confirmStop">Stop session</button></div>
+</dialog>
 <dialog id="graphPicker" aria-labelledby="graphPickerTitle">
   <div class="dialogHead"><h2 id="graphPickerTitle">Git graph · Choose a repository</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <input type="search" id="graphFilter" placeholder="Find a repository by name or path" aria-label="Find a repository" autofocus>
@@ -260,24 +282,48 @@
 <dialog id="about" aria-labelledby="keyTitle">
   <div class="dialogHead"><h2 id="keyTitle">Keyboard shortcuts</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <div class="shortcuts">
-    <div><span>Search repositories, worktrees, stories or files</span><kbd>/</kbd></div>
-    <div id="openKey" hidden><span>Open repository from worktrees</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
-    <div><span>In the file tree, collapse / expand</span><kbd>←</kbd><kbd>→</kbd></div>
-    <div><span>Toggle a folder and all its children</span><kbd>Alt</kbd><kbd>Click</kbd></div>
-    <div><span>Previous / next slice in a story</span><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></div>
-    <div><span>Resize focused graph divider</span><kbd>↑</kbd><kbd>↓</kbd></div>
-    <div><span>Previous / next graph row</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
-    <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
-    <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
-    <div><span>Find in file</span><kbd>Ctrl</kbd><kbd>F</kbd></div>
-    <div><span>Next / previous match</span><kbd>Enter</kbd><kbd>Shift + Enter</kbd></div>
-    <div><span>Go to line</span><kbd>Ctrl</kbd><kbd>G</kbd></div>
-    <div><span>Toggle the file sidebar</span><kbd>B</kbd></div>
-    <div><span>Switch Inline / Split</span><kbd>S</kbd></div>
-    <div><span>Wrap long lines</span><kbd>W</kbd></div>
-    <div><span>Mark file viewed</span><kbd>V</kbd></div>
-    <div><span>Refresh</span><kbd>R</kbd></div>
-    <div><span>Close panel or go back</span><kbd>Esc</kbd></div>
+    <section>
+      <h3>Navigation</h3>
+      <div><span>Search this list</span><kbd>/</kbd></div>
+      <div id="openKey" hidden><span>Open folder</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
+      <div><span>Refresh</span><kbd>R</kbd></div>
+      <div><span>Close or go back</span><kbd>Esc</kbd></div>
+      <div><span>Keyboard shortcuts</span><kbd>?</kbd></div>
+    </section>
+    <section>
+      <h3>Review files</h3>
+      <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
+      <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
+      <div><span>Mark viewed or unviewed</span><kbd>V</kbd></div>
+      <div><span>Switch inline / split</span><kbd>S</kbd></div>
+      <div><span>Wrap long lines</span><kbd>W</kbd></div>
+    </section>
+    <section>
+      <h3>File tree</h3>
+      <div><span>Toggle sidebar</span><kbd>B</kbd></div>
+      <div><span>Collapse / expand folder</span><kbd>←</kbd><kbd>→</kbd></div>
+      <div><span>Include subfolders</span><kbd>Alt</kbd><kbd>Click</kbd></div>
+      <div><span>First / last row</span><kbd>Home</kbd><kbd>End</kbd></div>
+    </section>
+    <section>
+      <h3>Find in file</h3>
+      <div><span>Find text</span><kbd>Ctrl</kbd><kbd>F</kbd></div>
+      <div><span>Next match</span><kbd>Enter</kbd></div>
+      <div><span>Previous match</span><kbd>Shift</kbd><kbd>Enter</kbd></div>
+      <div><span>Go to line</span><kbd>Ctrl</kbd><kbd>G</kbd></div>
+    </section>
+    <section>
+      <h3>Git graph &amp; stories</h3>
+      <div><span>Resize focused divider</span><kbd>↑</kbd><kbd>↓</kbd></div>
+      <div><span>Previous / next graph row</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
+      <div><span>Previous / next slice</span><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></div>
+    </section>
+    <section>
+      <h3>Search results</h3>
+      <div><span>Open first result</span><kbd>Enter</kbd></div>
+      <div><span>Move between results</span><kbd>↑</kbd><kbd>↓</kbd></div>
+      <div><span>Move between cards</span><kbd>←</kbd><kbd>→</kbd></div>
+    </section>
   </div>
 </dialog>
 <div id="toast" role="status" hidden></div>

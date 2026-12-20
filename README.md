@@ -18,6 +18,16 @@ python -I -S -B scripts/server.py
 
 Pass one or more checkout folders to limit discovery to those projects and their linked worktrees. On Windows, PeekCub can open its own window in Edge or Chrome. Pass `--browser` to use a normal tab. Keep local session links private.
 
+## Find your way around
+
+Repository cards show how many worktrees changed. Once all checks finish successfully, the green and red totals count added and removed lines across those worktrees. In **All worktrees**, the repository and branch appear above the latest commit, so you can tell apart checkouts at the same commit.
+
+Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results and **Tab** to reach actions such as **Git graph** and **Add to story**.
+
+Open **Menu** in the upper right to switch themes or see keyboard shortcuts. In a diff, the menu also offers file commands such as **Go to line** and **Copy relative path**. Use **Esc** to dismiss it. PeekCub respects the system's reduced motion setting.
+
+To disconnect every window using this session, return to a list and choose **Menu → Stop session**, then confirm.
+
 ## Go back to your work
 
 Use the back arrow or **Esc** to return to the list you came from. For example, if you open a folder from **All worktrees**, going back brings you to **All worktrees** with the same search and scroll position. Esc clears an active search or closes a dialog first. Browser Back and Forward follow the same visits.
@@ -27,6 +37,8 @@ Within the open window, PeekCub remembers the file and position for each compari
 ## Review changes
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
+
+In the file tree, **Home** and **End** reach the first and last visible rows. **Page Up** and **Page Down** move by a screenful. Even for a large review, filtering and keyboard navigation cover the full list while the browser renders only the rows near the viewport and the keyboard focus.
 
 **All changes** lists every path changed on disk or in the index, including new files Git does not ignore. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
 
@@ -58,7 +70,7 @@ Choose **Add to story** on a worktree row, or **Stories → New story**. Give th
 
 For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. Use **Base to index** and **Unstaged** to inspect the two steps in a live slice. Return to **All changes** to mark the slice reviewed. **Slice reviewed** records progress across restarts and clears when the live comparison changes, including a restage or a change to binary content. **Viewed** applies to one file during this session.
 
-Use **…** to rename, reorder or remove a slice. Removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
+Use the pencil beside a slice to rename, reorder or remove it. Choose **Edit** on the story heading to rename or delete the story. Removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
 
 ### Optional commands and `peekcub` skill
 
@@ -85,7 +97,7 @@ Official builds check PeekCub’s `main` branch on GitHub shortly after launch a
 - When you run from source, only PeekCub’s own clean, primary `main` checkout can advance. Local edits, another branch or a Git operation in progress stop the update. Linked development worktrees stay untouched.
 - The app keeps settings and Stories. Sessions started with a fixed port or `--no-browser` offer **Update** and need a manual restart.
 
-Automatic checks never install code. You can use **Check now** even with automatic checks turned off.
+Automatic checks never install code. Choose **Menu → PeekCub updates** to change the automatic check setting or use **Check now** even with automatic checks turned off.
 
 For a fully offline session, add `--no-update-check` when launching. You can also turn off automatic checks in the update dialog. The viewer keeps working if GitHub is blocked.
 
@@ -98,3 +110,5 @@ python -I -S -B scripts/build_app.py --windows dist
 The ZIP contains the windowed archive and its guide. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
 
 See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and how PeekCub handles large changes.
+
+For development, see the [changed-file benchmark](benchmarks/README.md) to compare rendering performance across checkouts.
