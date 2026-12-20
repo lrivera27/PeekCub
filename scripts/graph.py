@@ -15,8 +15,9 @@ def commit_id(value):
     return value
 
 
-def compare(checkout, data):
-    repo = LiveRepo(checkout)
+def compare(checkout, data, *, config=None):
+    memo = {} if config is None else config.copy()
+    repo = LiveRepo(checkout, memo=memo)
     tip = commit_id(data.get("tip"))
     base = data.get("base")
     initial = False
@@ -33,7 +34,7 @@ def compare(checkout, data):
         require(isinstance(version, str) and re.fullmatch(r"[0-9a-f]{104}(?:[0-9a-f]{24})?", version)
                 and type(number) is int and 0 <= number < 10**10, "Invalid file page.")
         page = version, number
-    return pinned(record, {}, page=page)
+    return pinned(record, memo, page=page)
 
 
 def references(repo):
@@ -43,8 +44,8 @@ def references(repo):
     return raw, stamp
 
 
-def history(checkout, data):
-    repo = LiveRepo(checkout)
+def history(checkout, data, *, config=None):
+    repo = LiveRepo(checkout, memo=config)
     offset, query = data.get("offset", 0), data.get("query", "")
     require(type(offset) is int and 0 <= offset <= 2**31-1 and isinstance(query, str)
             and len(query) <= 200, "Invalid history page.")

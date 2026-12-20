@@ -6,16 +6,16 @@ from local_git import ReviewError, ReviewLimit
 from snapshot import parse_inventory, parse_patch
 
 
-def tracked(repo, base, *, staged=False, end=None, objects=None, index_file=None):
+def tracked(repo, base, *, staged=False, end=None, index_file=None):
     """Keep all paths when a patch is too large to send as a single response."""
     try:
         patch = repo.patch(base, staged=staged, end=end, index_file=index_file)
     except ReviewLimit:
         args = repo.diff_args(base, "--raw", "-z", "--numstat", staged=staged, end=end)
         raw = repo.read(*args, objects_only=end is not None, index_file=index_file)
-        changes = parse_inventory(raw, objects, paged=True)
+        changes = parse_inventory(raw, paged=True)
     else:
-        changes = parse_patch(patch, base_objects=objects) if patch else {}
+        changes = parse_patch(patch) if patch else {}
     # Raw live changes have no destination blob. A digest covers a paged
     # patch and verifies the file read by a later byte comparison.
     for path, change in changes.items():
@@ -105,7 +105,7 @@ def summary(repo, tip, binding, index, names, links):
                 skipped=bool(blocked), blocked=blocked, untracked=len(names))
 
 
-def pack(repo, base, files, versions, previous, index_only, *, objects=None):
+def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
     """Transmit a base once per path and HEAD, and only changed hunks on later saves.
 
     Reuse is allowed only if the caller supplied the exact previous version.
@@ -143,7 +143,7 @@ def pack(repo, base, files, versions, previous, index_only, *, objects=None):
         diff.append(item)
 
     try:
-        sources = repo.base_files(base, need_base, objects=objects)
+        sources = repo.base_files({path: files[path]["objects"][0] for path in need_base})
     except ReviewLimit:
         sources = dict.fromkeys(need_base)
     for path, item in need_base.items():
@@ -158,5 +158,5 @@ def pack(repo, base, files, versions, previous, index_only, *, objects=None):
             if a-1 > len(lines) or lines[a-1:a-1+len(old)] != old:
                 raise ReviewError("Source differs from Git diff.")
         item["base"] = lines
-    model = dict(labels=["Index" if objects is not None else base[:10], "Index" if index_only else "Worktree"], diff=diff)
+    model = dict(labels=["Index" if unstaged else base[:10], "Index" if index_only else "Worktree"], diff=diff)
     return model, dict(base=base, files=retained)

@@ -85,6 +85,15 @@ class GraphTests(DashboardCase):
             with self.assertRaises(ReviewError):
                 graph.compare(self.checkout, {"tip": tip})
 
+    def test_history_and_comparison_recheck_config_after_discovery(self):
+        with Dashboard(roots=[self.repo]) as server:
+            row, = server.list_trees()
+            config = server.trees.config(row["id"])
+            self.git("config", "filter.new.clean", "must-not-run")
+            for read in (graph.history, graph.compare):
+                with self.subTest(read=read), self.assertRaisesRegex(ReviewError, "filters"):
+                    read(self.checkout, {"tip": row["oid"]}, config=config.copy())
+
     def test_graph_from_all_worktrees_and_repository_picker(self):
         expect, sync_playwright, binary = self.browser_tools()
         second = self.home.parent / "other-project"

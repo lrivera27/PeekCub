@@ -236,32 +236,28 @@ class Repository:
                               staged=staged, end=end)
         return self.read(*args, objects_only=end is not None, content=True, index_file=index_file)
 
-    def base_files(self, commit, paths, *, objects=None):
+    def base_files(self, objects):
         """Read immutable text in one bounded Git process per worktree refresh."""
-        if not paths:
+        if not objects:
             return {}
-        # A seekable list of object names avoids blocking on two full pipes.
-        # Source content only travels through the bounded stdout reader.
+        # --raw already resolved the exact source blob on both tree and index
+        # comparisons. Never walk the tree again for every path or reread a
+        # moving index. A seekable input also avoids blocking on two full pipes.
         with tempfile.TemporaryFile() as names:
-            for path in paths:
+            for path, oid in objects.items():
                 safe_path(path)
-                if objects is None:
-                    target = commit + ":" + path
-                else:
-                    # git diff --raw supplies the exact index blob observed when
-                    # the patch was read. Never resolve a moving index again.
-                    target = objects.get(path, "")
-                    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", target):
-                        raise ReviewError("Invalid base object in the index.")
-                names.write((target + "\n").encode("utf-8"))
+                if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+                    raise ReviewError("Invalid base object in Git diff.")
+                names.write((oid + "\n").encode("ascii"))
             names.seek(0)
-            data = self.read("cat-file", "--batch", stdin=names, content=True)
+            data = self.read("cat-file", "--batch", "--buffer", stdin=names, content=True)
         result = {}
         offset = 0
-        for path in paths:
+        for path, oid in objects.items():
             start = data.index(b"\n", offset) + 1
             header = data[offset:start-1].split()
-            if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
+            if (len(header) != 3 or header[0] != oid.encode("ascii")
+                    or header[1] != b"blob" or not header[2].isdigit()):
                 raise ReviewError("Cannot read the base file.")
             end = start + int(header[2])
             if data[end:end+1] != b"\n":
