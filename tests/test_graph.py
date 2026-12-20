@@ -1,5 +1,4 @@
 """Graph traversal and the actual comparison opened by a graph selection."""
-from pathlib import Path
 import shutil
 from unittest.mock import patch
 
@@ -85,17 +84,6 @@ class GraphTests(DashboardCase):
         for tip in ("HEAD", "--help", [], "abc"):
             with self.assertRaises(ReviewError):
                 graph.compare(self.checkout, {"tip": tip})
-
-    def browser_tools(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
-        if not binary and not edge.exists():
-            self.skipTest("Chromium unavailable")
-        return expect, sync_playwright, binary or str(edge)
 
     def test_graph_from_all_worktrees_and_repository_picker(self):
         expect, sync_playwright, binary = self.browser_tools()
@@ -197,6 +185,12 @@ class GraphTests(DashboardCase):
                 page.locator("#graphSearch").fill("Newest")
                 expect(rows).to_have_count(1)
                 page.locator("#graphSearch").press("Escape")
+                expect(rows).to_have_count(3)
+                expect(rows.last).to_have_attribute("aria-pressed", "true")
+
+                # A new graph starts on page one. Check keyboard paging independently.
+                page.locator("#backHome").click()
+                page.locator("#openGraph").click()
                 expect(rows).to_have_count(2)
                 page.locator("#graphMore").press("Enter")
                 expect(rows).to_have_count(3)

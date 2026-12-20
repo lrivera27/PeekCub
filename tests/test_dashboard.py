@@ -69,6 +69,17 @@ class DashboardCase(RepoCase):
         isolation.start()
         self.addCleanup(isolation.stop)
 
+    def browser_tools(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError:
+            self.skipTest("Optional browser check needs Playwright")
+        binary = shutil.which("chromium") or shutil.which("google-chrome")
+        edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        if not binary and not edge.exists():
+            self.skipTest("Chromium unavailable")
+        return expect, sync_playwright, binary or str(edge)
+
     def checkout(self):
         trees = Worktrees([self.repo])
         row, = trees.public()

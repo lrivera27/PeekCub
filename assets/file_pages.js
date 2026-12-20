@@ -1,7 +1,8 @@
 'use strict';
 
 // Keep the sidebar and file navigation live while reading one bounded page.
-function pagedFile(panes,file,load,labels){
+function pagedFile(panes,file,load,labels,saved){
+  let current;
   const viewer=el('section','pageViewer'),bar=el('div','pageBar'),body=el('pre','pageBody');
   body.tabIndex=0;
   body.setAttribute('aria-label',file.path);
@@ -71,7 +72,8 @@ function pagedFile(panes,file,load,labels){
     }
     body.append(el('div','byteLegend','− '+labels[0]+'    + '+labels[1]),lines);
   }
-  async function show(number){
+  async function show(number,position){
+    current=number;
     bar.replaceChildren(el('strong','',file.note));
     body.textContent='Reading page…';
     try{
@@ -83,12 +85,14 @@ function pagedFile(panes,file,load,labels){
       if(data.view==='bytes')bytes(data);
       else if(data.view==='patch')patch(data.text.replaceAll('\r','␍'));
       else body.textContent=data.text;
-      body.scrollTop=body.scrollLeft=0;
+      body.scrollTop=position?.top||0;
+      body.scrollLeft=position?.left||0;
     }catch(error){
       if(!viewer.isConnected)return;
       body.textContent=error.message;
       button('Retry',number);
     }
   }
-  show(0);
+  show(saved?.number||0,saved);
+  return ()=>({number:current,top:body.scrollTop,left:body.scrollLeft});
 }

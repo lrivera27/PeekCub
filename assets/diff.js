@@ -11,7 +11,7 @@ const Diff=(()=>{
   const filterFolders=new Set();
   let matches=[],selectedSide=1,listOpen=true,split=false,grouped=true,resizeFrame=0;
   let search=null,hit=null,sensitive=false,searchTimer,changedRows=[],positionsBeforeSearch=null;
-  let nextPref=()=>{},loadPage,wrap=false,measureFrame=0;
+  let nextPref=()=>{},loadPage,pagePosition=null,wrap=false,measureFrame=0;
   const topOf=n=>layout.tops?layout.tops[n]:n*height;
   const rowAt=y=>Math.min(layout.length-1,Math.max(0,layout.tops?upperBound(layout.tops,y)-1:Math.floor(y/height)));
   const rowHeight=n=>topOf(n+1)-topOf(n);
@@ -97,7 +97,12 @@ const Diff=(()=>{
     return layout.offsets[anchor.side][anchor.line]??layout.length-1;
   }
   function remember(){
-    if(!layout||!readers.length||!now())return;
+    if(!now())return;
+    if(pagePosition){
+      positions.set(now().path,{version:now().version,page:pagePosition()});
+      return;
+    }
+    if(!layout||!readers.length)return;
     const top=readers[0].scrollTop;
     const row=rowAt(top);
     positions.set(now().path,{version:now().version,top:coordinate(row),offset:top-topOf(row),
@@ -105,7 +110,8 @@ const Diff=(()=>{
   }
   function memory(){
     remember();
-    return {path:now()?.path,viewed,positions,folders,listOpen,hideTests:$('hideTests').checked,grouped};
+    return {path:now()?.path,viewed,positions,folders,listOpen,hideTests:$('hideTests').checked,grouped,
+      query:$('fileQuery').value,filterFolders:new Set(filterFolders),scroll:list.scrollTop};
   }
   function reset(){
     clearTimeout(searchTimer);
@@ -122,7 +128,7 @@ const Diff=(()=>{
     $('sideNames').replaceChildren();
     for(const id of ['fileName','fileRange','ending','meta'])$(id).replaceChildren();
     $('fileName').title='';
-    snapshot=doc=layout=search=hit=positionsBeforeSearch=null;
+    snapshot=doc=layout=search=hit=positionsBeforeSearch=pagePosition=null;
     files=[];readers=[];changedRows=[];matches=[];filterFolders.clear();fileButtons=new Map();
     viewed=new Map();positions=new Map();folders=new Set();
     $('diff').hidden=true;
@@ -142,6 +148,8 @@ const Diff=(()=>{
       listOpen=saved?.listOpen??!compact.matches;
       grouped=saved?.grouped??true;
       $('hideTests').checked=saved?.hideTests??false;
+      $('fileQuery').value=saved?.query||'';
+      for(const path of saved?.filterFolders||[])filterFolders.add(path);
     }else remember();
     const merged=mergeDiff(next,snapshot);
     const byPath=new Map(merged.diff.map(f=>[f.path,f.version]));
@@ -160,11 +168,12 @@ const Diff=(()=>{
     $('hideTests').parentElement.title='Hide common test files and folders';
     drawFiles();
     toggleList(listOpen,false);
-    if(first||old?.path!==now()?.path)ensureFile(false);
+    if(first&&found>=0&&saved?.scroll!=null)list.scrollTop=saved.scroll;
+    else if(first||old?.path!==now()?.path)ensureFile(false);
     if(!files.length){
       closeSearch();
       panes.replaceChildren();
-      readers=[];doc=layout=null;
+      readers=[];doc=layout=pagePosition=null;
       $('meta').textContent='No visible changes';
       $('hunkPosition').parentElement.hidden=true;
       return;
@@ -457,7 +466,8 @@ const Diff=(()=>{
     if(doc?.file!==f)doc=prepareDocument(f);
     panes.replaceChildren();
     $('sideNames').replaceChildren();
-    readers=[];layout=null;changedRows=[];selected=section=0;
+    readers=[];layout=pagePosition=null;changedRows=[];selected=section=0;
+    const saved=positionMode==='resume'&&positions.get(f.path);
     rail.hidden=!!doc.note;
     $('railTip').hidden=true;
     const paired=split&&f.kind==='M'&&!doc.note;
@@ -467,7 +477,8 @@ const Diff=(()=>{
     if(doc.note){
       closeSearch();
       if(f.view){
-        pagedFile(panes,f,loadPage,labels());
+        const page=saved?.version===f.version?saved.page:null;
+        pagePosition=pagedFile(panes,f,loadPage,labels(),page);
         updatePosition();
         return;
       }
@@ -491,8 +502,7 @@ const Diff=(()=>{
       readers.push(createReader(side));
     }
     measureLayout();
-    const saved=positionMode==='resume'&&positions.get(f.path);
-    if(saved){
+    if(saved?.selected){
       const same=saved.version===f.version;
       select(locate(saved.selected,same),saved.selected.side);
       const target=locate(saved.top,same);
