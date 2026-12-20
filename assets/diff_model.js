@@ -106,7 +106,8 @@ function prepareDocument(file){
     mates[0][h.a+left]=h.b+right;
     mates[1][h.b+right]=h.a+left;
   }
-  return {file,sections,lines:[old,after],mates,words:new Map()};
+  const crlf=file.crlf?.map(numbers=>new Set(numbers));
+  return {file,sections,lines:[old,after],mates,crlf,words:new Map()};
 }
 
 function layoutDocument(doc,split){

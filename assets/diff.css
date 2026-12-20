@@ -116,6 +116,16 @@
 #sideNames>div+div{border-left:1px solid var(--line)}
 #sheet{position:relative}
 #diffPanes{--gut:105px;--lh:21px;--font:13.5px}
+.pageViewer{flex:1;min-width:0;display:flex;flex-direction:column}
+.pageBar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 14px;border-bottom:1px solid var(--line);font-size:12px;color:var(--sub)}
+.pageBar strong{margin-right:auto;font-weight:540}
+.pageBar input{width:68px;border:1px solid var(--line2);padding:4px 6px;border-radius:5px;color:var(--fg)}
+.pageBody{flex:1;min-height:0;overflow:auto;padding:12px 16px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--font)/var(--lh) var(--mono);tab-size:4;color:var(--code)}
+.pageBody .range{color:var(--info)}
+.byteLegend,.byteOffset{color:var(--muted)}
+.byteLines{white-space:pre;width:max-content}
+.byteLine>span:nth-child(3){display:inline-block;width:49ch}
+.byteLine .added,.byteLine .removed{background:color-mix(in srgb,currentColor 10%,transparent)}
 .reader{position:relative;min-width:0;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scroll-padding-left:var(--gut);scrollbar-width:thin}
 .reader:focus-visible{outline-offset:-2px;outline:1px solid var(--line2)}
 .reader+.reader{border-left:1px solid var(--line2)}
@@ -124,6 +134,7 @@
 .lineWindow{position:relative;min-width:100%;width:max-content}
 .sourceLine{height:var(--lh);line-height:var(--lh);position:relative;min-width:100%;white-space:pre;font:var(--font)/var(--lh) var(--mono);font-variant-ligatures:none;--bgline:var(--code-bg);--bgnum:var(--code-bg);color:var(--code);background:var(--bgline);tab-size:4}
 .sourceLine code{display:block;flex:none;padding-inline:12px 22px;font:inherit;white-space:pre}
+.lineEnding{margin-inline-start:1ch;color:var(--gold);font-size:11px;user-select:none}
 .gutter{flex:none;width:var(--gut);justify-content:flex-end;align-items:center;position:sticky;left:0;z-index:1;user-select:none;background:var(--bgnum);color:var(--gutter);font-size:12px;gap:6px;padding-left:6px;border-right:1px solid var(--divider)}
 .gutter span{width:5ch;text-align:right}
 .gutter b{width:17px;font-size:14px;text-align:center;flex:none}
@@ -161,6 +172,7 @@
 #liveDetail{margin-left:auto}
 #ending{color:var(--gold)}
 #emptyDiff,#diffPanes .nothing{flex:1}
+#diffPanes .nothing code{overflow-wrap:anywhere;user-select:text}
 dialog{padding:0;color:var(--fg);background:var(--panel);border:1px solid var(--line2);border-radius:13px;box-shadow:var(--shadow);width:min(550px,94vw);max-height:84dvh}
 dialog::backdrop{background:#060c1499;backdrop-filter:blur(2px)}
 .dialogHead{padding:14px 18px;border-bottom:1px solid var(--line);justify-content:space-between}

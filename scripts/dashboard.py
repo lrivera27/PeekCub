@@ -16,7 +16,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import Checkout, scan
+from live_git import Checkout, pinned, scan
 from stories import StoryStore, StoryReader, StorySummaries, recent_commits
 from local_watch import ChangeHint
 from worktrees import Worktrees
@@ -215,8 +215,34 @@ class Dashboard(ThreadingMixIn, TCPServer):
                                           name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
                                           displayed=data.get("displayed"))
         else:
+            if action == "review" and data.get("value") is not None:
+                key, version = data.get("id"), data.get("value")
+                if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{16}", key):
+                    raise ReviewError("Choose an existing slice.")
+                with self.readers:
+                    current = self.story_reader.view(key, version, force=True)
+                if (not current or current["state"] != "changed" or current.get("skipped")
+                        or current["version"] != version):
+                    raise ReviewError("The review changed or is incomplete. Refresh the slice before marking it.")
             self.stories.edit(action, data.get("id"), data.get("value"))
         return dict(stories=self.stories.list(), result=result)
+
+    def page(self, collection, key, scope, page):
+        # Resolve a version in a fresh, authenticated comparison. Never accept
+        # a file path, a Git object ID or a revision from the browser here.
+        with self.readers:
+            if collection == "stories":
+                item = self.stories.get(key)
+                if not item:
+                    return None
+                record, _ = item
+                if record["tip"]:
+                    return pinned(record, {}, page=page)
+            else:
+                record = self.trees.get(key)
+                if not record:
+                    return None
+            return scan(record, scope=scope, page=page)
 
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -377,6 +403,22 @@ class Request(BaseHTTPRequestHandler):
             if server.preferences.update(*setting.groups()):
                 return self.reply(200, True)
             return self.reply(400)
+        page = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/page/([0-9]{1,10})", self.path)
+        if self.command == "GET" and page:
+            collection, key, number = page.groups()
+            version = self.headers.get("X-PeekCub-Version", "")
+            scope = self.headers.get("X-PeekCub-Scope", "saved")
+            if (len(key) != (16 if collection == "stories" else 32)
+                    or not re.fullmatch(r"[0-9a-f]{104}(?:[0-9a-f]{24})?", version)
+                    or scope not in ("saved", "staged", "unstaged")):
+                return self.reply(400)
+            try:
+                result = server.page(collection, key, scope, (version, int(number)))
+            except ReviewError as exc:
+                result = dict(reason=str(exc))
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                result = dict(reason="File unavailable. Refresh the review.")
+            return self.reply(200 if result is not None else 404, result)
         if self.path == "/api/stories" or self.path.startswith("/api/stories/"):
             return self.story_route()
         if self.command == "GET" and self.path == "/api/worktrees":
@@ -420,7 +462,10 @@ class Request(BaseHTTPRequestHandler):
                 with server.readers:
                     try:
                         if detail:
-                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force)
+                            scope = self.headers.get("X-PeekCub-Scope", "saved")
+                            if scope not in ("saved", "staged", "unstaged"):
+                                return self.reply(400)
+                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope)
                         else:
                             data = server.story_summaries.read(key, force)
                     except ReviewError as exc:

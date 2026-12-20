@@ -26,7 +26,7 @@ class InstallTests(DashboardCase):
         self.git("branch", "-M", "main")
         self.git("remote", "add", "origin", PROJECT + ".git")
         root = Path(__file__).resolve().parents[1]
-        for name in ("scripts", "assets", "peekclub"):
+        for name in ("scripts", "assets", "peekcub"):
             shutil.copytree(root / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
         self.commit("Original PeekCub")
         self.original = self.git("rev-parse", "HEAD").decode().strip()

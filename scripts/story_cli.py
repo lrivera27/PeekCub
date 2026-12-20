@@ -11,11 +11,11 @@ from stories import StoryStore, checkout_at
 def skill():
     archive = getattr(__loader__, "archive", None)
     if archive:
-        source = __loader__.get_data("peekclub/SKILL.md").decode("utf8")
+        source = __loader__.get_data("peekcub/SKILL.md").decode("utf8")
         app = Path(archive).absolute()
     else:
         app = Path(__file__).resolve().with_name("server.py")
-        source = (app.parents[1] / "peekclub" / "SKILL.md").read_text(encoding="utf8")
+        source = (app.parents[1] / "peekcub" / "SKILL.md").read_text(encoding="utf8")
     # A single-quoted PowerShell literal keeps spaces and dollar signs intact.
     literal = "'" + str(app).replace("'", "''") + "'"
     return source.replace('"PeekCub.pyzw"', literal)
@@ -39,7 +39,7 @@ def run(argv, path):
     rename.add_argument("id")
     rename.add_argument("title")
     actions.add_parser("remove", help="Stop tracking a slice without changing Git").add_argument("id")
-    actions.add_parser("skill", help="Print the optional peekclub command list with this app's path")
+    actions.add_parser("skill", help="Print the optional peekcub command list with this app's path")
     args = cli.parse_args(argv)
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")

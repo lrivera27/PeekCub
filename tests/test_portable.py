@@ -410,7 +410,7 @@ class Portable(DashboardCase):
             artifact = Path(output) / "PeekCub.pyz"
             build(artifact)
             with ZipFile(artifact) as package:
-                self.assertTrue(all(name.endswith((".py", ".html")) or name == "peekclub/SKILL.md"
+                self.assertTrue(all(name.endswith((".py", ".html")) or name == "peekcub/SKILL.md"
                                     for name in package.namelist()))
                 self.assertIn("app_updates.py", package.namelist())
                 self.assertIn("_peekcub_version.py", package.namelist())

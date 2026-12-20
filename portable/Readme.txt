@@ -36,10 +36,14 @@ Find your work
 
 Review a change
   Select a worktree. The full file is scrollable, including unchanged lines.
-  All changes compares HEAD to saved files. If saved files match HEAD but
-  staged edits exist, PeekCub shows those edits and labels them. Staged
-  compares HEAD to the index. Unstaged compares the index to saved files.
-  Eligible new files appear in All changes and Unstaged.
+  All changes lists changes to saved files and the index. A file that
+  matches HEAD on disk but differs in the index is labeled Staged. When
+  both versions differ, choose Staged to compare HEAD to the index or
+  Unstaged to compare the index to saved files. New files that Git does
+  not ignore appear in All changes and Unstaged.
+  Large files and patches open in pages. Enter a page number and press
+  Enter to jump. Binary and non-UTF-8 files show bytes before and after.
+  Next difference jumps to the next page containing a changed byte.
   The file tree groups changes by folder. Click a folder to collapse it,
   Alt+click to toggle all its descendants, or use Collapse all above the tree.
   In the tree, Up and Down move focus. Left and Right close and open folders.
@@ -60,7 +64,8 @@ Follow a story
   Open any slice to read the full diff. Shift+Left and Shift+Right move
   through a story. The selector jumps between stories. Use the three dots
   to rename, reorder or remove a slice. Removing a slice leaves Git intact.
-  Slice reviewed persists until the app sees a change to the live diff.
+  Use Base to index and Unstaged for a live slice. Return to All changes
+  to mark the slice reviewed. The mark clears when the comparison changes.
 
   Optional commands from the extracted folder
     python -I -S -B PeekCub.pyzw story add "Checkout" --worktree C:\src\store
@@ -68,8 +73,8 @@ Follow a story
     python -I -S -B PeekCub.pyzw story --help
 
   Add --commit HEAD to pin a commit. Add --label "Name" for a custom title.
-  The command below prints an optional peekclub skill with this app's path.
-  Save the text as .codex\skills\peekclub\SKILL.md under your user folder
+  The command below prints an optional peekcub skill with this app's path.
+  Save the text as .codex\skills\peekcub\SKILL.md under your user folder
   if you use Codex. Regenerate it if you move the app.
     python -I -S -B PeekCub.pyzw story skill
 
@@ -107,9 +112,14 @@ What stays local
   No file contents or patches are saved. File positions, individual file
   viewed marks and folders opened from the picker last for the session.
 
-Limits
+Review coverage
   Use a complete local checkout with a commit. Network drives, redirected
   paths, unresolved conflicts and certain Git filters or includes can prevent
-  review. Binary and non-UTF-8 contents are omitted. Ignore rules, file size,
-  links and the number of new files can limit previews. Reviews are bounded
-  to 32 MiB and 200,000 input lines per scan, with an 8 MB base-file limit.
+  review. PeekCub shows blocked paths and explains why it cannot open them.
+  If it cannot verify the change list or Git ignore rules, review pauses.
+  Incomplete slices cannot be marked reviewed. Open a nested repository
+  separately to inspect changes inside it.
+
+  The inline view holds up to 32 MiB and 200,000 input lines. Larger
+  changes and individual base or new files over 8 MB use pages. The file
+  list includes every changed path regardless of the inline budget.

@@ -35,7 +35,7 @@
     if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
     if(force)headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
-    if(path.startsWith('worktrees/')&&path.endsWith('/view'))headers['X-PeekCub-Scope']=active.scope;
+    if(path.endsWith('/view')||path.includes('/page/'))headers['X-PeekCub-Scope']=active.scope;
     const response = await fetch('/api/' + path, {
       method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'same-origin',
@@ -47,6 +47,11 @@
     }
     if (!response.ok) throw Error('Local request failed');
     return response.json();
+  }
+
+  function readPage(version,number){
+    const url=(active.slice?'stories/':'worktrees/')+active.id+'/page/'+number;
+    return request(url,'GET',version);
   }
 
   const updates=updateNotice(request,async address=>{
@@ -269,7 +274,7 @@
       }
     }
     row.bar.hidden=row.delta.hidden;
-    row.issue.textContent=s.reason||(s.skipped?'Some files omitted':s.indexOnly?'Staged only':
+    row.issue.textContent=s.reason||(s.blocked?s.blocked+' blocked':s.indexOnly?'Staged only':
       s.state==='checking'?'Checking…':s.state==='clean'?'Clean':'');
     row.count.textContent=s.count?s.count+(s.count===1?' file':' files'):'';
     row.summary=s;
@@ -329,7 +334,7 @@
     active=row;
     if(push)route(!switching,'list');
     selection++;
-    row.scope=row.slice?'story':'saved';
+    row.scope='saved';
     row.savedViews??=new Map();
     row.version='';
     $('compare').hidden=true;
@@ -388,6 +393,7 @@
     selection++;
     active.scope=scope;
     active.version='';
+    if(active.slice)stories.bar(active);
     $('compare').value=scope;
     Diff.reset();
     waiting('Opening diff…','Reading comparison');
@@ -408,23 +414,23 @@
       if(stopped||active!==row||visit!==selection||hasModal())return;
       if(!response){home(row.slice?'Slice no longer available.':'Worktree no longer available.');return}
       const {model:snapshot,...s}=response;
-      if(row.scope==='saved')paintRow(row,s);
-      if(!row.slice&&s.staged!=null){
+      if(!row.slice&&row.scope==='saved')paintRow(row,s);
+      if((!row.slice||!row.tip)&&s.staged!=null){
         if(!s.staged&&row.scope!=='saved'){
           changeScope('saved');
           notify('Nothing staged · Showing all changes');
           return;
         }
         $('compare').hidden=!s.staged;
-        text($('compare').options[1],'Staged ('+s.staged+')');
+        text($('compare').options[1],(row.slice?'Base to index':'Staged')+' ('+s.staged+')');
       }
       if(s.state==='clean'){
         if(Diff.hasData())Diff.reset();
         row.savedViews.delete(row.scope);
         row.version='';
-        const heading=s.skipped?'No displayable changes':row.slice?'No changes in this slice':
-          row.scope==='unstaged'?'No unstaged changes':'No changes against HEAD';
-        waiting(heading,'Watching for saves',s.skipped?'alert':'checkCircle');
+        const heading=row.scope==='unstaged'?'No unstaged changes':
+          row.slice?'No changes in this slice':'No changes against HEAD';
+        waiting(heading,'Watching for saves','checkCircle');
       }else if(snapshot){
         try{
           Diff.load(snapshot,row.savedViews.get(row.scope));
@@ -434,27 +440,29 @@
         }
         row.version=s.version;
       }else if(s.state!=='changed'){
-        if(row.slice){
-          if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
-          Diff.reset();row.version='';stories.sync(row,s);
-        }
-        if(!Diff.hasData())waiting(row.slice?'Slice unavailable':'Diff unavailable','Retrying…','alert');
+        if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
+        Diff.reset();row.version='';
+        if(row.slice)stories.sync(row,s);
+        waiting(row.slice?'Slice unavailable':'Diff unavailable','Retrying…','alert');
         state('Paused','error');
         message(s.reason||'Refreshing worktree…',true);
         return;
       }
+      if(row.slice)stories.sync(row,s);
+      if(s.blocked){
+        state('Incomplete','error');
+        message(s.blocked+(s.blocked===1?' file blocked':' files blocked')+' · Select a blocked path for details',true);
+        return;
+      }
       if(row.slice){
-        stories.sync(row,s);
         state(row.tip?'Pinned':'Live','ok');
-        message(s.skipped?'Some new files omitted':s.state==='clean'?
+        message(row.scope==='staged'?'Starting commit to index':row.scope==='unstaged'?'Index to worktree':s.state==='clean'?
           row.tip?'This commit has no file changes.':'Watching for saves and new commits in this worktree.':
-          row.tip?'Pinned commit · '+s.tip:s.indexOnly?'Staged changes only':'Tracking from '+row.baseline.slice(0,8)+' · HEAD '+s.tip,
-          !!s.skipped);
+          row.tip?'Pinned commit · '+s.tip:s.indexOnly?'Index changes only':'Tracking from '+row.baseline.slice(0,8)+' · HEAD '+s.tip);
         return;
       }
       state('Live','ok');
-      if(s.skipped)message('Some new files omitted · Check ignores, links or size',true);
-      else if(row.scope==='staged')message('Staged changes · HEAD '+s.tip);
+      if(row.scope==='staged')message('Staged changes · HEAD '+s.tip);
       else if(s.indexOnly)message('Staged only · Saved files match HEAD',true);
       else if(s.state==='clean')message(row.scope==='unstaged'?'Choose All changes to see staged edits.':
         'Save a file in this worktree to see its changes here.');
@@ -513,7 +521,7 @@
         if(stale)row.lastCheck=0;
         if(recent){
           row.lastCheck=Date.now();
-          if(recent.version!==row.summary?.version||recent.state!==row.summary?.state||recent.skipped!==row.summary?.skipped){
+          if(recent.version!==row.summary?.version||recent.state!==row.summary?.state||recent.blocked!==row.summary?.blocked){
             paintRow(row,recent,true);
           }
         }
@@ -726,7 +734,7 @@
       openRepo.hidden=$('openKey').hidden=!folderDialog;
       $('treeSort').value=settings.sort;
       theme(settings.theme||'dark');
-      Diff.settings(settings,savePreference);
+      Diff.settings(settings,savePreference,readPage);
     }catch{preferenceWarning()}
     if(stopped)return;
     hideClean.disabled=$('treeSort').disabled=false;

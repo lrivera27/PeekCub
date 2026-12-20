@@ -34,7 +34,7 @@ def _candidate(directory, latest, path):
     """Build from commit data with the running app's packer. No checkout or downloaded build scripts."""
     source = directory / "snapshot.zip"
     _local(directory, "archive", "--format=zip", "-0", "--output=" + str(source), latest, "--",
-           "scripts", "assets", "peekclub/SKILL.md")
+           "scripts", "assets", "peekcub/SKILL.md")
     try:
         with ZipFile(source) as archive:
             _require(sum(i.file_size for i in archive.infolist()) <= 16 * 1024 * 1024,
