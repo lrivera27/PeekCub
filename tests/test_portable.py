@@ -343,13 +343,7 @@ class Portable(DashboardCase):
             self.assertNotIn(str(other), preferences.read_text())
 
     def test_browser_repository_drilldown_and_history(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
             other = Path(folder) / "second-location" / self.repo.name
             shutil.copytree(self.repo, other)
@@ -423,13 +417,7 @@ class Portable(DashboardCase):
             self.assertIn(b"--browser", result.stdout)
 
     def test_browser_reading_and_switching_comparisons(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         path = "Service.cs"
         lines = ["class Service {"] + [f"    int value{i} = {i};" for i in range(2, 20000)] + ["}"]
         self.file(path, "\n".join(lines)+"\n")

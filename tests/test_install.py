@@ -221,13 +221,7 @@ class InstallTests(DashboardCase):
             target.apply.assert_called_once_with(self.original, self.latest, updates.cancelled)
 
     def test_browser_click_installs_restarts_and_returns_to_story(self):
-        try:
-            from playwright.sync_api import sync_playwright, expect
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         from live_git import Checkout
         target = UpdateTarget(self.app, restart=True, roots=[self.repo])
         prefs = self.home / "PeekCub" / "preferences.json"

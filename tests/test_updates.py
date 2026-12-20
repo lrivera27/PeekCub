@@ -1,6 +1,5 @@
 """The update checker runs independently of any repository under review."""
 import os
-import shutil
 import subprocess
 import threading
 from unittest.mock import patch
@@ -133,13 +132,7 @@ class UpdateTests(DashboardCase):
             self.assertEqual(reopened.preferences.values["updates"], "off")
 
     def test_pill_and_compare_link_in_the_browser(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         available = dict(state="available", latest=self.tip, subject="Show nested folders")
         with patch("app_updates.compare_build", return_value=available), running(Dashboard(roots=[self.repo])) as server:
             server.updates = self.updates

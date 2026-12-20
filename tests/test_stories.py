@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 import os
-import shutil
 import subprocess
 import sys
 from unittest.mock import patch
@@ -250,13 +249,7 @@ class StoryTests(DashboardCase):
         self.assertEqual(self.stories.list()[0]["slices"][0]["id"], pin["id"])
 
     def test_browser_cli_and_worktree_review_round_trip(self):
-        try:
-            from playwright.sync_api import sync_playwright, expect
-        except ImportError:
-            self.skipTest("Playwright unavailable")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "a live edit\n")
         with running(self.app) as app, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)

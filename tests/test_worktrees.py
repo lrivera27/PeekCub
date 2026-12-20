@@ -1,6 +1,5 @@
 """Live worktree discovery and full-file browsing in disposable Git checkouts."""
 from pathlib import Path
-import shutil
 import tempfile
 from threading import Thread
 import unittest
@@ -104,13 +103,7 @@ class WorktreeTests(DashboardCase):
             self.assertEqual(third.preferences.values, dict(sort="newest", hideClean=True))
 
     def test_browser_click_worktree_to_watch_diff(self):
-        try:
-            from playwright.sync_api import sync_playwright, expect
-        except ImportError:
-            self.skipTest("Playwright unavailable")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
         thread = Thread(target=self.server.run)
         thread.start()
         try:

@@ -1,5 +1,4 @@
 """Full-file reviews using the same data path as the portable app."""
-import shutil
 from threading import Thread
 
 from test_dashboard import DashboardCase
@@ -23,13 +22,7 @@ class FullReviewTests(DashboardCase):
         self.assertEqual([edit[0] for edit in model["diff"][0]["edits"]], [50, 10000, 19989])
 
     def test_browser_opens_live_diff_and_open_file_list(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright and Chromium")
-        browser_path = shutil.which("chromium") or shutil.which("google-chrome")
-        if not browser_path:
-            self.skipTest("Chromium executable unavailable")
+        expect, sync_playwright, browser_path = self.browser_tools()
         functions = [
             f"def flow_{start}_step_{i}(large_argument_name: str):\n"
             f"    return flow_{start}_step_{i+1}(large_argument_name)\n"

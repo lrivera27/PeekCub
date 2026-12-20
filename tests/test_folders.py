@@ -1,5 +1,4 @@
 """Navigate real nested Git changes in the portable viewer."""
-import shutil
 from pathlib import Path
 
 from test_dashboard import DashboardCase
@@ -9,13 +8,7 @@ from test_portable import running
 
 class FolderTreeTests(DashboardCase):
     def test_hierarchy_disclosure_search_and_refresh(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
 
         paths = ["src/ui/menu/Entry2.cs", "src/ui/menu/Entry10.cs", "src/ui/View.cs",
                  "src/api/menu/Entry2.cs", "tests/ui/ViewTests.cs", "root.md"]
@@ -106,13 +99,7 @@ class FolderTreeTests(DashboardCase):
                 browser.close()
 
     def test_hide_all_tests_preserves_sidebar_choice(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        binary = shutil.which("chromium") or shutil.which("google-chrome")
-        if not binary:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, binary = self.browser_tools()
 
         self.file("ViewTests.cs", "test change\n")
         with running(Dashboard(0, [self.repo])) as server, sync_playwright() as pw:
