@@ -488,6 +488,7 @@ class Portable(DashboardCase):
                 expect(page.locator("#diffPanes")).to_contain_text("revised = 9000;", timeout=8000)
                 expect(page.locator("#viewFlag")).to_have_attribute("aria-pressed", "false")
                 self.assertLess(page.locator(".sourceLine").count(), 180)
+                page.locator("#menuButton").click()
                 page.locator("#theme").click()
                 expect(page.locator("html")).to_have_attribute("data-theme", "light")
                 page.locator("#backHome").click()

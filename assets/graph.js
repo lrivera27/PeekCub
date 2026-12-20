@@ -126,27 +126,44 @@ function gitGraph({request,open}){
   const date=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
   // Each comparison owns its file positions, independently of the rows being
   // rebuilt by search, branch changes or a trip back to the worktree list.
-  const comparisons=new Map(),unfiltered=new Map();
+  const comparisons=new Map(),unfiltered=new Map(),commits=new Map();
+  let baseEntry=null;
   let shownBranch=null,lastOffset=0;
   let lastVisit,origin,repo,tree,entries=[],selected=null,base=null,lanes=[],generation=0,timer,stamp,next,worktrees;
-  function highlight(){
-    for(const entry of entries){
-      entry.node.tabIndex=entry===selected?0:-1;
-      entry.node.setAttribute('aria-pressed',String(entry===selected));
-      entry.node.classList.toggle('isBase',entry.commit?.oid===base);
+  function highlight(previous){
+    if(previous&&previous!==selected){
+      previous.node.tabIndex=-1;
+      previous.node.setAttribute('aria-pressed','false');
+    }
+    if(selected){
+      selected.node.tabIndex=0;
+      selected.node.setAttribute('aria-pressed','true');
+    }
+    const start=commits.get(base);
+    if(start!==baseEntry){
+      baseEntry?.node.classList.remove('isBase');
+      start?.node.classList.add('isBase');
+      baseEntry=start;
     }
     baseButton.setAttribute('aria-pressed',String(!!base));
     baseButton.disabled=!base&&!selected?.commit;
     text(baseButton,base?'From '+base.slice(0,8)+' ×':'Compare from');
     baseButton.title=base?'Clear comparison base':'Use this commit as the starting point, then select another commit';
+    baseButton.setAttribute('aria-label',base?'Clear comparison base '+base.slice(0,8):'Compare from this commit');
   }
   function select(entry,focus=true){
     if(!entry)return;
+    const previous=selected;
     selected=entry;
-    highlight();
+    highlight(previous);
     const {commit,live,node}=entry;
     const tip=commit?.oid;
     const from=tip&&base!==tip?base:null;
+    if(focus)node.focus({preventScroll:true});
+    node.scrollIntoView({block:'nearest'});
+    // Setting the starting point alone leaves the comparison intact.
+    if(previous===entry&&entry.from===from)return;
+    entry.from=from;
     const label=live?'Working tree · '+live.label:(from?from.slice(0,8)+' → ':'')+tip.slice(0,8)+' · '+commit.subject;
     const key=live?'live:'+live.id+':'+(live.binding||live.oid):(from||'parent')+':'+tip;
     const prior=comparisons.get(key);
@@ -154,13 +171,15 @@ function gitGraph({request,open}){
       label,tip,scope:prior?.scope,live,base:from,node:origin,savedViews:prior?.savedViews};
     comparisons.set(key,row);
     open(row);
-    if(focus)node.focus({preventScroll:true});
-    node.scrollIntoView({block:'nearest'});
   }
   function add(entry){
     const chart=entry.node.querySelector(':scope > svg');
     if(chart)entry.node.style.minWidth=(Number(chart.getAttribute('width'))+195)+'px';
     entry.node.tabIndex=-1;
+    entry.node.setAttribute('aria-pressed','false');
+    entry.index=entries.length;
+    entry.node.dataset.index=entry.index;
+    if(entry.commit)commits.set(entry.commit.oid,entry);
     entries.push(entry);
     entry.node.onclick=()=>select(entry);
     list.append(entry.node);
@@ -201,6 +220,7 @@ function gitGraph({request,open}){
       shownBranch=search.value.trim()?null:branch.value;
       restore??=refresh?bookmark():unfiltered.get(shownBranch);
       selected=null;entries=[];lanes=[];next=0;stamp=null;lastOffset=0;
+      commits.clear();
       list.replaceChildren();scroll.scrollTop=scroll.scrollLeft=0;
       highlight();
     }
@@ -230,7 +250,7 @@ function gitGraph({request,open}){
           for(const b of data.branches)branch.add(new Option(b.name,b.ref,false,b.ref===current));
         }
         for(const commit of data.commits)append(commit,offset);
-        if(previous)keep=entries.find(e=>e.live?e.live.id===previous.live?.id:e.commit.oid===previous.commit?.oid);
+        if(previous)keep=previous.live?entries.find(e=>e.live?.id===previous.live.id):commits.get(previous.commit.oid);
         // A new commit can push the selected row onto the following page.
         // Stop there even if a sparse search lost its only matching commit.
       }while(restore&&next!==null&&((previous&&!keep&&offset<=previous.offset)||
@@ -267,10 +287,10 @@ function gitGraph({request,open}){
     if(projects.length===1)return start(projects[0]);
     const picker=$('graphPicker'),filter=$('graphFilter'),options=$('graphProjects');
     function show(){
-      const query=filter.value.toLowerCase().trim();
+      const terms=filter.value.toLowerCase().trim().split(/\s+/);
       options.replaceChildren();
       for(const project of projects){
-        if(!project.search.includes(query)||!repos.get(project.id))continue;
+        if(!terms.every(word=>project.search.includes(word))||!repos.get(project.id))continue;
         const button=el('button','graphRepo'),labels=el('span','graphRepoText');
         labels.append(el('strong','',project.name),el('small','',project.location));
         button.append(icon('repo'),labels,icon('right'));
@@ -290,6 +310,15 @@ function gitGraph({request,open}){
     filter.onkeydown=e=>{
       if(e.key==='Enter'){e.preventDefault();options.firstElementChild?.click()}
       if(e.key==='ArrowDown'){e.preventDefault();options.firstElementChild?.focus()}
+      if(e.key==='ArrowUp'){e.preventDefault();options.lastElementChild?.focus()}
+    };
+    options.onkeydown=e=>{
+      if(e.altKey||e.metaKey||e.ctrlKey)return;
+      const targets={ArrowDown:e.target.nextElementSibling||filter,ArrowUp:e.target.previousElementSibling||filter,
+        Home:options.firstElementChild,End:options.lastElementChild};
+      if(!Object.hasOwn(targets,e.key))return;
+      e.preventDefault();
+      targets[e.key]?.focus();
     };
     show();
     picker.showModal();
@@ -318,6 +347,7 @@ function gitGraph({request,open}){
     lastVisit={...bookmark(),group:repo.id,origin,base,folded:scroll.hidden,query:search.value,
       ref:branch.value,name:branch.selectedOptions[0]?.text};
     panel.hidden=true;list.replaceChildren();entries=[];selected=null;worktrees=null;
+    commits.clear();baseEntry=null;
   }
   branch.onchange=()=>load();
   search.oninput=()=>{
@@ -341,8 +371,8 @@ function gitGraph({request,open}){
     if(scroll.hidden||e.target.matches('input,select,textarea')||e.altKey||e.metaKey||e.ctrlKey)return false;
     if(!['ArrowUp','ArrowDown'].includes(e.key)||!list.contains(e.target)&&!e.shiftKey)return false;
     e.preventDefault();
-    const current=entries.find(entry=>entry.node===e.target)||selected;
-    select(entries[entries.indexOf(current)+(e.key==='ArrowUp'?-1:1)]);
+    const current=list.contains(e.target)?entries[Number(e.target.dataset.index)]:selected;
+    if(current)select(entries[current.index+(e.key==='ArrowUp'?-1:1)]);
     return true;
   }
   return {start,choose,close,key,refresh:()=>load(false,true)};

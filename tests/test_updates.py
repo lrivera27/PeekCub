@@ -143,7 +143,8 @@ class UpdateTests(DashboardCase):
                     external = []
                     page.on("request", lambda req: external.append(req.url) if not req.url.startswith(server.origin) else None)
                     page.goto(server.origin + "/#" + server.token)
-                    page.locator("#updateBtn").click()
+                    page.locator("#menuButton").click()
+                    page.locator("#menuUpdate").click()
                     page.locator("#checkUpdate").click()
                     expect(page.locator("#updateState")).to_have_text("Update available")
                     expect(page.locator("#updateSubject")).to_have_text(available["subject"])

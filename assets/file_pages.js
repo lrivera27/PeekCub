@@ -60,12 +60,23 @@ function pagedFile(panes,file,load,labels,saved){
         const line=el('div','byteLine'),same=rows[0]===rows[1];
         line.append(el('span','byteOffset',offset+'  '),el('b','',same?'  ':side?'+ ':'− '));
         const hex=el('span'),ascii=el('span','byteText');
+        // One span per run lets an unbroken page of unchanged or added bytes
+        // render without thousands of single-character elements.
+        let prior='',digits='',characters='';
+        function flush(){
+          if(!digits)return;
+          hex.append(el('span',prior,digits));
+          ascii.append(el('span',prior,characters));
+          digits=characters='';
+        }
         for(let n=0;n<row.length;n+=2){
           const pair=row.slice(n,n+2),code=parseInt(pair,16);
           const cls=pair===rows[1-side].slice(n,n+2)?'':side?'added':'removed';
-          hex.append(el('span',cls,pair+' '));
-          ascii.append(el('span',cls,code>=32&&code<=126?String.fromCharCode(code):'.'));
+          if(cls!==prior){flush();prior=cls}
+          digits+=pair+' ';
+          characters+=code>=32&&code<=126?String.fromCharCode(code):'.';
         }
+        flush();
         line.append(hex,ascii);
         lines.append(line);
       }
@@ -74,6 +85,8 @@ function pagedFile(panes,file,load,labels,saved){
   }
   async function show(number,position){
     current=number;
+    const navigating=bar.contains(document.activeElement);
+    viewer.setAttribute('aria-busy','true');
     bar.replaceChildren(el('strong','',file.note));
     body.textContent='Reading page…';
     try{
@@ -91,6 +104,9 @@ function pagedFile(panes,file,load,labels,saved){
       if(!viewer.isConnected)return;
       body.textContent=error.message;
       button('Retry',number);
+    }finally{
+      viewer.removeAttribute('aria-busy');
+      if(navigating&&viewer.isConnected&&document.activeElement===document.body)body.focus({preventScroll:true});
     }
   }
   show(saved?.number||0,saved);

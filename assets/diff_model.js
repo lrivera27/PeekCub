@@ -11,15 +11,23 @@ function testPath(path){
 }
 
 function mergeDiff(snapshot,prior){
-  const files=new Map((prior?.diff||[]).map(f=>[f.path,f]));
-  const diff=snapshot.diff.map(file=>{
-    const old=files.get(file.path);
+  // Saves normally keep Git's path order. Only build a lookup if a path
+  // moved, appeared or disappeared between snapshots.
+  let files;
+  const diff=snapshot.diff.map((file,index)=>{
+    if(!file.reuse&&!file.reuseBase)return file;
+    let old=prior?.diff[index];
+    if(old?.path!==file.path){
+      files??=new Map((prior?.diff||[]).map(f=>[f.path,f]));
+      old=files.get(file.path);
+    }
     if(file.reuse){
       if(!old||old.version!==file.version)throw Error('Missing file version');
       return old;
     }
     if(file.reuseBase){
-      if(!old?.base||old.version.slice(0,40)!==file.version.slice(0,40))throw Error('Missing base');
+      // The suffix is the change digest. Git object IDs may have 40 or 64 digits.
+      if(!old?.base||old.version.slice(0,-64)!==file.version.slice(0,-64))throw Error('Missing base');
       file.base=old.base;
     }
     return file;

@@ -6,21 +6,22 @@
 #fileList{flex:none;width:min(var(--file-width),46vw);background:var(--top);border-right:1px solid var(--line)}
 #resizeFiles{flex:none;width:7px;margin:0 -3px 0 -4px;position:relative;z-index:4;cursor:col-resize;touch-action:none}
 #resizeFiles:is(:hover,:focus-visible,.dragging)::after{content:"";position:absolute;left:3px;top:0;bottom:0;background:var(--accent);width:2px}
-.listHeading{height:52px;padding:0 15px;justify-content:space-between;gap:6px;flex:none}
+.listHeading{height:54px;padding:0 15px;justify-content:space-between;gap:6px;flex:none}
 #closeList{display:none}
-.listHeading h2{font-size:15px;gap:7px;letter-spacing:-.25px}
+.listHeading h2{font-size:16px;gap:7px;letter-spacing:-.25px}
 #fileCount{font-size:11px;padding:1px 6px}
 #overallStats{font-size:12px;gap:6px;overflow:hidden;min-width:0;flex:0 1 auto}
 .fileOptions{gap:6px;padding:0 10px 10px 12px;border-bottom:1px solid var(--divider)}
-.fileQuery{height:30px;flex:1;min-width:0;background:var(--field);border-radius:6px;padding:0 8px;gap:6px;border-color:var(--line)}
+.fileQuery{height:34px;flex:1;min-width:0;background:var(--field);border-radius:7px;padding:0 8px;gap:6px;border-color:var(--line2)}
 .fileQuery i svg{width:15px}
 .fileQuery kbd{font-size:11px}
-#groupFiles,#foldFiles{height:30px;width:30px}
-#changedFiles{padding:7px 7px 14px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:10px;container-type:inline-size}
+#groupFiles,#foldFiles{height:34px;width:32px}
+#changedFiles{padding:var(--tree-padding);overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scroll-padding-block:var(--tree-padding);container-type:inline-size}
+.treeItems{position:relative}
 .folder,.fileItem{
   --step:clamp(9px,calc((100cqi - 170px)/var(--tree-levels,1)),16px);
   --offset:min(calc(var(--depth,0)*var(--step)),max(44px,100cqi - 138px));
-  width:100%;position:relative;min-height:31px;text-align:left;font-size:13px;
+  width:100%;position:absolute;height:var(--row-height);text-align:left;font-size:13px;
   padding:4px 7px 4px calc(6px + var(--offset));gap:7px
 }
 .folder::before,.fileItem::before{
@@ -38,7 +39,7 @@
 .folder.onPath .folderName{color:var(--fg)}
 .folder.onPath[aria-expanded=false]{background:var(--select);box-shadow:inset 2px 0 var(--accent)}
 .folder.onPath[aria-expanded=false] .folderName,.folder.onPath[aria-expanded=false] .folderCount{color:var(--sel-ink)}
-.fileItem{color:var(--sub);min-height:32px}
+.fileItem{color:var(--sub)}
 .fileItem[aria-current=true]::before,.folder.onPath[aria-expanded=false]::before{opacity:.4}
 @container(max-width:216px){
  .fileItem .numstat{display:none}
@@ -56,11 +57,11 @@
 .fileItem.viewed:not([aria-current=true]) .baseName{color:var(--muted)}
 .fileItem .numstat{margin-left:auto;font-size:11.5px;gap:6px}
 .fileDir{color:var(--muted);font-size:11.5px;margin-left:5px}
-.noFiles{text-align:center;color:var(--muted);margin-block:24px;font-size:13px}
-.noFiles button{color:var(--accent);padding:3px 8px}
+.noFiles{flex:1;text-align:center;color:var(--muted);margin-block:24px;font-size:13px;overflow:auto}
+.noFiles button{display:block;margin:6px auto;color:var(--accent);padding:6px 10px}
 #progress{border-top:1px solid var(--line);padding:13px 14px 14px;background:var(--top)}
 #progress>div{font-size:12px;gap:6px;color:var(--muted);justify-content:space-between;flex-wrap:wrap}
-#nextUnread{color:var(--accent);gap:4px;font-size:12px}
+#nextUnread{color:var(--accent);gap:4px;font-size:12.5px;min-height:26px}
 #nextUnread i svg{width:13px;height:13px}
 #viewProgress{margin-top:10px;display:block;border:0;border-radius:4px;overflow:hidden;width:100%;height:4px;appearance:none;background:var(--track);color:var(--accent)}
 #viewProgress::-webkit-progress-bar{background:var(--track)}
@@ -68,16 +69,16 @@
 #viewProgress::-moz-progress-bar{background:var(--accent)}
 #fileContent{background:var(--code-bg);container-type:inline-size;position:relative}
 #fileBar,#diffTools,#diffStatus,#sideNames{flex:none;min-width:0;padding-inline:14px}
-#fileBar{min-height:52px;gap:14px;border-bottom:1px solid var(--line);background:var(--panel)}
+#fileBar{min-height:54px;gap:14px;border-bottom:1px solid var(--line);background:var(--panel)}
 .fileActions{gap:2px;flex:none}
-.fileActions .tool{height:28px;width:26px}
+.fileActions .tool{height:32px;width:30px}
 #toggleList{margin-right:6px}
 #toggleList[aria-expanded=true]{color:var(--accent)}
 .fileTitle{gap:5px;min-width:0;flex:1}
 #fileName{min-width:0;white-space:nowrap;text-align:left;border-radius:3px;font:600 13.5px/1.5 var(--mono);color:var(--fg);letter-spacing:-.12px;text-overflow:clip;scrollbar-width:none;overflow-x:auto}
 #fileName:hover,#fileName:hover .pathDir{color:var(--accent)}
 .pathDir{color:var(--muted);font-weight:400}
-#copyPath{color:var(--muted);width:25px;height:26px}
+#copyPath{color:var(--muted);width:30px;height:32px}
 #copyPath i svg{width:15px}
 .rightTools{gap:10px;flex:none}
 .smallButton{padding:5px 8px;gap:5px;font-size:12.5px;color:var(--sub)}
@@ -89,8 +90,8 @@
 .diffStyle button{font-size:12px;font-weight:550;line-height:1.5;gap:6px;color:var(--muted);padding:4px 10px;justify-content:center}
 .diffStyle button i svg{height:15px;width:15px}
 .diffStyle button:hover{color:var(--fg)}
-.diffStyle button[aria-pressed=true]{color:var(--fg);background:var(--track);box-shadow:0 1px 2px #0001}
-#diffTools{background:var(--top);border-bottom:1px solid var(--line);min-height:39px;gap:15px;font-size:12px;color:var(--sub)}
+.diffStyle button[aria-pressed=true]{color:var(--sel-ink);background:var(--deep);box-shadow:0 1px 2px #0001}
+#diffTools{background:var(--top);border-bottom:1px solid var(--line);min-height:42px;gap:15px;font-size:12.5px;color:var(--sub)}
 #meta{gap:8px;flex:1;overflow:hidden;white-space:nowrap}
 #meta i{color:var(--dim)}
 #meta i svg{width:14px;height:14px}
@@ -98,11 +99,11 @@
 .fileKind{font-size:11px;font-weight:580;color:var(--gold);padding:1px 6px;border-radius:5px;background:color-mix(in srgb,currentColor 10%,transparent);margin-left:4px}
 .fileKind[data-kind=A]{color:var(--plus)}
 .fileKind[data-kind=D]{color:var(--minus)}
-#testFilter{gap:7px;white-space:nowrap}
+#testFilter{gap:7px;white-space:nowrap;min-height:30px}
 #testFilter input{width:14px;height:14px}
 .changeButtons{border-left:1px solid var(--line);padding-left:14px;gap:2px;white-space:nowrap}
-.changeButtons .tool{height:25px;width:25px}
-#hunkPosition{height:25px;padding:0 6px;font-size:12px;font-weight:550}
+.changeButtons .tool{height:30px;width:30px}
+#hunkPosition{height:30px;padding:0 6px;font-size:12.5px;font-weight:550}
 #findBar{background:var(--panel);gap:4px;min-height:46px;flex:none;padding-inline:14px;justify-content:flex-end;border-bottom:1px solid var(--line)}
 .searchField{background:var(--field);height:32px;width:min(420px,65%);padding:0 8px;min-width:80px}
 #matchCount{font-size:12px;color:var(--sub);white-space:nowrap}
@@ -127,7 +128,7 @@
 .byteLine>span:nth-child(3){display:inline-block;width:49ch}
 .byteLine .added,.byteLine .removed{background:color-mix(in srgb,currentColor 10%,transparent)}
 .reader{position:relative;min-width:0;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scroll-padding-left:var(--gut);scrollbar-width:thin}
-.reader:focus-visible{outline-offset:-2px;outline:1px solid var(--line2)}
+.reader:focus-visible{outline-offset:-2px;outline:2px solid var(--accent)}
 .reader+.reader{border-left:1px solid var(--line2)}
 #diffPanes.paired .reader{overflow-x:scroll}
 .lines{min-width:100%;position:relative}
@@ -173,14 +174,17 @@
 #ending{color:var(--gold)}
 #emptyDiff,#diffPanes .nothing{flex:1}
 #diffPanes .nothing code{overflow-wrap:anywhere;user-select:text}
-dialog{padding:0;color:var(--fg);background:var(--panel);border:1px solid var(--line2);border-radius:13px;box-shadow:var(--shadow);width:min(550px,94vw);max-height:84dvh}
-dialog::backdrop{background:#060c1499;backdrop-filter:blur(2px)}
-.dialogHead{padding:14px 18px;border-bottom:1px solid var(--line);justify-content:space-between}
-.dialogHead h2{font-size:17px}
-.shortcuts{padding:8px 18px 16px}
-.shortcuts>div{gap:6px;padding:8px 0;font-size:13px}
+dialog{padding:0;color:var(--fg);background:var(--panel);border:1px solid var(--line2);border-radius:15px;box-shadow:var(--shadow);width:min(550px,94vw);max-height:90dvh;scroll-padding-top:68px;overscroll-behavior:contain}
+dialog::backdrop{background:#060c14a3}
+.dialogHead{position:sticky;top:0;z-index:1;background:var(--panel);padding:13px 16px 13px 20px;border-bottom:1px solid var(--line);justify-content:space-between;gap:10px}
+.dialogHead h2{font-size:18px}
+#about{width:min(740px,94vw)}
+.shortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));padding:18px 22px 24px;gap:22px 36px}
+.shortcuts h3{font-weight:600;font-size:14px;color:var(--accent);margin:0 0 6px}
+.shortcuts section>div{gap:6px;padding:6px 0;font-size:13.5px}
 .shortcuts span{margin-right:auto;color:var(--sub)}
-.shortcuts>div+div{border-top:1px solid var(--divider)}
+.shortcuts section>div+div{border-top:1px solid var(--divider)}
+.shortcuts kbd{background:var(--field)}
 .jumpSearch{padding:14px;gap:8px}
 .jumpSearch input{flex:1;min-width:50px;cursor:text;background:var(--field)}
 .jumpSearch select{background:var(--field)}
@@ -203,13 +207,13 @@ dialog::backdrop{background:#060c1499;backdrop-filter:blur(2px)}
  #fileBar,#diffTools,#diffStatus{padding-inline:9px;gap:7px}
  .rightTools{gap:5px}
  .fileActions{gap:0}
- #fileBack,#fileNext,.diffStyle i[data-icon]{display:none}
+ .diffStyle i[data-icon]{display:none}
  #toggleList{margin:0}
  #fileName{font-size:12.5px}
  #ending{display:none}
 }
 @container (max-width:660px){
- #fileStats,.fileKind,#copyPath,.smallButton span{display:none}
+ #fileStats,.fileKind,#copyPath,.smallButton span,#wrapLines span{display:none}
  .diffStyle button{padding-inline:6px}
  .changeButtons{padding-left:5px;gap:0}
  #meta{gap:4px}
@@ -223,7 +227,7 @@ dialog::backdrop{background:#060c1499;backdrop-filter:blur(2px)}
 }
 @container (max-width:520px){
  #fileBar{flex-wrap:wrap;row-gap:0;padding-block:6px}
- .fileTitle{min-width:calc(100% - 40px)}
+ .fileTitle{min-width:calc(100% - 100px)}
  .rightTools{width:100%;justify-content:flex-end}
  .rightTools #viewFlag{margin-right:auto;gap:5px}
  #viewFlag span{display:inline}
@@ -248,5 +252,19 @@ dialog::backdrop{background:#060c1499;backdrop-filter:blur(2px)}
 #diffPanes.wrap .sourceLine:not(.measure) .gutter{align-items:flex-start}
 #diffPanes .measure{position:absolute;width:max-content;visibility:hidden;inset:0 auto auto 0;pointer-events:none}
 #diffPanes .measure code{padding-right:8px}
-#wrapLines{width:26px;height:26px}
+#wrapLines{width:auto;min-width:30px;height:30px;gap:6px;padding-inline:7px}
 @container(max-width:420px){#meta{display:none}#diffTools{justify-content:space-between}}
+@container(max-width:350px){
+  .changeButtons{padding-left:0;border-left:0}
+  #diffTools{padding-inline:5px;gap:2px}
+  .changeButtons .tool{width:26px}
+  #hunkPosition{max-width:108px;overflow:hidden;text-overflow:ellipsis}
+}
+@media(prefers-reduced-motion:no-preference){
+  #viewFlag[aria-pressed=true] i,#reviewSlice[aria-pressed=true] i{animation:checked .16s ease-out}
+  @keyframes checked{from{transform:scale(.75)}65%{transform:scale(1.15)}}
+}
+@media(max-width:900px) and (prefers-reduced-motion:no-preference){
+  #fileList:not([hidden]){animation:revealList .15s ease-out}
+  @keyframes revealList{from{opacity:0;transform:translateX(-12px)}}
+}

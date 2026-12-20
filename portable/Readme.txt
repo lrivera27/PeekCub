@@ -25,6 +25,15 @@ Find your work
   Repositories opens first when there are multiple projects. A single project
   opens directly to its worktrees. Choose All worktrees to see every project
   together. PeekCub remembers the last tab you choose.
+  Once all checks succeed, each changed card shows total lines added and
+  removed across its worktrees. In All worktrees the repository and branch
+  appear above the commit. Press / to search. Enter opens the first match.
+  Press Down to focus the results, then use the arrow keys to move between
+  them. Tab moves to the actions beside each worktree.
+
+  Open Menu in the upper right for themes and keyboard shortcuts. A review
+  also has commands such as Find in file and Copy relative path. PeekCub
+  follows your system's reduced motion setting.
   The back arrow and Esc return to the list you came from. Esc closes an
   open dialog or clears a search first. Back and Forward remember each
   visit's search and scroll position within the open window.
@@ -60,6 +69,8 @@ Review a change
   The file tree groups changes by folder. Click a folder to collapse it,
   Alt+click to toggle all its descendants, or use Collapse all above the tree.
   In the tree, Up and Down move focus. Left and Right close and open folders.
+  Use Home and End for the first and last row, or Page Up and Page Down
+  to move a screen at a time.
   Click the path above the diff to reveal the current file in the tree.
 
   In the diff, use the arrow keys to switch files (left/right) or changes (up/down).
@@ -75,8 +86,8 @@ Follow a story
   to cover several commits. All revisions must be available locally.
 
   Open any slice to read the full diff. Shift+Left and Shift+Right move
-  through a story. The selector jumps between stories. Use the three dots
-  to rename, reorder or remove a slice. Removing a slice leaves Git intact.
+  through a story. The selector jumps between stories. Use the pencil
+  beside a slice to rename, reorder or remove it. Git stays intact.
   Use Base to index and Unstaged for a live slice. Return to All changes
   to mark the slice reviewed. The mark clears when the comparison changes.
 
@@ -99,7 +110,8 @@ Optional terminal commands
   python -I -S -B PeekCub.pyzw --no-update-check
 
   --browser opens a normal browser tab. --no-browser prints a private local
-  address and keeps running until you press Ctrl+C or use Stop in PeekCub.
+  address and keeps running until you press Ctrl+C or choose Menu >
+  Stop session from a list and confirm.
   Keep that address private. Use only launch methods permitted on your PC.
 
 Update PeekCub
@@ -110,8 +122,8 @@ Update PeekCub
   version and reopen the viewer. Use a writable folder for PeekCub.pyzw.
   Stories and preferences stay in place. A check never installs an update.
   With --no-browser or a fixed port, click Update, then restart manually.
-  Use --no-update-check to start offline. The updates button in the toolbar
-  also lets you turn off automatic checks or check once on demand.
+  Use --no-update-check to start offline. Menu > PeekCub updates lets you
+  turn off automatic checks or check once on demand.
 
 What stays local
   The viewer listens on 127.0.0.1. It never stages, commits, fetches in,

@@ -7,6 +7,93 @@ from test_portable import running
 
 
 class FolderTreeTests(DashboardCase):
+    def test_large_tree_can_reach_the_last_file_without_mounting_every_row(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        with running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 670})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                # Keep Git timing out of a test of the browser's tree model.
+                page.goto(server.origin)
+                page.evaluate("""() => {
+                  const diff=Array.from({length:5000},(_,i)=>({
+                    path:'src/group'+Math.floor(i/100)+'/item'+i+'.js',version:String(i),
+                    kind:'A',added:1,removed:0,edits:[[1,1,[],['const n = '+i]]]
+                  }));
+                  window.sample={labels:['HEAD','Worktree'],diff};
+                  Diff.load(sample);
+                }""")
+                find = page.locator
+                tree = find("#changedFiles")
+                rows = tree.get_by_role("treeitem")
+                cursor = tree.locator('[tabindex="0"]')
+                expect(find("#fileCount")).to_have_text("5000")
+                self.assertLess(rows.count(), 60)
+                cursor.press("End")
+                expect(cursor).to_be_focused()
+                expect(cursor).to_be_in_viewport(ratio=1)
+                expect(cursor).to_have_attribute("aria-posinset", "100")
+                expect(cursor).to_have_attribute("aria-setsize", "100")
+                expect(cursor).to_have_attribute("aria-level", "3")
+                cursor.press("Enter")
+                expect(find("#diffPanes")).to_contain_text("const n = 4999")
+                find("#viewFlag").click()
+                find("#fileName").click()
+                cursor.press("ArrowLeft")
+                expect(cursor).to_have_attribute("aria-label", "src/group49")
+                cursor.press("ArrowLeft")
+                expect(cursor).to_have_attribute("aria-expanded", "false")
+                find("#fileName").click()
+                expect(cursor).to_have_class("fileItem viewed")
+                cursor.press("PageUp")
+                expect(cursor).to_be_in_viewport(ratio=1)
+                cursor.press("Home")
+                expect(cursor).to_have_attribute("aria-label", "src")
+                tree.evaluate("e=>e.scrollTop=e.scrollHeight")
+                expect(tree.locator(".viewed")).to_be_in_viewport(ratio=1)
+                expect(cursor).to_be_focused()
+                self.assertLess(rows.count(), 60)
+                query = find("#fileQuery")
+                query.fill("group49 item4999")
+                expect(find("#fileCount")).to_have_text("1 / 5000")
+                query.press("Enter")
+                expect(find("#fileName")).to_have_text("src/group49/item4999.js")
+                query.fill("")
+                find("#fileName").click()
+                page.evaluate("""() => {
+                  const diff=sample.diff.map(({path,version})=>({path,version,reuse:true}));
+                  diff[0]={...sample.diff[0],version:'updated',added:2,
+                           edits:[[1,1,[],['updated line','extra line']]]};
+                  Diff.load({...sample,diff});
+                }""")
+                expect(cursor).to_be_focused()
+                expect(cursor).to_be_in_viewport(ratio=1)
+                expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
+                find("#fileNext").click()
+                expect(find("#fileName")).to_have_text("src/group0/item0.js")
+                expect(find("#diffPanes")).to_contain_text("updated line")
+                expect(find("#overallStats .added")).to_have_text("+5001")
+                expect(cursor.locator(".added")).to_have_text("+2")
+                # The path count stays the same but the viewed file disappears
+                # and Git now returns the selected file at a different index.
+                page.evaluate("""() => {
+                  const diff=sample.diff.slice(0,-1).map(({path,version},i)=>({
+                    path,version:i?version:'updated',reuse:true
+                  })).reverse();
+                  diff.push({...sample.diff.at(-1),path:'replacement.txt',version:'new'});
+                  Diff.load({...sample,diff});
+                }""")
+                expect(find("#viewCount")).to_have_text("0 of 5000 viewed")
+                expect(find("#diffPanes")).to_contain_text("updated line")
+                cursor.press("End")
+                expect(cursor).to_have_attribute("aria-label", "replacement.txt")
+                expect(cursor).to_be_in_viewport(ratio=1)
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+
     def test_hierarchy_disclosure_search_and_refresh(self):
         expect, sync_playwright, binary = self.browser_tools()
 
