@@ -288,8 +288,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
         return result
 
     index_only = scope == "staged"
-    objects = {} if scope == "unstaged" else None
-    files = diff_data.tracked(repo, None if objects is not None else base, staged=index_only, objects=objects)
+    files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
     if scope == "saved":
         names = diff_data.reconcile_untracked(repo, files, index, names)
     files.update(links)
@@ -311,7 +310,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
             files[path]["index"] = index[path]
 
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
-                                  index_only=index_only, objects=objects, staged=len(index),
+                                  index_only=index_only, staged=len(index),
                                   included=len(names), send=detail, page=page)
     if page is None:
         result["head"] = tip
@@ -322,14 +321,14 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     return result
 
 
-def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False, objects=None,
+def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False,
                staged=0, included=0, end=None, send=True, page=None):
     """Share the same full-file representation for live and immutable comparisons."""
     # The unchanged context can change even when the patch stays identical.
     versions = {}
     added = removed = blocked = 0
     for name, change in files.items():
-        source = base if objects is None else objects.get(name, base)
+        source = change["objects"][0] if scope == "unstaged" and "objects" in change else base
         # Raw patch and new-file digests already cover all source bytes.
         # Avoid serializing the same potentially large text a second time.
         identity = change
@@ -337,7 +336,7 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
             identity = {k: v for k, v in change.items() if k not in ("hunks", "crlf")}
         versions[name] = source + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
         if page is not None and versions[name] == page[0]:
-            start = None if objects is not None else base
+            start = None if scope == "unstaged" else base
             return read_page(repo, change, page[1], start, staged=index_only, end=end), None
         plus, minus = diff_data.line_counts(change)
         added += plus
@@ -358,7 +357,7 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
     if send and files and known != version:
         token, prior = memo.get("sent", (None, {}))
         result["model"], retained = diff_data.pack(
-            repo, base, files, versions, prior if token == known else {}, index_only, objects=objects)
+            repo, base, files, versions, prior if token == known else {}, index_only, unstaged=scope == "unstaged")
         if end:
             result["model"]["labels"][1] = end[:10]
     return result, retained

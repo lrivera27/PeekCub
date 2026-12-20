@@ -82,7 +82,8 @@ class WorktreeTests(DashboardCase):
         self.file("math.py", "def answer(): return 42\n")
         repo, _, commit = target(self.repo)
         paths = ["math.py", "new text.txt"]
-        self.assertEqual(repo.base_files(commit, paths),
+        objects = {p: self.git("rev-parse", commit + ":" + p).decode().strip() for p in paths}
+        self.assertEqual(repo.base_files(objects),
                          {p: self.git("show", commit + ":" + p).decode().splitlines() for p in paths})
         row, = self.server.trees.public()
         result = self.server.current(row["id"], True)

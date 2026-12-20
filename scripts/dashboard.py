@@ -415,8 +415,11 @@ class Request(BaseHTTPRequestHandler):
                     raise ReviewError("Expected a graph request.")
                 checkout = server.selected_checkout(data.get("tree"))
                 read = graph.history if self.path == "/api/graph" else graph.compare
+                # These flags are a request-local copy. LiveRepo still checks
+                # the actual configuration bytes on each read.
+                config = server.trees.config(data["tree"])
                 with server.readers:
-                    result = read(checkout, data)
+                    result = read(checkout, data, config=config)
                 return self.reply(200, result)
             except ReviewError as exc:
                 return self.reply(400, dict(error=str(exc)))

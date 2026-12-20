@@ -10,11 +10,9 @@ def require(condition, message):
         raise ReviewError(message)
 
 
-def change_record(header, path, base_objects):
+def change_record(header, path):
     old_mode, new_mode, old_id, new_id, kind = header[1:].decode("ascii").split()
     name = path.decode("utf8")
-    if base_objects is not None:
-        base_objects[name] = old_id
     change = dict(path=name, kind=kind, objects=[old_id, new_id], hunks=[], note=None)
     if old_mode != new_mode and "000000" not in (old_mode, new_mode):
         change["mode"] = f"{old_mode} → {new_mode}"
@@ -31,13 +29,13 @@ def change_record(header, path, base_objects):
     return change
 
 
-def parse_inventory(raw, base_objects=None, *, paged=False):
+def parse_inventory(raw, *, paged=False):
     """Git writes all raw entries followed by numstat in the same invocation."""
     fields = iter(raw.split(b"\0"))
     candidates, files = {}, {}
     for entry in fields:
         if entry.startswith(b":"):
-            change = change_record(entry, next(fields, b""), base_objects)
+            change = change_record(entry, next(fields, b""))
             candidates[change["path"]] = change
         elif entry:
             plus, minus, path = entry.split(b"\t", 2)
@@ -55,10 +53,10 @@ def parse_inventory(raw, base_objects=None, *, paged=False):
     return files
 
 
-def parse_patch(raw, *, base_objects=None):
+def parse_patch(raw):
     require(raw, "The two commits have no differences.")
     metadata, sep, patch = raw.partition(b"\0\0")
-    files = parse_inventory(metadata, base_objects)
+    files = parse_inventory(metadata)
     parts = re.split(rb"(?m)^diff --git ", patch)[1:]
     # A type change is one raw record but Git renders a deletion and an addition.
     require(sep and len(parts) == len(files) + sum(f["kind"] == "T" for f in files.values()),
