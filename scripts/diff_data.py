@@ -1,66 +1,66 @@
 """Diff-only transport. The browser holds source; the server retains identities only."""
 from hashlib import sha256
-import os
-import tempfile
 
-from local_git import ReviewError
-from snapshot import parse_patch
+from file_content import fingerprint, new_file
+from local_git import ReviewError, ReviewLimit
+from snapshot import parse_inventory, parse_patch
 
 
-def reconcile_untracked(repo, tracked, deleted, *, count_only=False):
-    names, skipped = repo.untracked()
+def tracked(repo, base, *, staged=False, end=None, objects=None, index_file=None):
+    """Keep all paths when a patch is too large to send as a single response."""
+    try:
+        patch = repo.patch(base, staged=staged, end=end, index_file=index_file)
+    except ReviewLimit:
+        args = repo.diff_args(base, "--raw", "-z", "--numstat", staged=staged, end=end)
+        raw = repo.read(*args, objects_only=end is not None, index_file=index_file)
+        changes = parse_inventory(raw, objects, paged=True)
+    else:
+        changes = parse_patch(patch, base_objects=objects) if patch else {}
+    # Raw live changes have no destination blob. A digest covers a paged
+    # patch and verifies the file read by a later byte comparison.
+    for path, change in changes.items():
+        needs_disk = "patch" not in change or change.get("view") == "bytes"
+        if needs_disk and change["kind"] != "D" and not change["objects"][1].strip("0"):
+            change["digest"] = fingerprint(repo, path)
+    return changes
+
+
+def line_counts(change):
+    if "counts" in change:
+        return change["counts"]
+    hunks = change["hunks"]
+    return sum(len(new) for _, (_, new) in hunks), sum(len(old) for _, (old, _) in hunks)
+
+
+def reconcile_untracked(repo, files, index, names, *, count_only=False):
     # Git reports a staged deletion and a separate untracked file at the
     # same path. Compare that file to its original blob in the saved view.
-    recreated = names.intersection(tracked, deleted)
-    names.difference_update(tracked)
-    # Leave room for tracked changes even when a checkout contains build output.
-    budget = min(4_000_000, repo.remaining // 4)
-    allowed = []
-    for name in sorted(recreated) + sorted(names):
-        if len(allowed) == 128:
-            skipped = True
-            break
-        size = (repo.root / name).lstat().st_size
-        if size > budget:
-            skipped = True
-            continue
-        budget -= size
-        allowed.append(name)
-    replacements = recreated.intersection(allowed)
-    if replacements:
-        changes = _compare_recreated(repo, deleted, replacements, count_only)
-        for name in replacements:
-            del tracked[name]
-        tracked.update(changes)
-    return [name for name in allowed if name not in recreated], skipped
-
-
-def _compare_recreated(repo, deleted, replacements, count_only):
-    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as entries:
-        # Only the temporary index contains these baseline entries. This
-        # keeps Git's normal hunk, newline and binary handling for both views.
-        index = os.path.join(folder, "index")
-        for name in sorted(replacements):
-            mode, oid = deleted[name]
-            entries.write(f"{mode} {oid}\t{name}\0".encode())
-        entries.seek(0)
-        repo.read("-c", "core.splitIndex=false", "update-index", "-z", "--index-info",
-                  stdin=entries, index_file=index)
+    restored = {}
+    for name in names:
+        if name in files and name in index:
+            mode, _, oid, _, kind = index[name]
+            if kind == "D" and mode in ("100644", "100755"):
+                restored[name] = mode, oid
+    if not restored:
+        return names
+    with repo.recreated_index(restored) as index_file:
         if count_only:
-            return _counts(repo, None, index_file=index)
-        patch = repo.patch(None, index_file=index)
-        return parse_patch(patch) if patch else {}
+            changes = _counts(repo, None, index_file=index_file)
+        else:
+            changes = tracked(repo, None, index_file=index_file)
+            for name, change in changes.items():
+                change["recreated"] = restored[name]
+    for name in restored:
+        del files[name]
+    files.update(changes)
+    return [name for name in names if name not in restored]
 
 
 def _counts(repo, tip, staged=False, end=None, *, index_file=None):
     # Same diff options as Repository.patch. With -z a filename is always literal,
     # and --no-renames gives exactly one NUL-delimited record per path.
-    refs = ("--cached", "--ignore-submodules=dirty") if staged else ("--ignore-submodules=all",)
-    if tip is not None:
-        refs = ("--ignore-submodules=none", tip, end) if end else (*refs, tip)
-    raw = repo.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--submodule=short",
-                    "--no-color", "--no-renames", "-z", "--numstat", *refs, "--", objects_only=bool(end),
-                    index_file=index_file)
+    args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
+    raw = repo.read(*args, objects_only=bool(end), index_file=index_file)
     result = {}
     for entry in raw.split(b"\0"):
         if entry:
@@ -78,29 +78,31 @@ def commit_summary(repo, base, end):
     return totals(_counts(repo, base, end=end))
 
 
-def summary(repo, tip, binding, memo):
+def summary(repo, tip, binding, index, names, links):
     """Count changes without building a patch, decoding context or rendering source."""
     counts = _counts(repo, tip)
-    staged, links, deleted = repo.index_status(tip, memo)
-    for name in links:
-        counts[name] = (0, 0)
-    names, skipped = reconcile_untracked(repo, counts, deleted, count_only=True)
-    included = 0
+    names = reconcile_untracked(repo, counts, index, names, count_only=True)
+    counts.update((name, line_counts(change)) for name, change in links.items())
+    blocked = sum(bool(change.get("blocked")) for change in links.values())
     for name in names:
-        lines = repo.disk(name, count_only=True)
-        if lines is not None:
-            counts[name] = (lines, 0)
-            included += 1
-    index_only = not counts and bool(staged)
-    if index_only:
-        counts = _counts(repo, tip, staged=True)
+        change = new_file(repo, name, detail=False)
+        blocked += bool(change.get("blocked"))
+        counts[change["path"]] = line_counts(change)
+    index_only = not counts and bool(index)
+    missing = index.keys() - counts.keys()
+    if missing:
+        staged = _counts(repo, tip, staged=True)
+        for path in missing:
+            if path not in staged:
+                raise ReviewError("Index changed during refresh. Retrying.")
+            counts[path] = staged[path]
     if repo.branch() != binding:
         raise ReviewError("Branch changed during refresh. Retrying.")
     # A list fingerprint must never be mistaken for a full-source version.
-    stamp = sha256(repr((tip, binding, counts, index_only)).encode()).hexdigest()
+    stamp = sha256(repr((tip, binding, counts, index, index_only, names)).encode()).hexdigest()
     return dict(totals(counts), tip=tip[:10], version="summary-" + stamp,
-                staged=staged, indexOnly=index_only, binding=binding,
-                skipped=skipped, untracked=included)
+                staged=len(index), indexOnly=index_only, binding=binding,
+                skipped=bool(blocked), blocked=blocked, untracked=len(names))
 
 
 def pack(repo, base, files, versions, previous, index_only, *, objects=None):
@@ -121,11 +123,11 @@ def pack(repo, base, files, versions, previous, index_only, *, objects=None):
             retained[path] = prior[path]
             continue
         hunks = change["hunks"]
-        item = dict(path=path, version=version, kind=kind, note=change["note"],
-                    added=sum(len(new) for _, (_, new) in hunks),
-                    removed=sum(len(old) for _, (old, _) in hunks))
-        if change.get("noNewline"):
-            item["noNewline"] = change["noNewline"]
+        added, removed = line_counts(change)
+        item = dict(path=path, version=version, kind=kind, note=change["note"], added=added, removed=removed)
+        for key in ("noNewline", "crlf", "target", "mode", "size", "view", "blocked", "gitlink"):
+            if key in change:
+                item[key] = change[key]
         modified = kind == "M" and bool(hunks) and not item["note"]
         if modified:
             if has_base and old_version[:len(base)] == version[:len(base)]:
@@ -140,11 +142,14 @@ def pack(repo, base, files, versions, previous, index_only, *, objects=None):
         retained[path] = (version, modified)
         diff.append(item)
 
-    sources = repo.base_files(base, need_base, objects=objects)
+    try:
+        sources = repo.base_files(base, need_base, objects=objects)
+    except ReviewLimit:
+        sources = dict.fromkeys(need_base)
     for path, item in need_base.items():
         lines = sources[path]
         if lines is None:
-            item["note"] = "Non-UTF-8 content omitted"
+            item.update(note="Git patch", view="patch")
             item.pop("edits", None)
             retained[path] = (item["version"], False)
             continue

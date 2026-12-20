@@ -11,7 +11,7 @@ const Diff=(()=>{
   const filterFolders=new Set();
   let matches=[],selectedSide=1,listOpen=true,split=false,grouped=true,resizeFrame=0;
   let search=null,hit=null,sensitive=false,searchTimer,changedRows=[],positionsBeforeSearch=null;
-  let nextPref=()=>{},wrap=false,measureFrame=0;
+  let nextPref=()=>{},loadPage,wrap=false,measureFrame=0;
   const topOf=n=>layout.tops?layout.tops[n]:n*height;
   const rowAt=y=>Math.min(layout.length-1,Math.max(0,layout.tops?upperBound(layout.tops,y)-1:Math.floor(y/height)));
   const rowHeight=n=>topOf(n+1)-topOf(n);
@@ -187,6 +187,8 @@ const Diff=(()=>{
     const glyph=el('span','statusGlyph',f.kind);
     glyph.title=({M:'Modified',A:'Added',D:'Deleted',T:'Type changed'})[f.kind]||'Changed';
     const name=el('span','baseName',basename(f.path));
+    if(f.blocked)name.append(el('small','fileDir','  Blocked'));
+    else if(f.target)name.append(el('small','fileDir','  Staged'));
     if(!grouped&&directory(f.path))name.append(el('small','fileDir','  '+directory(f.path)));
     const num=el('span','numstat');
     stats(num,f.added,f.removed);
@@ -288,7 +290,8 @@ const Diff=(()=>{
     }
     $('groupFiles').setAttribute('aria-pressed',String(grouped));
     $('groupFiles').title=grouped?'Show a flat list':'Group files by folder';
-    $('fileCount').textContent=query?matches.length+' / '+files.length:files.length;
+    const total=snapshot.diff.length;
+    $('fileCount').textContent=matches.length===total?total:matches.length+' / '+total;
     let added=0,removed=0;
     for(const f of files){added+=f.added;removed+=f.removed}
     stats($('overallStats'),added,removed);
@@ -297,6 +300,7 @@ const Diff=(()=>{
   function updateViewed(){
     const count=files.reduce((n,f)=>n+Number(viewed.has(f.path)),0);
     const seen=!!now()&&viewed.has(now().path);
+    $('viewFlag').disabled=!!now()?.blocked;
     $('viewFlag').setAttribute('aria-pressed',String(seen));
     $('viewFlag').title=seen?'Mark unviewed (V)':'Mark viewed (V)';
     text($('viewCount'),count+' of '+files.length+' viewed');
@@ -316,7 +320,7 @@ const Diff=(()=>{
     }
   }
   function mark(){
-    if(!now())return;
+    if(!now()||now().blocked)return;
     if(viewed.has(now().path))viewed.delete(now().path);
     else viewed.set(now().path,now().version);
     updateViewed();
@@ -411,14 +415,19 @@ const Diff=(()=>{
     }
     placeThumb();
   }
+  function labels(){
+    return [snapshot.labels[0],now()?.target||snapshot.labels[1]];
+  }
   function updateMeta(){
     const meta=$('meta');
-    meta.replaceChildren(icon('commit'),el('code','',snapshot.labels[0]),icon('arrow'),el('span','',snapshot.labels[1]));
+    const [before,after]=labels();
+    meta.replaceChildren(icon('commit'),el('code','',before),icon('arrow'),el('span','',after));
     if(!now())return;
     const badges={M:'Modified',A:'Added',D:'Deleted',T:'Type changed'};
     const badge=el('span','fileKind',badges[now().kind]||'Changed');
     badge.dataset.kind=now().kind;
     meta.append(badge);
+    if(now().mode)meta.append(el('code','',now().mode));
     const [old,newer]=now().noNewline||[];
     text($('ending'),old||newer?'No final newline '+(old&&newer?'on both sides':old?'before':'after'):'');
   }
@@ -457,8 +466,14 @@ const Diff=(()=>{
     $('sideNames').hidden=!paired;
     if(doc.note){
       closeSearch();
+      if(f.view){
+        pagedFile(panes,f,loadPage,labels());
+        updatePosition();
+        return;
+      }
       const note=el('div','nothing');
       note.append(icon('file'),el('h2','',doc.note),el('p','',f.path));
+      if(f.gitlink)note.append(el('code','',f.gitlink[0]),icon('arrow'),el('code','',f.gitlink[1]));
       panes.append(note);
       updatePosition();
       return;
@@ -470,7 +485,7 @@ const Diff=(()=>{
     for(const side of sides){
       if(paired){
         const label=el('div',side?'after':'before');
-        label.append(el('b','',side?'After':'Before'),el('span','',snapshot.labels[side]));
+        label.append(el('b','',side?'After':'Before'),el('span','',labels()[side]));
         $('sideNames').append(label);
       }
       readers.push(createReader(side));
@@ -568,6 +583,12 @@ const Diff=(()=>{
     const target=hit?.row===n&&(hit.side===side||!change)?hit.start:-1;
     renderCode(code,doc.lines[side][number-1],doc.language,
       change?wordRanges(doc,side,number):[],search?.regex,target);
+    if(change&&doc.crlf){
+      const cr=doc.crlf[side].has(number);
+      const final=doc.file.noNewline?.[side]&&number===doc.lines[side].length;
+      const ending=final?(cr?'CR':'No newline'):cr?'CRLF':'LF';
+      code.append(el('span','lineEnding',ending));
+    }
     line.append(gutter,code);
     return line;
   }
@@ -921,8 +942,9 @@ const Diff=(()=>{
     if(k==='escape'&&listOpen&&compact.matches){e.preventDefault();toggleList(false);return}
     if(action&&(layout||!['home','end','pageup','pagedown'].includes(k))){e.preventDefault();action()}
   }
-  function settings(options,save){
+  function settings(options,save,readPage){
     nextPref=save;
+    loadPage=readPage;
     split=options.layout==='split';
     wrap=options.wrap==='on';
   }

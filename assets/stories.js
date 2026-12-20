@@ -39,15 +39,15 @@ function storyView({request,rows,open,active,showList,home}){
   function paintSummary(row){
     const data=row.summary,node=row.stats;
     if(!data)return;
-    const key=[data.state,data.count,data.skipped,data.reason,data.added,data.removed].join('|');
+    const key=[data.state,data.count,data.blocked,data.reason,data.added,data.removed].join('|');
     if(node.dataset.summary===key)return;
     node.dataset.summary=key;
     const paused=data.state==='unavailable';
-    const hint=paused?'Paused':data.skipped?'Partial':data.count?
+    const hint=paused?'Paused':data.blocked?data.blocked+' blocked':data.count?
       data.count+(data.count===1?' file':' files'):row.tip?'No changes':'Watching';
     node.replaceChildren(el('span','sliceCount',hint));
     node.dataset.state=paused||data.skipped?'warning':data.state;
-    node.title=data.reason||(data.skipped?'Some files omitted':data.count?hint:row.tip?'Empty diff':'Waiting for edits or new commits');
+    node.title=data.reason||(data.count?hint:row.tip?'Empty diff':'Waiting for edits or new commits');
     if(data.count){
       const delta=el('span','numstat');
       stats(delta,data.added,data.removed);
@@ -372,6 +372,13 @@ function storyView({request,rows,open,active,showList,home}){
     }catch(error){text($('editStoryError'),error.message)}
   };
 
+  function reviewState(row){
+    const summary=row.summary;
+    review.disabled=!row.version||row.scope!=='saved'||summary?.state!=='changed'||summary.skipped;
+    review.title=row.scope!=='saved'?'Choose All changes to review the whole slice':
+      summary?.skipped?'Resolve blocked files before marking this slice':'Mark this entire slice reviewed';
+    review.setAttribute('aria-pressed',String(row.reviewed));
+  }
   function bar(row){
     $('storyBar').hidden=!row?.slice;
     if(!row?.slice)return;
@@ -391,22 +398,22 @@ function storyView({request,rows,open,active,showList,home}){
     text($('sliceIndex'),(index+1)+' / '+group.slices.length);
     $('prevSlice').disabled=index===0;
     $('nextSlice').disabled=index===group.slices.length-1;
-    review.disabled=!row.version;
-    review.setAttribute('aria-pressed',String(row.reviewed));
+    reviewState(row);
     document.title=row.title+' · '+group.title+' · PeekCub';
   }
   function sync(row,summary){
     if(!row.slice)return;
-    row.summary=summary;
-    row.checked=0;
-    paintSummary(row);
+    if(row.scope==='saved'){
+      row.summary=summary;
+      row.checked=0;
+      paintSummary(row);
+    }
     if('reviewed' in summary&&row.reviewed!==!!summary.reviewed){
       row.reviewed=!!summary.reviewed;
       stamp=null;
       draw();
     }
-    review.disabled=!row.version||summary.state!=='changed';
-    review.setAttribute('aria-pressed',String(row.reviewed));
+    reviewState(row);
   }
   function step(by){
     const row=active(),group=row.owner.slices;
@@ -422,7 +429,7 @@ function storyView({request,rows,open,active,showList,home}){
     review.disabled=true;
     try{await change({action:'review',id:row.id,value:row.reviewed?null:row.version})}
     catch(err){notify(err.message)}
-    finally{if(readKey()===row.id)review.disabled=false}
+    finally{if(readKey()===row.id)reviewState(row)}
   };
   return {add,filter,refresh,bar,sync,get:id=>items.get(id),
     first:()=>list.querySelector('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};

@@ -1,4 +1,5 @@
 """Read a worktree with local Git, bounded input and no checkout writes."""
+from contextlib import contextmanager
 import os
 from hashlib import sha256
 from io import BytesIO
@@ -17,6 +18,10 @@ MAX_LINES = 200_000
 
 class ReviewError(Exception):
     pass
+
+
+class ReviewLimit(ReviewError):
+    """Switch to a bounded view without losing the list of changed paths."""
 
 
 def read_bounded(stream, limit):
@@ -79,6 +84,7 @@ class Repository:
         self.root = root
         self.remaining = MAX_INPUT
         self.lines_left = MAX_LINES
+        self.metadata_left = MAX_INPUT
         self.options = []
         self.git = shutil.which("git")
         if not self.git or any(Path(self.git).resolve().is_relative_to(p)
@@ -136,11 +142,13 @@ class Repository:
         if memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
-    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False, index_file=None):
+    @contextmanager
+    def stream(self, *args, stdin=subprocess.DEVNULL, objects_only=False, index_file=None):
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
                "--bare" if objects_only else "--work-tree=" + str(self.root), "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
-               "-c", "core.untrackedCache=false",
+               # Git diff can refresh and replace the index even when optional locks are off.
+               "-c", "core.untrackedCache=false", "-c", "diff.autoRefreshIndex=false",
                "-c", "core.hooksPath=" + os.devnull, "-c", "core.attributesFile=" + os.devnull,
                *self.options, *args]
         env = git_environment()
@@ -152,16 +160,30 @@ class Repository:
             deadline = Timer(30, child.kill)
             deadline.start()
             try:
-                data = read_bounded(child.stdout, self.remaining)
-                self.remaining -= len(data)
-                self.lines_left -= data.count(b"\n")
-                if self.remaining < 0 or self.lines_left < 0:
-                    child.kill()
-                    raise ReviewError("Review exceeds 32 MiB or 200,000 input lines. Compare smaller changes.")
+                yield child.stdout
                 if child.wait():
                     raise ReviewError("Cannot read the requested local Git data. Check both revisions and the checkout.")
             finally:
                 deadline.cancel()
+                if child.poll() is None:
+                    child.kill()
+
+    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False, content=False, index_file=None):
+        # Filling the inline view must never consume the space needed to list
+        # paths, read staged metadata, or verify HEAD at the end of a scan.
+        limit = self.remaining if content else self.metadata_left
+        with self.stream(*args, stdin=stdin, objects_only=objects_only, index_file=index_file) as output:
+            data = read_bounded(output, limit)
+            if not content:
+                if len(data) > limit:
+                    raise ReviewError("Git returned more metadata than can be verified in one scan.")
+                self.metadata_left -= len(data)
+                return data
+            lines = data.count(b"\n")
+            if len(data) > limit or lines > self.lines_left:
+                raise ReviewLimit("This content needs a paged view.")
+            self.remaining -= len(data)
+            self.lines_left -= lines
         return data
 
     def head(self):
@@ -182,7 +204,7 @@ class Repository:
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def patch(self, base, *, staged=False, end=None, index_file=None):
+    def diff_args(self, base, *options, staged=False, end=None):
         if end is not None:
             refs = ("--ignore-submodules=none", base, end)
         elif staged:
@@ -190,9 +212,29 @@ class Repository:
         else:
             refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
-        return self.read("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-                         "--no-abbrev", "--raw", "-z", "--unified=0", "--inter-hunk-context=0",
-                         "--submodule=short", *refs, "--", objects_only=end is not None, index_file=index_file)
+        return ("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                "--no-abbrev", "--full-index", "--no-relative", "--submodule=short", *options, *refs, "--")
+
+    @contextmanager
+    def recreated_index(self, replacements):
+        """Restore deleted baseline entries only in a disposable index, including for later pages."""
+        if not replacements:
+            yield None
+            return
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as entries:
+            index = os.path.join(folder, "index")
+            for name, (mode, oid) in sorted(replacements.items()):
+                safe_path(name)
+                entries.write(f"{mode} {oid}\t{name}\0".encode())
+            entries.seek(0)
+            self.read("-c", "core.splitIndex=false", "update-index", "-z", "--index-info",
+                      stdin=entries, index_file=index)
+            yield index
+
+    def patch(self, base, *, staged=False, end=None, index_file=None):
+        args = self.diff_args(base, "--raw", "--numstat", "-z", "--unified=0", "--inter-hunk-context=0",
+                              staged=staged, end=end)
+        return self.read(*args, objects_only=end is not None, content=True, index_file=index_file)
 
     def base_files(self, commit, paths, *, objects=None):
         """Read immutable text in one bounded Git process per worktree refresh."""
@@ -213,7 +255,7 @@ class Repository:
                         raise ReviewError("Invalid base object in the index.")
                 names.write((target + "\n").encode("utf-8"))
             names.seek(0)
-            data = self.read("cat-file", "--batch", stdin=names)
+            data = self.read("cat-file", "--batch", stdin=names, content=True)
         result = {}
         offset = 0
         for path in paths:
@@ -222,12 +264,15 @@ class Repository:
             if len(header) != 3 or header[1] != b"blob" or not header[2].isdigit():
                 raise ReviewError("Cannot read the base file.")
             end = start + int(header[2])
-            if end-start > self.source_limit or data[end:end+1] != b"\n":
-                raise ReviewError("A base file exceeds the review limit.")
-            try:
-                result[path] = self.text_lines(data[start:end])
-            except UnicodeDecodeError:
+            if data[end:end+1] != b"\n":
+                raise ReviewError("Incomplete base file.")
+            if end-start > self.source_limit:
                 result[path] = None
+            else:
+                try:
+                    result[path] = self.text_lines(data[start:end])
+                except UnicodeDecodeError:
+                    result[path] = None
             offset = end+1
         if offset != len(data):
             raise ReviewError("Unexpected base file output.")

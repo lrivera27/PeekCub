@@ -245,13 +245,14 @@ class StoryReader:
         self.item = self.watch = self.summary = None
         self.memo = {}
 
-    def view(self, item, known=None, force=False):
+    def view(self, item, known=None, force=False, scope="saved"):
         with self.lock:
             row = self.store.get(item)
             if row is None:
                 self.close()
                 return None
             ref, reviewed = row
+            require(not ref["tip"] or scope == "saved", "Pinned commits have no live index.")
             if item != self.item:
                 self.close()
                 if not ref["tip"]:
@@ -259,17 +260,22 @@ class StoryReader:
                 self.item = item
             dirty = self.watch and self.notifications.submit(self.watch.changed).result()
             cached = self.summary
-            if not (force or dirty) and cached and (known == cached["version"] or cached["state"] == "clean"):
+            if (not (force or dirty) and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
+                    and (known == cached["version"] or cached["state"] == "clean")):
                 result = cached
             else:
                 self.summary = None
                 try:
                     result = pinned(ref, self.memo, known) if ref["tip"] else scan(
-                        ref, detail=True, memo=self.memo, known=known)
+                        ref, detail=True, memo=self.memo, known=known, scope=scope)
                 except OSError as exc:
                     raise ReviewError("The original checkout is unavailable. Restore the folder or remove this slice.") from exc
+                if result["state"] == "unavailable":
+                    if reviewed:
+                        self.store.clear_stale_review(item, reviewed)
+                    return dict(result, reviewed=False)
                 self.summary = {k: v for k, v in result.items() if k != "model"}
-            if reviewed and reviewed != result["version"]:
+            if reviewed and scope == "saved" and (result["skipped"] or reviewed != result["version"]):
                 self.store.clear_stale_review(item, reviewed)
                 reviewed = None
             return dict(result, reviewed=bool(reviewed))
@@ -314,10 +320,14 @@ class StorySummaries:
             # file contents or send source to the list.
             self.recent[item] = watch, None, None
             data = scan(ref, verify=bool(reviewed))
-            if reviewed and data["version"] != reviewed:
+            if data["state"] == "unavailable":
+                if reviewed:
+                    self.store.clear_stale_review(item, reviewed)
+                return dict(data, reviewed=False)
+            if reviewed and (data["skipped"] or data["version"] != reviewed):
                 self.store.clear_stale_review(item, reviewed)
                 reviewed = None
-            summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped")}
+            summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped", "blocked")}
             summary["reviewed"] = bool(reviewed)
             self.recent[item] = watch, reviewed, summary
             return summary

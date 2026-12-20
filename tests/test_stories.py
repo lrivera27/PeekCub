@@ -232,7 +232,7 @@ class StoryTests(DashboardCase):
 
     def test_packaged_commands_share_the_ui_index_without_a_server(self):
         skill = self.cli("skill")
-        self.assertIn("name: peekclub", skill)
+        self.assertIn("name: peekcub", skill.splitlines())
         self.assertIn("PeekCub''s viewer.pyz' story add", skill)
         self.assertNotIn('"PeekCub.pyzw"', skill)
         self.assertEqual(self.cli("list", "--json").strip(), "[]")

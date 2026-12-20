@@ -22,7 +22,11 @@ Pass one or more checkout folders to limit discovery to those projects and their
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
 
-The viewer shows saved changes against HEAD. Use **Staged** or **Unstaged** to examine a partial stage. Press **?** to see shortcuts.
+**All changes** lists every path changed on disk or in the index, including new files Git does not ignore. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
+
+Large files and patches open in pages. Enter a page number and press Enter to jump. Binary and non-UTF-8 files show bytes before and after, with **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
+
+PeekCub keeps the path list separate from the inline text budget. A blocked file stays in the list with the reason. If PeekCub cannot verify the inventory or Git ignore rules, the review pauses. An incomplete slice cannot be marked reviewed. Git-ignored new files remain private. A submodule entry shows commit changes, removal, or uncommitted work. Review files inside the submodule separately.
 
 ## Follow a story
 
@@ -34,11 +38,11 @@ Choose **Add to story** on a worktree row, or **Stories → New story**. Give th
 | **Pin commit** | One change is ready for review | The selected local commit compared with its first parent. A first commit starts from the empty tree. |
 | **Choose a different base** | One slice covers several commits | A comparison starting from the local revision you choose. A live base must be an ancestor of the current checkout. |
 
-For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. **Slice reviewed** records progress across restarts. When a visible live diff changes, the mark clears. **Viewed** applies to one file during this session.
+For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. Use **Base to index** and **Unstaged** to inspect the two steps in a live slice. Return to **All changes** to mark the slice reviewed. **Slice reviewed** records progress across restarts and clears when the live comparison changes, including a restage or a change to binary content. **Viewed** applies to one file during this session.
 
 Use **…** to rename, reorder or remove a slice. Removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
 
-### Optional commands and `peekclub` skill
+### Optional commands and `peekcub` skill
 
 These commands share the viewer's local story list. They work while the app is closed. Run from this checkout and point `--worktree` at the project you want to review.
 
@@ -51,7 +55,7 @@ python -I -S -B scripts/server.py story list --json
 
 Use `--base BASE_SHA --commit TIP_SHA` for a fixed range. Omit `--worktree` to use the current checkout. Repeating an add for the same target keeps its original position and starting point. Use `story move SLICE_ID 1`, `story rename SLICE_ID "New name"` or `story remove SLICE_ID` with the IDs from `story list`.
 
-For the Windows app, substitute `PeekCub.pyzw` for `scripts/server.py`. To use the optional [peekclub command list](peekclub/SKILL.md) in Codex, run `python -I -S -B PeekCub.pyzw story skill` from the app's permanent folder. Save the printed text as `~/.codex/skills/peekclub/SKILL.md`. It includes the absolute app path. Generate it again if you move the app. The viewer works independently and makes no model calls.
+For the Windows app, substitute `PeekCub.pyzw` for `scripts/server.py`. To use the optional [peekcub command list](peekcub/SKILL.md) in Codex, run `python -I -S -B PeekCub.pyzw story skill` from the app's permanent folder. Save the printed text as `~/.codex/skills/peekcub/SKILL.md`. It includes the absolute app path. Generate it again if you move the app. The viewer works independently and makes no model calls.
 
 Stories are local to your user account and span sessions and repositories, including checkouts added from the CLI. PeekCub saves names, paths, Git identifiers, order and review fingerprints in `%LOCALAPPDATA%\PeekCub\stories.sqlite3` on Windows or `$XDG_CONFIG_HOME/PeekCub/stories.sqlite3` on other systems (default `~/.config`). File contents and patches stay out of the database.
 
@@ -75,4 +79,4 @@ python -I -S -B scripts/build_app.py --windows dist
 
 The ZIP contains the windowed archive and its guide. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
 
-See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and review limits.
+See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and how PeekCub handles large changes.

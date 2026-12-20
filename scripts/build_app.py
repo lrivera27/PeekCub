@@ -33,7 +33,7 @@ def package(path, read, version):
             archive.writestr(info, data, compresslevel=9)
         write("__main__.py", read("scripts/server.py"))
         write("_peekcub_version.py", ("BUILD = " + repr(version) + "\n").encode())
-        write("peekclub/SKILL.md", read("peekclub/SKILL.md"))
+        write("peekcub/SKILL.md", read("peekcub/SKILL.md"))
         for name in recipe["python"]:
             write(name + ".py", read("scripts/" + name + ".py"))
         write("viewer.html", b"<!doctype html>\n" + render(read, recipe))
