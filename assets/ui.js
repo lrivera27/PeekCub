@@ -10,6 +10,7 @@ function text(node,value){
   if(node.textContent!==value)node.textContent=value;
 }
 const glyphs={
+  graph:'M6 2v4m0 4v5m0 4v3M6 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4M6 15a2 2 0 1 0 0 4 2 2 0 1 0 0-4M8 17c8 0 10-2 10-7m0-4V2m0 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4',
   layers:'m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5',
   plus:'M12 5v14M5 12h14',
   addStory:'M5 20V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15l-7-4zM9 9h6m-3-3v6',

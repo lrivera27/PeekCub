@@ -146,6 +146,18 @@ class LiveRepo(Repository):
                     "A tracked or selected path is linked or unsafe. Live review paused.")
         return stamp[1]
 
+    def comparison_base(self, tip):
+        # Read the real parent even at a shallow boundary. Git log can hide it.
+        raw = self.read("cat-file", "commit", tip)
+        for line in raw.partition(b"\n\n")[0].splitlines():
+            if line.startswith(b"parent "):
+                try:
+                    return self.resolve_commit(line[7:].decode("ascii")), False
+                except ReviewError as exc:
+                    raise ReviewError("First parent unavailable locally. History may be shallow.") from exc
+        # Without -w, hash-object computes the empty tree ID without writing it.
+        return self.read("hash-object", "-t", "tree", "--stdin").decode("ascii").strip(), True
+
     def branch(self):
         head = (self.store / "HEAD").read_text(encoding="utf-8").strip()
         if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
@@ -271,6 +283,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     links = {} if scope == "staged" else repo.module_changes(index if scope == "saved" else {})
     if scope == "saved" and not detail and not verify and page is None:
         result = diff_data.summary(repo, base, binding, index, names, links)
+        result["head"] = tip
         require(repo.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
         return result
 
@@ -300,6 +313,8 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
                                   index_only=index_only, objects=objects, staged=len(index),
                                   included=len(names), send=detail, page=page)
+    if page is None:
+        result["head"] = tip
     require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
     if "model" in result:

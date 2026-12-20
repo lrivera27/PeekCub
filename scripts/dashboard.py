@@ -21,6 +21,7 @@ from stories import StoryStore, StoryReader, StorySummaries, recent_commits
 from local_watch import ChangeHint
 from worktrees import Worktrees
 from local_git import ReviewError
+import graph
 
 
 def port_number(value):
@@ -403,6 +404,24 @@ class Request(BaseHTTPRequestHandler):
             if server.preferences.update(*setting.groups()):
                 return self.reply(200, True)
             return self.reply(400)
+        if self.command == "POST" and self.path in ("/api/graph", "/api/graph/diff"):
+            try:
+                length = self.headers.get("Content-Length", "")
+                if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
+                        not 0 < int(length) <= 8192 or self.headers.get("Transfer-Encoding")):
+                    return self.reply(400, dict(error="Send a small JSON graph request."))
+                data = json.loads(self.rfile.read(int(length)))
+                if not isinstance(data, dict):
+                    raise ReviewError("Expected a graph request.")
+                checkout = server.selected_checkout(data.get("tree"))
+                read = graph.history if self.path == "/api/graph" else graph.compare
+                with server.readers:
+                    result = read(checkout, data)
+                return self.reply(200, result)
+            except ReviewError as exc:
+                return self.reply(400, dict(error=str(exc)))
+            except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                return self.reply(400, dict(error="Cannot read local history. Refresh the graph."))
         page = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/page/([0-9]{1,10})", self.path)
         if self.command == "GET" and page:
             collection, key, number = page.groups()

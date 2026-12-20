@@ -28,6 +28,16 @@ Large files and patches open in pages. Enter a page number and press Enter to ju
 
 PeekCub keeps the path list separate from the inline text budget. A blocked file stays in the list with the reason. If PeekCub cannot verify the inventory or Git ignore rules, the review pauses. An incomplete slice cannot be marked reviewed. Git-ignored new files remain private. A submodule entry shows commit changes, removal, or uncommitted work. Review files inside the submodule separately.
 
+## Browse the Git graph
+
+Select **Git graph** in the top navigation. If several repositories are open, choose one by name or path. You can also open **Git graph** directly beside any worktree in **All worktrees**. Both paths show the repository’s history, including branches without an open worktree.
+
+Select a commit to see its changes against its first parent, or the empty tree for a root commit. A hollow point opens the working tree at that commit, including staged and unstaged edits. Use ↑ and ↓ while the graph has focus or Shift+↑ and Shift+↓ from the diff. Drag the bottom edge to resize the graph or use the chevron to collapse it.
+
+Choose a branch to follow its ancestry. Search matches commit messages, authors, hashes and ref labels. Search results omit connecting lines because intermediate commits may be hidden. Use **Load older commits** or **Search older commits** to continue. Refresh with **R** to pick up new commits.
+
+To compare two snapshots, select the starting commit, click **Compare from**, then select the destination. Clear the starting hash with **×** to return to single commits. No checkout, Git write or Story is needed.
+
 ## Follow a story
 
 Choose **Add to story** on a worktree row, or **Stories → New story**. Give the story a name and choose its first slice. A slice opens in the same full-file diff viewer as a worktree.

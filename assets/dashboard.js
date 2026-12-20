@@ -42,7 +42,7 @@
       headers, body:payload?JSON.stringify(payload):undefined, keepalive:method==='POST'&&path!=='open', signal: path==='open'?undefined:AbortSignal.timeout(35000)
     });
     if (response.status === 404) return null;
-    if(!response.ok&&path.startsWith('stories')&&response.status===400){
+    if(!response.ok&&(path.startsWith('stories')||path.startsWith('graph'))&&response.status===400){
       const data=await response.json();throw Error(data.error||'Could not update Stories.');
     }
     if (!response.ok) throw Error('Local request failed');
@@ -50,15 +50,22 @@
   }
 
   function readPage(version,number){
+    if(active.graph&&active.tip)return graphDiff(active,{version,page:number});
     const url=(active.slice?'stories/':'worktrees/')+active.id+'/page/'+number;
     return request(url,'GET',version);
   }
+
+  function graphDiff(row,extra={}){
+    return request('graph/diff','POST','',false,{tree:row.id,tip:row.tip,base:row.base,...extra});
+  }
+  const graph=gitGraph({request,open:openWorktree});
+  $('openGraph').onclick=()=>graph.choose(repos,view);
 
   const updates=updateNotice(request,async address=>{
     // Carry only existing opaque IDs across the new local session.
     if(!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#open\.[A-Za-z0-9_-]{43}$/.test(address))return;
     await saving;
-    location.replace(address+'~'+(view||'')+'~'+(active?.id||''));
+    location.replace(address+'~'+(view||'')+'~'+(active?.graph?'':active?.id||''));
   });
   let folderDialog=false;
   const stories=storyView({request,rows,open:openWorktree,active:()=>active,home,
@@ -115,7 +122,7 @@
   // Store only opaque identifiers in history. Search text and scroll offsets
   // stay in this page, separately for each repo and the all-worktrees list.
   function route(push=false,parent=null){
-    const next={view,tree:active?.id,parent};
+    const next={view,tree:active?.graph?null:active?.id,graph:active?.graph?active.group:null,parent};
     history[push?'pushState':'replaceState']({peekcub:token,managed,route:next},'', '/');
   }
   function presentList(){
@@ -127,6 +134,8 @@
     $('listTitle').title=title;
     if(!active)document.title=title+' · PeekCub';
     const path=$('projectPath');
+    $('openGraph').disabled=!repos.size;
+    $('openGraph').title=repo?'Git graph · '+repo.name:'Browse commits and branches';
     path.hidden=$('backRepos').hidden=!repo;
     text(path,repo?.location||'');
     path.title=path.textContent;
@@ -229,11 +238,13 @@
 
   function restore(target){
     if(stopped||!view)return;
+    if($('graphPicker').open)$('graphPicker').close();
     if(active)home('',false);
     const next=target?.view;
     browse(next==='all'||next==='stories'||repos.get(next)?next:'repos','restore');
     const row=view==='stories'?stories.get(target?.tree):rows.get(target?.tree);
-    if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
+    if(repos.get(target?.graph))graph.start(repos.get(target.graph),false);
+    else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
     else checkVisible();
   }
   addEventListener('popstate',event=>restore(event.state?.route));
@@ -316,7 +327,12 @@
     row.add.title='Add to story';
     row.add.append(icon('addStory'),el('span','','Add to story'));
     row.add.onclick=()=>stories.add(row);
-    row.entry.append(row.node,row.add);
+    const historyButton=el('button','tool rowGraph');
+    historyButton.title='Git graph · '+row.project;
+    historyButton.setAttribute('aria-label','Git graph for '+row.project+' · '+row.location);
+    historyButton.append(icon('graph'),el('span','','Git graph'));
+    historyButton.onclick=()=>graph.start(repos.get(row.group),true,historyButton);
+    row.entry.append(row.node,historyButton,row.add);
     $('watchList').append(row.entry);
     rows.set(item.id,row);
     paintRow(row,{state:'checking'});
@@ -324,7 +340,7 @@
   }
 
   function openWorktree(row,push=true){
-    const switching=active?.slice&&row.slice;
+    const switching=active?.slice&&row.slice||active?.graph&&row.graph;
     if(stopped||active&&!switching)return;
     clearTimeout(searchTimer);
     if(switching){
@@ -334,19 +350,25 @@
     active=row;
     if(push)route(!switching,'list');
     selection++;
-    row.scope='saved';
+    row.scope=row.graph&&row.scope||'saved';
     row.savedViews??=new Map();
     row.version='';
     $('compare').hidden=true;
     $('compare').value=row.scope;
     waiting('Opening diff…','Reading saved files');
     liveTitle(row);
-    const from=row.slice?'Stories':'Worktrees';
+    const from=view==='stories'?'Stories':view==='repos'?'Repositories':view==='all'?'All worktrees':'Worktrees';
     text($('backHome').lastElementChild,from);
     $('backHome').title=from+' (Esc)';
     $('backHome').setAttribute('aria-label','Back to '+from.toLowerCase());
     stories.bar(row);
     if(!switching)$('backHome').focus();
+    if(row.empty){
+      waiting(row.label,'Choose a commit or change the filters','branch');
+      state('History');
+      message(row.label);
+      return;
+    }
     state('Opening');
     details(row);
   }
@@ -355,6 +377,7 @@
     const row=active;
     selection++;
     if(row&&Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
+    if(row?.graph)graph.close();
     active=null;
     stories.bar(null);
     Diff.reset();
@@ -401,21 +424,33 @@
   }
   $('compare').onchange=()=>changeScope($('compare').value);
 
-  // Keep one story request in flight. A quick series of jumps should load
+  // Keep one graph or story request in flight. A quick series of jumps should load
   // the last selection without queuing full Git diffs for every stop.
-  let readingSlice=false;
+  let readingSelection=false;
   async function details(row,force=false){
-    if(row.loading===selection||hasModal()||row.slice&&readingSlice)return;
-    if(row.slice)readingSlice=true;
+    const queued=row.slice||row.graph;
+    const paused=()=>hasModal()&&!(row.graph&&row.tip);
+    if(row.empty||row.loading===selection||paused()||queued&&readingSelection)return;
+    if(queued)readingSelection=true;
     const visit=selection;
     row.loading=visit;
     try{
-      const response=await request((row.slice?'stories/':'worktrees/')+row.id+'/view','GET',row.version,force);
-      if(stopped||active!==row||visit!==selection||hasModal())return;
+      const response=row.graph&&row.tip?await graphDiff(row):await request((row.slice?'stories/':'worktrees/')+row.id+'/view','GET',row.version,force);
+      if(stopped||active!==row||visit!==selection||paused())return;
+      if(!response&&row.graph)throw Error('Worktree unavailable. Refresh the graph.');
       if(!response){home(row.slice?'Slice no longer available.':'Worktree no longer available.');return}
       const {model:snapshot,...s}=response;
-      if(!row.slice&&row.scope==='saved')paintRow(row,s);
-      if((!row.slice||!row.tip)&&s.staged!=null){
+      if(row.live&&s.head&&(s.head!==row.live.oid||s.binding!==row.live.binding)){
+        row.stale=true;
+        Diff.reset();
+        $('compare').hidden=true;
+        waiting('Worktree moved','Refresh the graph to see the current branch.','alert');
+        state('Paused','error');
+        message('Worktree moved · Refresh the graph (R)',true);
+        return;
+      }
+      if(!row.graph&&!row.slice&&row.scope==='saved')paintRow(row,s);
+      if(!row.tip&&s.staged!=null){
         if(!s.staged&&row.scope!=='saved'){
           changeScope('saved');
           notify('Nothing staged · Showing all changes');
@@ -429,8 +464,8 @@
         row.savedViews.delete(row.scope);
         row.version='';
         const heading=row.scope==='unstaged'?'No unstaged changes':
-          row.slice?'No changes in this slice':'No changes against HEAD';
-        waiting(heading,'Watching for saves','checkCircle');
+          row.tip&&row.graph?'No file changes':row.slice?'No changes in this slice':'No changes against HEAD';
+        waiting(heading,row.tip?'Empty comparison':'Watching for saves','checkCircle');
       }else if(snapshot){
         try{
           Diff.load(snapshot,row.savedViews.get(row.scope));
@@ -454,6 +489,11 @@
         message(s.blocked+(s.blocked===1?' file blocked':' files blocked')+' · Select a blocked path for details',true);
         return;
       }
+      if(row.graph&&row.tip){
+        state('Commit','ok');
+        message(row.label);
+        return;
+      }
       if(row.slice){
         state(row.tip?'Pinned':'Live','ok');
         message(row.scope==='staged'?'Starting commit to index':row.scope==='unstaged'?'Index to worktree':s.state==='clean'?
@@ -468,16 +508,23 @@
         'Save a file in this worktree to see its changes here.');
       else message([row.scope==='unstaged'?'Unstaged':s.staged&&s.staged+' staged',s.untracked&&s.untracked+' new',
         'HEAD '+s.tip].filter(Boolean).join(' · '));
-    }catch{
+    }catch(error){
+      if(active===row&&visit===selection&&row.graph){
+        row.version='';
+        waiting('Diff unavailable',error.message,'alert');
+        state('Paused','error');
+        message(error.message,true);
+        return;
+      }
       if(active===row&&visit===selection){
         state('Reconnecting…','error');
         message('Refresh failed · Retrying…',true);
       }
     }finally{
       if(visit===row.loading)row.loading=null;
-      if(row.slice){
-        readingSlice=false;
-        if(!stopped&&active?.slice&&selection!==visit)details(active);
+      if(queued){
+        readingSelection=false;
+        if(!stopped&&(active?.slice||active?.graph)&&selection!==visit)details(active);
       }
     }
   }
@@ -536,7 +583,8 @@
         presentList();
         filterRows();
         const row=view==='stories'?stories.get(resume?.tree):rows.get(resume?.tree);
-        if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
+        if(repos.get(resume?.graph))graph.start(repos.get(resume.graph),false);
+        else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
         route(false,resume?.parent);
       }else if(view!=='stories'&&view!=='repos'&&view!=='all'&&!repos.get(view)){
         browse('repos','restore');
@@ -628,6 +676,7 @@
   };
   document.addEventListener('keydown',e=>{
     if(stopped||e.defaultPrevented||hasModal())return;
+    if(active?.graph&&graph.key(e))return;
     if(active?.slice&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
         !e.target.matches('input,textarea,select')&&['ArrowLeft','ArrowRight'].includes(e.key)){
       e.preventDefault();
@@ -667,7 +716,7 @@
   $('refresh').onclick=async()=>{
     const button=$('refresh');
     button.disabled=true;button.classList.add('busy');
-    try{if(view==='stories')await stories.refresh(true);await (active?details(active,true):poll(true))}
+    try{if(active?.graph){await graph.refresh();return}if(view==='stories')await stories.refresh(true);await (active?details(active,true):poll(true))}
     finally{button.disabled=false;button.classList.remove('busy')}
   };
   $('theme').onclick=()=>{
@@ -696,8 +745,9 @@
     if(stopped||document.hidden)return;
     updates.tick();
     const due=!lastList||Date.now()-lastList>=2600;
-    if(view==='stories'&&due&&!hasModal())stories.refresh();
+    if(view==='stories'&&!active?.graph&&due&&!hasModal())stories.refresh();
     if(active){
+      if(active.graph&&(active.tip||active.empty||active.stale))return;
       if(!active.slice||!active.tip||!active.version||due)details(active);
       if(active.slice&&due)lastList=Date.now();
     }else if(due){
