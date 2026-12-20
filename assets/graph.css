@@ -7,7 +7,16 @@
 #graphStatus{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #foldGraph{margin-left:auto;flex:none}
 #foldGraph[aria-expanded=false]{transform:rotate(-90deg)}
-#graphScroll{height:clamp(100px,28vh,360px);overflow:auto;overscroll-behavior:contain;resize:vertical;min-height:70px;max-height:55vh}
+#graphScroll{position:relative;overflow:auto;overscroll-behavior:contain}
+#graphDivider{position:relative;display:flex;justify-content:center;gap:64px;height:24px;background:var(--top);border-top:1px solid var(--line);user-select:none}
+#resizeGraph{position:absolute;inset:0;cursor:row-resize;touch-action:none;display:grid;place-items:center;outline-offset:-2px}
+#resizeGraph::before{content:"";width:46px;height:4px;background:var(--dim);border-radius:4px}
+#graphDivider .tool{position:relative;z-index:1;width:32px;height:100%;outline-offset:-2px}
+#graphDivider .tool:enabled:hover{color:var(--accent)}
+#resizeGraph:is(:hover,:focus-visible,.dragging)::before{background:var(--accent)}
+#graphDivider:has(.dragging){background:var(--deep);cursor:row-resize}
+#graphDivider:has(.dragging) button{pointer-events:none}
+@media(pointer:coarse){#graphDivider{height:34px}#graphDivider .tool{width:44px}}
 .graphRow{height:32px;width:100%;text-align:left;border-radius:0;font-size:13px}
 .graphRow:hover{background:var(--hover)}
 .graphRow[aria-pressed=true]{background:var(--select);box-shadow:inset 3px 0 var(--accent)}

@@ -25,7 +25,9 @@ Find your work
   Repositories opens first when there are multiple projects. A single project
   opens directly to its worktrees. Choose All worktrees to see every project
   together. PeekCub remembers the last tab you choose.
-  Back or Esc returns from a diff to its list and then to Repositories.
+  The back arrow and Esc return to the list you came from. Esc closes an
+  open dialog or clears a search first. Back and Forward remember each
+  visit's search and scroll position within the open window.
 
   Pass a repository or worktree path after PeekCub.pyzw to limit discovery
   to that project. Open folder adds a project for this session if
@@ -41,6 +43,9 @@ Browse commits
   rows. Filter by branch, search history, or press R to refresh the graph.
   For a range, select a commit, choose Compare from, then select the end.
   Click the starting hash to clear it.
+  Drag the divider under the graph or use its up and down arrows to move
+  it one row at a time. Double-click the grip to reset. With the divider
+  focused, Up and Down adjust the height and Enter resets it.
 
 Review a change
   Select a worktree. The full file is scrollable, including unchanged lines.

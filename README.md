@@ -18,6 +18,12 @@ python -I -S -B scripts/server.py
 
 Pass one or more checkout folders to limit discovery to those projects and their linked worktrees. On Windows, PeekCub can open its own window in Edge or Chrome. Pass `--browser` to use a normal tab. Keep local session links private.
 
+## Go back to your work
+
+Use the back arrow or **Esc** to return to the list you came from. For example, if you open a folder from **All worktrees**, going back brings you to **All worktrees** with the same search and scroll position. Esc clears an active search or closes a dialog first. Browser Back and Forward follow the same visits.
+
+Within the open window, PeekCub remembers the file and position for each comparison. Switching commits, clearing graph search or returning to a branch brings you back to the selection you left when it is still available.
+
 ## Review changes
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
@@ -32,7 +38,9 @@ PeekCub keeps the path list separate from the inline text budget. A blocked file
 
 Select **Git graph** in the top navigation. If several repositories are open, choose one by name or path. You can also open **Git graph** directly beside any worktree in **All worktrees**. Both paths show the repository’s history, including branches without an open worktree.
 
-Select a commit to see its changes against its first parent, or the empty tree for a root commit. A hollow point opens the working tree at that commit, including staged and unstaged edits. Use ↑ and ↓ while the graph has focus or Shift+↑ and Shift+↓ from the diff. Drag the bottom edge to resize the graph or use the chevron to collapse it.
+Select a commit to see its changes against its first parent, or the empty tree for a root commit. A hollow point opens the working tree at that commit, including staged and unstaged edits. Use ↑ and ↓ while the graph has focus or Shift+↑ and Shift+↓ from the diff. Use the chevron to collapse or reopen the graph.
+
+Drag the divider between the graph and diff up or down. The arrows beside the grip move it by one row per click. With the divider focused, press ↑ or ↓ to adjust it, Home or End for the limits, or Enter to reset. Double-clicking the grip also restores the default height. The chosen height lasts for the open window.
 
 Choose a branch to follow its ancestry. Search matches commit messages, authors, hashes and ref labels. Search results omit connecting lines because intermediate commits may be hidden. Use **Load older commits** or **Search older commits** to continue. Refresh with **R** to pick up new commits.
 

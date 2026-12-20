@@ -7,10 +7,11 @@
   const managed=!!token?.startsWith('open.')||!!history.state?.managed;
   history.replaceState({peekcub:token,managed}, '', '/');
   const windowID=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-  const rows = new Map(),lists=new Map();
+  const rows=new Map(),lists=new Map(),visits=new Map();
+  let current=resume||{};
   const repos=repositoryIndex(id=>browse(id));
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
-  let view=null,landing=null,pendingOpen=null,requestAgain=false,returnScroll=0;
+  let view=null,landing=null,pendingOpen=null,requestAgain=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, listing=false, disconnected=false, selection=0;
   const hasModal=()=>!!document.querySelector('dialog[open]');
@@ -119,16 +120,38 @@
     saving=saving.then(()=>request('preferences/'+field+'/'+value,'POST')).catch(preferenceWarning);
   }
 
-  // Store only opaque identifiers in history. Search text and scroll offsets
-  // stay in this page, separately for each repo and the all-worktrees list.
+  // Browser history only carries opaque IDs. A fresh visit can reuse a tab's
+  // last search, but Back and Forward restore the specific visit we left.
   function route(push=false,parent=null){
-    const next={view,tree:active?.graph?null:active?.id,graph:active?.graph?active.group:null,parent};
-    history[push?'pushState':'replaceState']({peekcub:token,managed,route:next},'', '/');
+    const key=(current.key??0)+(push?1:0);
+    pendingOpen=null;
+    current={key,view,tree:active?.graph?null:active?.id,graph:active?.graph?active.group:null,parent};
+    history[push?'pushState':'replaceState']({peekcub:token,managed,route:current},'', '/');
+    if(push){
+      // A new branch of history drops Forward entries. Release their controls
+      // and any earlier visits that have fallen outside the browser's history.
+      for(const prior of visits.keys()){
+        if(prior>=key||prior<=key-history.length)visits.delete(prior);
+      }
+    }
+  }
+  function rememberList(origin){
+    const list={query:searchBox.value,scroll:dashboard.scrollTop};
+    lists.set(view,list);
+    const slice=origin?.closest('.sliceLine')?.dataset.key;
+    visits.set(current.key,{list,origin:slice?null:origin,slice,sort:$('treeSort').value,hideClean:hideClean.checked});
+  }
+  function listTitle(id){
+    return repos.get(id)?.name||(id==='stories'?'Stories':id==='all'?'All worktrees':'Repositories');
+  }
+  function backLabel(button,title){
+    button.title='Back to '+title+' (Esc)';
+    button.setAttribute('aria-label','Back to '+title);
   }
   function presentList(){
     const repo=repos.get(view),index=view==='repos';
     const story=view==='stories';
-    const title=repo?.name||(story?'Stories':index?'Repositories':'All worktrees');
+    const title=listTitle(view);
     dashboard.dataset.view=repo?'repo':view;
     text($('listTitle'),title);
     $('listTitle').title=title;
@@ -136,7 +159,9 @@
     const path=$('projectPath');
     $('openGraph').disabled=!repos.size;
     $('openGraph').title=repo?'Git graph · '+repo.name:'Browse commits and branches';
-    path.hidden=$('backRepos').hidden=!repo;
+    path.hidden=!repo;
+    $('backRepos').hidden=!repo&&!current.parent;
+    backLabel($('backRepos'),listTitle(current.parent));
     text(path,repo?.location||'');
     path.title=path.textContent;
     $('browseNav').hidden=false;
@@ -208,8 +233,8 @@
   function browse(next,how='push'){
     if(stopped||active)return;
     clearTimeout(searchTimer);
-    const previous=view;
-    if(previous===next){
+    const previous=view,restoring=how==='restore';
+    if(previous===next&&!restoring){
       if(how==='open'){
         searchBox.value='';
         filterRows();
@@ -218,28 +243,41 @@
       }
       return;
     }
-    if(previous)lists.set(previous,{query:searchBox.value,scroll:dashboard.scrollTop});
+    if(!restoring){
+      const card=previous==='repos'&&how==='push'&&repos.get(next);
+      const folder=how==='open'&&repos.get(next);
+      rememberList(folder?$('openRepo'):card?.node||document.activeElement);
+    }
     view=next;
+    if(!restoring)route(how!=='replace',how==='replace'?null:previous);
     if(view==='stories')stories.refresh();
-    const saved=how!=='open'&&lists.get(view);
+    const visit=restoring&&visits.get(current.key);
+    const saved=visit?.list||(how!=='open'&&lists.get(view));
+    if(visit?.list&&(view==='all'||repos.get(view))){
+      hideClean.checked=visit.hideClean;
+      if($('treeSort').value!==visit.sort){
+        $('treeSort').value=visit.sort;
+        orderRows();
+      }
+    }
     searchBox.value=saved?.query||'';
     $('watchNotice').textContent='';
     presentList();
     filterRows();
     dashboard.scrollTop=saved?.scroll||0;
-    if(how!=='restore'){
-      route(how!=='replace',previous==='repos'&&repos.get(view)?'repos':null);
-      checkVisible();
-    }
-    const origin=view==='repos'&&repos.get(previous)?.node;
-    const focus=origin&&!origin.hidden?origin:searchBox.hidden?$('browseRepos'):searchBox;
+    if(!restoring)checkVisible();
+    const origin=stories.get(visit?.slice)?.node||visit?.origin||(view==='repos'&&repos.get(previous)?.node);
+    const focus=origin?.isConnected&&origin.getClientRects().length?origin:searchBox.hidden?$('browseRepos'):searchBox;
     focus.focus({preventScroll:true});
   }
 
   function restore(target){
     if(stopped||!view)return;
-    if($('graphPicker').open)$('graphPicker').close();
-    if(active)home('',false);
+    for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+    if(active)leaveDetail();
+    else rememberList(document.activeElement);
+    pendingOpen=null;
+    current=target||{};
     const next=target?.view;
     browse(next==='all'||next==='stories'||repos.get(next)?next:'repos','restore');
     const row=view==='stories'?stories.get(target?.tree):rows.get(target?.tree);
@@ -249,7 +287,7 @@
   }
   addEventListener('popstate',event=>restore(event.state?.route));
   function back(){
-    if(history.length>1&&history.state?.route?.parent===(active?'list':'repos'))history.back();
+    if(current.parent&&history.length>1)history.back();
     else if(active)home();
     else if(repos.get(view))browse('repos','replace');
   }
@@ -346,11 +384,12 @@
     if(switching){
       if(Diff.hasData())active.savedViews.set(active.scope,Diff.memory());
       Diff.reset();
-    }else returnScroll=dashboard.scrollTop;
+    }else if(push)rememberList(row.node);
     active=row;
-    if(push)route(!switching,'list');
+    if(push)route(!switching,switching?current.parent:view);
     selection++;
-    row.scope=row.graph&&row.scope||'saved';
+    const historyScope=push?null:visits.get(current.key)?.scope;
+    row.scope=(row.graph||switching?row.scope:historyScope)||'saved';
     row.savedViews??=new Map();
     row.version='';
     $('compare').hidden=true;
@@ -359,8 +398,7 @@
     liveTitle(row);
     const from=view==='stories'?'Stories':view==='repos'?'Repositories':view==='all'?'All worktrees':'Worktrees';
     text($('backHome').lastElementChild,from);
-    $('backHome').title=from+' (Esc)';
-    $('backHome').setAttribute('aria-label','Back to '+from.toLowerCase());
+    backLabel($('backHome'),from);
     stories.bar(row);
     if(!switching)$('backHome').focus();
     if(row.empty){
@@ -373,19 +411,17 @@
     details(row);
   }
 
-  function home(note='',replace=true){
+  function leaveDetail(){
     const row=active;
+    visits.set(current.key,{scope:row.scope});
     selection++;
-    if(row&&Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
-    if(row?.graph)graph.close();
+    if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
+    if(row.graph)graph.close();
     active=null;
     stories.bar(null);
     Diff.reset();
     setMode('home');
     state('Live','ok');
-    presentList();
-    if(replace)route();
-    $('watchNotice').textContent=note;
     for(const item of rows.values()){
       if(item===row)item.lastCheck=row.scope==='saved'?Date.now():0;
       else if(Date.now()-item.lastCheck>=2000)item.lastCheck=0;
@@ -393,14 +429,16 @@
     $('liveName').textContent='';
     $('liveBranch').replaceChildren();
     message('');
-    filterRows();
-    dashboard.scrollTop=returnScroll;
-    (row?.node?.isConnected&&row.node.getClientRects().length?row.node:searchBox).focus({preventScroll:true});
-    if(view==='stories'){
-      if(row?.slice&&row.node.isConnected&&row.node.getClientRects().length)row.node.scrollIntoView({block:'nearest'});
-      stories.refresh();
-    }
-    if(replace&&!stopped)poll();
+  }
+
+  // Direct launches and a disappearing checkout have no usable destination
+  // to push. Replace this entry with its list.
+  function home(note=''){
+    leaveDetail();
+    route();
+    browse(view,'restore');
+    $('watchNotice').textContent=note;
+    if(!stopped)poll();
   }
 
   function changeScope(scope){
@@ -587,8 +625,7 @@
         else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
         route(false,resume?.parent);
       }else if(view!=='stories'&&view!=='repos'&&view!=='all'&&!repos.get(view)){
-        browse('repos','restore');
-        route();
+        browse('repos','replace');
         text($('watchNotice'),'Repository no longer available.');
       }else if(!active){
         presentList();
@@ -651,11 +688,12 @@
   const openRepo=$('openRepo');
   openRepo.onclick=async()=>{
     if(stopped||active||openRepo.disabled)return;
+    const origin=current;
     openRepo.disabled=true;
     $('watchNotice').textContent='';
     try{
       const result=await request('open','POST');
-      if(stopped||active)return;
+      if(stopped||active||current!==origin)return;
       if(result?.error){text($('watchNotice'),result.error);return}
       if(!result?.group)return;
       if(repos.get(result.group))browse(result.group,'open');
@@ -665,7 +703,7 @@
         else await poll();
       }
     }catch{
-      text($('watchNotice'),'Could not open the folder. Pass the repository path when starting PeekCub.');
+      if(current===origin)text($('watchNotice'),'Could not open the folder. Pass the repository path when starting PeekCub.');
     }finally{openRepo.disabled=false}
   };
   $('searchReviews').oninput=search;
@@ -699,7 +737,7 @@
     if(e.key==='Escape'){
       e.preventDefault();
       if(searchBox.value)$('clearSearch').click();
-      else if(repos.get(view))back();
+      else if(current.parent||repos.get(view))back();
       return;
     }
     if(e.target!==searchBox){

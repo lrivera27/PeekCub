@@ -314,6 +314,7 @@ function storyView({request,rows,open,active,showList,home}){
     $('saveSlice').disabled=true;
     try{
       const result=await change(command);
+      if(!dialog.open)return;
       dialog.close();
       closed.delete(result.story);
       showList();

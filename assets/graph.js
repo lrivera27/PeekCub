@@ -42,10 +42,92 @@ function graphLines(lanes,commit,working=false){
   return svg;
 }
 
+// The divider moves in whole rows with the buttons or arrow keys, or freely
+// with a pointer. Remember the requested size when a shorter window clamps it.
+function graphDivider(scroll){
+  const bar=$('graphDivider'),grip=$('resizeGraph'),fold=$('foldGraph');
+  const up=$('shrinkGraph'),down=$('growGraph');
+  const rowHeight=32;
+  let requested=null,drag=null,anchor=null;
+  function layout(){
+    if(!scroll.getClientRects().length)return;
+    const available=Math.floor(innerHeight-scroll.getBoundingClientRect().top-bar.offsetHeight);
+    // Leave room for the file and diff toolbars, status and several code lines.
+    const readerSpace=innerWidth<=520?240:220;
+    const min=available>=readerSpace+2*rowHeight?2*rowHeight:rowHeight;
+    const max=Math.max(min,available-readerSpace);
+    const initial=Math.min(360,Math.round(innerHeight*.28));
+    const height=Math.max(min,Math.min(requested??initial,max));
+    if(height!==scroll.offsetHeight){
+      // Keep a visible selection in reach without pulling a reader who has
+      // scrolled elsewhere back to it. Growing again restores the prior top.
+      const row=scroll.querySelector('.graphRow[aria-pressed=true]');
+      const top=scroll.scrollTop,bottom=row&&row.offsetTop+row.offsetHeight;
+      const visible=row&&row.offsetTop>=top&&bottom<=top+scroll.clientHeight;
+      if(!visible)anchor=null;
+      else if(anchor?.bottom!==bottom||anchor.applied!==top)anchor={bottom,top};
+      scroll.style.height=height+'px';
+      if(anchor){
+        scroll.scrollTop=Math.max(anchor.top,bottom-height);
+        anchor.applied=scroll.scrollTop;
+      }
+    }
+    grip.setAttribute('aria-valuemin',min);
+    grip.setAttribute('aria-valuemax',max);
+    grip.setAttribute('aria-valuenow',height);
+    grip.setAttribute('aria-valuetext',height+' pixels');
+    up.disabled=height===min;
+    down.disabled=height===max;
+  }
+  function resize(height){
+    requested=height===null?null:Math.round(height);
+    layout();
+    if(requested!==null)requested=scroll.offsetHeight;
+  }
+  function collapse(folded){
+    scroll.hidden=bar.hidden=folded;
+    fold.setAttribute('aria-expanded',String(!folded));
+    layout();
+  }
+  fold.onclick=()=>collapse(!scroll.hidden);
+  up.onclick=()=>resize(scroll.offsetHeight-rowHeight);
+  down.onclick=()=>resize(scroll.offsetHeight+rowHeight);
+  grip.onpointerdown=e=>{
+    if(!e.isPrimary||e.button!==0||drag)return;
+    grip.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,start:e.clientY,height:scroll.offsetHeight};
+    grip.classList.add('dragging');
+  };
+  grip.onpointermove=e=>{
+    if(drag?.id===e.pointerId)resize(drag.height+e.clientY-drag.start);
+  };
+  grip.onlostpointercapture=()=>{
+    drag=null;
+    grip.classList.remove('dragging');
+  };
+  grip.ondblclick=()=>resize(null);
+  grip.onkeydown=e=>{
+    if(e.altKey||e.metaKey||e.ctrlKey)return;
+    const heights={ArrowUp:scroll.offsetHeight-rowHeight,ArrowDown:scroll.offsetHeight+rowHeight,
+      Home:Number(grip.getAttribute('aria-valuemin')),End:Number(grip.getAttribute('aria-valuemax')),Enter:null};
+    if(!Object.hasOwn(heights,e.key))return;
+    e.preventDefault();
+    resize(heights[e.key]);
+  };
+  const observer=new ResizeObserver(layout);
+  for(const node of [document.body,$('appBar'),$('preferenceNotice'),scroll.previousElementSibling,bar])observer.observe(node);
+  return {collapse};
+}
+
 function gitGraph({request,open}){
   const panel=$('graph'),list=$('graphRows'),branch=$('graphBranch'),search=$('graphSearch');
   const baseButton=$('graphBase'),more=$('graphMore'),status=$('graphStatus'),scroll=$('graphScroll');
+  const divider=graphDivider(scroll);
   const date=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
+  // Each comparison owns its file positions, independently of the rows being
+  // rebuilt by search, branch changes or a trip back to the worktree list.
+  const comparisons=new Map(),unfiltered=new Map();
+  let shownBranch=null,lastOffset=0;
   let lastVisit,origin,repo,tree,entries=[],selected=null,base=null,lanes=[],generation=0,timer,stamp,next,worktrees;
   function highlight(){
     for(const entry of entries){
@@ -58,7 +140,7 @@ function gitGraph({request,open}){
     text(baseButton,base?'From '+base.slice(0,8)+' ×':'Compare from');
     baseButton.title=base?'Clear comparison base':'Use this commit as the starting point, then select another commit';
   }
-  function select(entry,focus=true,scope="saved"){
+  function select(entry,focus=true){
     if(!entry)return;
     selected=entry;
     highlight();
@@ -66,8 +148,12 @@ function gitGraph({request,open}){
     const tip=commit?.oid;
     const from=tip&&base!==tip?base:null;
     const label=live?'Working tree · '+live.label:(from?from.slice(0,8)+' → ':'')+tip.slice(0,8)+' · '+commit.subject;
-    open({graph:true,group:repo.id,project:repo.name,location:live?.location||repo.location,id:live?.id||tree,
-      label,tip,scope,live,base:from,node:origin});
+    const key=live?'live:'+live.id+':'+(live.binding||live.oid):(from||'parent')+':'+tip;
+    const prior=comparisons.get(key);
+    const row={graph:true,group:repo.id,project:repo.name,location:live?.location||repo.location,id:live?.id||tree,
+      label,tip,scope:prior?.scope,live,base:from,node:origin,savedViews:prior?.savedViews};
+    comparisons.set(key,row);
+    open(row);
     if(focus)node.focus({preventScroll:true});
     node.scrollIntoView({block:'nearest'});
   }
@@ -99,6 +185,10 @@ function gitGraph({request,open}){
     node.title=[commit.subject,refs,commit.author,when.toLocaleString(),commit.oid].filter(Boolean).join('\n');
     add({commit,node,offset});
   }
+  function bookmark(){
+    const previous=selected&&{offset:selected.offset,commit:selected.commit,live:selected.live};
+    return {previous,stamp,lastOffset,top:scroll.scrollTop,left:scroll.scrollLeft};
+  }
   async function load(older=false,refresh=false,restore=null){
     const visit=++generation;
     const paging=older&&document.activeElement===more;
@@ -106,13 +196,15 @@ function gitGraph({request,open}){
     clearTimeout(timer);
     more.hidden=true;
     text(status,'Loading…');
-    const previous=restore?.previous||(refresh?selected:null);
-    const scope=restore?.scope||(previous?.live?$('compare').value:'saved');
     if(!older){
-      selected=null;entries=[];lanes=[];next=0;stamp=null;
-      list.replaceChildren();scroll.scrollTop=0;
+      if(selected&&shownBranch!==null)unfiltered.set(shownBranch,bookmark());
+      shownBranch=search.value.trim()?null:branch.value;
+      restore??=refresh?bookmark():unfiltered.get(shownBranch);
+      selected=null;entries=[];lanes=[];next=0;stamp=null;lastOffset=0;
+      list.replaceChildren();scroll.scrollTop=scroll.scrollLeft=0;
       highlight();
     }
+    const previous=restore?.previous;
     try{
       if(!older&&(refresh||!worktrees)){
         const all=await request('worktrees','GET','',refresh);
@@ -132,7 +224,7 @@ function gitGraph({request,open}){
         const current=branch.value;
         const data=await request('graph','POST','',false,{tree,offset,stamp,query:search.value,branch:current||null});
         if(visit!==generation)return;
-        stamp=data.stamp;next=data.next;
+        stamp=data.stamp;next=data.next;lastOffset=offset;
         if(!offset){
           branch.replaceChildren(new Option('All branches',''));
           for(const b of data.branches)branch.add(new Option(b.name,b.ref,false,b.ref===current));
@@ -141,13 +233,18 @@ function gitGraph({request,open}){
         if(previous)keep=entries.find(e=>e.live?e.live.id===previous.live?.id:e.commit.oid===previous.commit?.oid);
         // A new commit can push the selected row onto the following page.
         // Stop there even if a sparse search lost its only matching commit.
-      }while(previous&&!keep&&next!==null&&offset<=previous.offset);
+      }while(restore&&next!==null&&((previous&&!keep&&offset<=previous.offset)||
+        (stamp===restore.stamp&&next<=restore.lastOffset)));
       more.hidden=next===null;
       text(more,search.value.trim()?'Search older commits':'Load older commits');
       text(status,entries.length?'':next!==null?'No matches yet':'No commits found');
       if(!selected&&entries.length)select(keep||entries.find(e=>e.commit),
-        !search.matches(':focus')&&!branch.matches(':focus')&&!scroll.hidden,keep?scope:'saved');
+        !search.matches(':focus')&&!branch.matches(':focus')&&!scroll.hidden);
       else highlight();
+      if(keep&&stamp===restore.stamp){
+        scroll.scrollTop=restore.top;
+        scroll.scrollLeft=restore.left;
+      }
       if(!entries.length)openEmpty(status.textContent);
       if(paging&&document.activeElement===document.body){
         const target=entries[firstNew]?.node||(!more.hidden?more:selected?.node||search);
@@ -201,20 +298,24 @@ function gitGraph({request,open}){
     const restore=!push&&lastVisit?.group===project.id?lastVisit:null;
     origin=restore?.origin?.isConnected?restore.origin:button;
     repo=project;tree=repo.members[0].id;
-    panel.hidden=scroll.hidden=false;
-    $('foldGraph').setAttribute('aria-expanded','true');
+    if(!restore){
+      comparisons.clear();
+      unfiltered.clear();
+    }
+    shownBranch=null;
+    panel.hidden=false;
     base=restore?.base||null;
     search.value=restore?.query||'';
     branch.replaceChildren(new Option('All branches',''));
     if(restore?.ref)branch.add(new Option(restore.name,restore.ref,false,true));
     openEmpty('Loading history…',push);
+    divider.collapse(restore?.folded??false);
     load(false,false,restore);
   }
   function close(){
     generation++;clearTimeout(timer);
     // Keep the last forward destination in memory. No commit or query in browser history.
-    const previous=selected&&{offset:selected.offset,commit:selected.commit,live:selected.live};
-    lastVisit={group:repo.id,origin,previous,base,query:search.value,scope:$('compare').value,
+    lastVisit={...bookmark(),group:repo.id,origin,base,folded:scroll.hidden,query:search.value,
       ref:branch.value,name:branch.selectedOptions[0]?.text};
     panel.hidden=true;list.replaceChildren();entries=[];selected=null;worktrees=null;
   }
@@ -229,11 +330,6 @@ function gitGraph({request,open}){
     base=base?null:selected.commit.oid;
     if(selected)select(selected);
     else highlight();
-  };
-  $('foldGraph').onclick=()=>{
-    scroll.hidden=!scroll.hidden;
-    $('foldGraph').setAttribute('aria-expanded',String(!scroll.hidden));
-    Diff.drawRail();
   };
   function key(e){
     if(e.target===search&&e.key==='Escape'&&search.value){
