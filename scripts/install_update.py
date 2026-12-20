@@ -33,8 +33,12 @@ def _fetch_release(directory, current, latest, cancelled):
 def _candidate(directory, latest, path):
     """Build from commit data with the running app's packer. No checkout or downloaded build scripts."""
     source = directory / "snapshot.zip"
-    _local(directory, "archive", "--format=zip", "-0", "--output=" + str(source), latest, "--",
-           "scripts", "assets", "peekcub/SKILL.md")
+    try:
+        _local(directory, "archive", "--format=zip", "-0", "--output=" + str(source), latest, "--",
+               "scripts", "assets", "peekcub/SKILL.md")
+    except subprocess.CalledProcessError as exc:
+        raise InstallError("Couldn’t extract the app files for this version. "
+                           "Check for a newer update or download a fresh PeekCub build.") from exc
     try:
         with ZipFile(source) as archive:
             _require(sum(i.file_size for i in archive.infolist()) <= 16 * 1024 * 1024,

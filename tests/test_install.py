@@ -26,7 +26,7 @@ class InstallTests(DashboardCase):
         self.git("branch", "-M", "main")
         self.git("remote", "add", "origin", PROJECT + ".git")
         root = Path(__file__).resolve().parents[1]
-        for name in ("scripts", "assets", "peekcub"):
+        for name in ("scripts", "assets", "peekcub", "peekclub"):
             shutil.copytree(root / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
         self.commit("Original PeekCub")
         self.original = self.git("rev-parse", "HEAD").decode().strip()
@@ -76,6 +76,45 @@ class InstallTests(DashboardCase):
                                 capture_output=True, cwd=self.home, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Windowed application.pyzw", result.stdout)
+
+    def test_pre_rename_updater_can_package_the_current_peekcub_skill(self):
+        def skill():
+            return subprocess.check_output([sys.executable, "-I", "-S", "-B", str(self.app), "story", "skill"],
+                                           cwd=self.home, timeout=10, encoding="utf8")
+
+        expected = skill()
+        self.assertIn("name: peekcub", expected.splitlines())
+        # The updater already installed on the user's PC selects and writes
+        # only this historical path, even when installing newer Python modules.
+        old = "peekclub/SKILL.md"
+        current = "peekcub/SKILL.md"
+        snapshot = self.home / "legacy-input.zip"
+        self.git("archive", "--format=zip", "-0", "--output=" + str(snapshot), self.latest,
+                 "--", "scripts", "assets", old)
+        with ZipFile(snapshot) as incoming:
+            payload = incoming.read(old).replace(b"\r\n", b"\n")
+            self.assertNotIn(current, incoming.namelist())
+            self.assertFalse(payload.startswith(b"---"))
+        fresh = self.home / "fresh.pyzw"
+        package(fresh, lambda path: (self.repo / path).read_bytes(), (self.latest, "main"))
+        with ZipFile(fresh) as source, ZipFile(self.app, "w") as upgraded:
+            self.assertIn(current, source.namelist())
+            self.assertNotIn(old, source.namelist())
+            for name in source.namelist():
+                if name == current:
+                    upgraded.writestr(old, payload)
+                else:
+                    upgraded.writestr(name, source.read(name))
+        self.assertEqual(skill(), expected)
+
+    def test_missing_update_input_reports_extraction_failure_and_leaves_app_intact(self):
+        self.git("rm", "-q", "peekcub/SKILL.md")
+        self.commit("Missing package input")
+        self.latest = self.git("rev-parse", "HEAD").decode().strip()
+        with patch("install_update._fetch", side_effect=self.download), \
+                self.assertRaisesRegex(InstallError, "extract the app files"):
+            UpdateTarget(self.app).apply(self.original, self.latest, self.cancel)
+        self.assertEqual(self.app.read_bytes(), self.archive)
 
     def test_failed_portable_restart_restores_the_prior_version(self):
         target = UpdateTarget(self.app, restart=True)

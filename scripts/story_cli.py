@@ -3,15 +3,29 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from textwrap import dedent
 
 from local_git import ReviewError
 from stories import StoryStore, checkout_at
 
 
+def packaged_skill():
+    try:
+        return __loader__.get_data("peekcub/SKILL.md").decode("utf8")
+    except OSError:
+        # The pre-rename updater packs the new modules under their current
+        # names but can only include the template at the historical path.
+        legacy = __loader__.get_data("peekclub/SKILL.md").decode("utf8")
+        template = dedent(legacy.partition("\n\n")[2])
+        if not template.startswith("---\nname: peekcub\n"):
+            raise ReviewError("This app is missing its PeekCub skill. Install the latest update.")
+        return template
+
+
 def skill():
     archive = getattr(__loader__, "archive", None)
     if archive:
-        source = __loader__.get_data("peekcub/SKILL.md").decode("utf8")
+        source = packaged_skill()
         app = Path(archive).absolute()
     else:
         app = Path(__file__).resolve().with_name("server.py")
