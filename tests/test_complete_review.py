@@ -1,6 +1,5 @@
 """Compare the review inventory and individual changes with real Git snapshots."""
 import os
-import shutil
 from unittest.mock import patch
 
 from test_dashboard import DashboardCase
@@ -312,13 +311,7 @@ class CompleteReviewTests(DashboardCase):
             self.assertIsNone(app.stories.get(item)[1])
 
     def test_browser_can_reach_the_last_page_and_review_index_only_edits(self):
-        try:
-            from playwright.sync_api import expect, sync_playwright
-        except ImportError:
-            self.skipTest("Optional browser check needs Playwright")
-        chrome = shutil.which("chromium") or shutil.which("google-chrome")
-        if not chrome:
-            self.skipTest("Chromium unavailable")
+        expect, sync_playwright, chrome = self.browser_tools()
         original = (self.repo / "math.py").read_bytes()
         self.file("math.py", "staged only\n")
         self.git("add", "math.py")
