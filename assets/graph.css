@@ -1,0 +1,72 @@
+#graph{background:var(--panel);border-bottom:1px solid var(--line2);flex:none}
+.graphTools,.graphRow{display:flex;align-items:center;gap:10px;padding:0 var(--pad)}
+.graphTools{height:44px;border-bottom:1px solid var(--line);font-size:13px}
+.graphTools select,.graphTools input{min-width:0;width:220px;height:30px;background:var(--field);border:1px solid var(--line2);border-radius:7px;color:var(--fg);padding:0 9px}
+.graphTools select{width:180px}
+.graphTools strong,#graphBase{white-space:nowrap}
+#graphStatus{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#foldGraph{margin-left:auto;flex:none}
+#foldGraph[aria-expanded=false]{transform:rotate(-90deg)}
+#graphScroll{height:clamp(100px,28vh,360px);overflow:auto;overscroll-behavior:contain;resize:vertical;min-height:70px;max-height:55vh}
+.graphRow{height:32px;width:100%;text-align:left;border-radius:0;font-size:13px}
+.graphRow:hover{background:var(--hover)}
+.graphRow[aria-pressed=true]{background:var(--select);box-shadow:inset 3px 0 var(--accent)}
+.graphRow.isBase{box-shadow:inset 3px 0 var(--gold);color:var(--gold)}
+.graphRow span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.graphRow>svg{flex:none}
+.graphRow .graphSubject{width:0}
+.graphRow span:not(.graphSubject){min-width:0}
+.graphSubject{flex:1;min-width:55px}
+.graphRef{background:var(--deep);color:var(--sel-ink);padding:1px 7px;border-radius:5px;max-width:24%;font-size:12px}
+.graphLive{color:var(--accent)}
+.graphAuthor,.graphDate,.graphPath,.graphRow code{font-size:12px;color:var(--muted)}
+.graphAuthor{width:14%}
+.graphPath{max-width:48%}
+.graphDate{width:95px;text-align:right}
+.graphRow code{font-family:var(--mono);color:var(--info)}
+#graphMore{color:var(--accent);padding:9px var(--pad)}
+@media(max-width:760px){
+ .graphDate,.graphAuthor,.graphPath,.graphTools strong{display:none}
+ .graphTools{flex-wrap:wrap;height:auto;min-height:44px;padding-block:6px}
+ #graphStatus:not(:empty){order:1;flex-basis:100%;white-space:normal;overflow-wrap:anywhere;padding-bottom:4px}
+ .graphTools,.graphRow{gap:5px;padding:0 8px}
+ #graphBase{padding:0 5px;font-size:11px;flex:none}
+ .graphTools input,.graphTools select{flex:1;width:0}
+ .graphTools select{max-width:145px}
+}
+
+/* History is reachable from every inventory, including hidden clean worktrees. */
+#browseNav #openGraph i,.graphRepo>i:first-child,.worktreeEntry .rowGraph{color:var(--accent)}
+.worktreeEntry .rowGraph{position:absolute;right:16px;top:50%;transform:translateY(-105%);width:112px;justify-content:flex-start;gap:6px;padding:0 8px;font-size:12.5px;font-weight:600}
+.worktreeEntry .addToStory{transform:translateY(5%);width:112px;justify-content:flex-start}
+.worktreeEntry .rowGraph:hover{background:var(--deep)}
+#graphFilter{display:block;width:calc(100% - 36px);margin:16px 18px 9px;background:var(--field);color:var(--fg);border:1px solid var(--line2);border-radius:8px;padding:10px 12px}
+#graphProjects{max-height:50dvh;overflow:auto;padding:0 10px 10px}
+.graphRepo{display:flex;align-items:center;gap:14px;width:100%;padding:12px;text-align:left;border-radius:8px}
+.graphRepo:hover,.graphRepo:focus-visible{background:var(--hover);outline-offset:-2px}
+.graphRepoText{display:grid;gap:3px;flex:1;min-width:0}
+.graphRepoText>*{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.graphRepoText small{white-space:normal;overflow-wrap:anywhere}
+.graphRepoText small,.graphRepo>i:last-child,#graphNoMatch{color:var(--muted)}
+#graphNoMatch{padding:8px 18px 24px}
+@media(max-width:1030px){
+ .worktreeEntry .rowGraph,.worktreeEntry .addToStory{width:34px;right:12px;justify-content:center}
+ .rowGraph span{display:none}
+ body[data-mode=home] #status{display:none}
+ #browseNav button{padding-inline:8px}
+}
+@media(max-width:910px){
+ body[data-mode=home]:has(#browseNav:not([hidden])) #appBar{height:auto;min-height:50px;flex-wrap:wrap;row-gap:0;align-content:start}
+ #browseNav{order:3;flex-basis:100%;padding-left:0;height:40px}
+ #browseNav::before{display:none}
+ #browseNav button{flex:1;justify-content:center}
+ body[data-mode=home] .identity{height:48px}
+}
+@media(max-width:530px){
+ #browseNav button{padding-inline:2px;gap:0;font-size:12px}
+ #browseNav button i{display:none}
+ #browseNav #openGraph{color:var(--accent)}
+}
+@media(max-width:355px){
+ #browseNav button{font-size:11px;padding-inline:0}
+}

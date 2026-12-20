@@ -6,6 +6,11 @@ function repositoryIndex(open){
   const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
   const shortDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 
+  function ordered(){
+    return [...cards.values()].sort((a,b)=>
+      collator.compare(a.name,b.name)||collator.compare(a.location,b.location));
+  }
+
   function card(id){
     const node=el('button','repoCard'),heading=el('span','repoHeading');
     const glyph=el('span','repoGlyph'),labels=el('span','repoLabels');
@@ -51,9 +56,7 @@ function repositoryIndex(open){
       repo.last.title=['Latest commit',latest.subject,latest.label,latest.oid].filter(Boolean).join(' · ');
       text(repo.count,members.length+(members.length===1?' worktree':' worktrees'));
     }
-    const order=[...cards.values()].sort((a,b)=>
-      collator.compare(a.name,b.name)||collator.compare(a.location,b.location));
-    order.forEach((repo,i)=>{
+    ordered().forEach((repo,i)=>{
       if(list.children[i]!==repo.node)list.insertBefore(repo.node,list.children[i]||null);
     });
   }
@@ -96,6 +99,7 @@ function repositoryIndex(open){
     return {shown,checking};
   }
 
-  return {sync,filter,get:id=>cards.get(id),get size(){return cards.size},
+  return {sync,filter,all:ordered,
+    get:id=>cards.get(id),get size(){return cards.size},
     first:()=>list.querySelector('.repoCard:not([hidden])')};
 }

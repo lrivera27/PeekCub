@@ -54,14 +54,7 @@ def reference(checkout, commit=None, base=None, displayed=None):
     if commit is not None:
         end = repo.resolve_commit(commit)
         if not start:
-            raw = repo.read("cat-file", "commit", end)
-            parents = [line[7:] for line in raw.partition(b"\n\n")[0].splitlines() if line.startswith(b"parent ")]
-            if parents:
-                start = repo.resolve_commit(parents[0].decode("ascii"))
-            else:
-                # hash-object without -w computes Git's empty tree ID without writing it.
-                start = repo.read("hash-object", "-t", "tree", "--stdin").decode("ascii").strip()
-                initial = True
+            start, initial = repo.comparison_base(end)
         subject = repo.read("log", "-1", "--no-notes", "--no-show-signature", "--format=%s", end, "--")
         default = subject.decode("utf8", "replace").strip() or end[:10]
         # A pinned comparison survives removal of a temporary linked worktree.

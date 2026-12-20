@@ -811,6 +811,7 @@ const Diff=(()=>{
   list.onkeydown=e=>{
     const row=e.target;
     if(!row.matches('[role=treeitem]')||e.altKey||e.ctrlKey||e.metaKey)return;
+    if(e.shiftKey&&!$('graph').hidden&&!$('graphScroll').hidden&&['ArrowUp','ArrowDown'].includes(e.key))return;
     const folder=row.classList.contains('folder');
     const open=row.getAttribute('aria-expanded')==='true';
     let target;

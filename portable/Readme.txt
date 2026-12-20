@@ -34,6 +34,14 @@ Find your work
   title, branch, short hash, project and path. Hide clean starts enabled
   for worktrees. Clean repositories remain available in Repositories.
 
+Browse commits
+  Select Git graph at the top and choose a repository, or click Git graph
+  beside a worktree in All worktrees. Click a commit for its first-parent
+  diff or a working tree for live edits. Shift+Up and Shift+Down move between
+  rows. Filter by branch, search history, or press R to refresh the graph.
+  For a range, select a commit, choose Compare from, then select the end.
+  Click the starting hash to clear it.
+
 Review a change
   Select a worktree. The full file is scrollable, including unchanged lines.
   All changes lists changes to saved files and the index. A file that
