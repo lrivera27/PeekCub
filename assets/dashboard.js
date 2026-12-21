@@ -34,7 +34,8 @@
     const headers={Authorization:'Bearer '+token};
     if(path.startsWith('window/'))headers['X-PeekCub-Window']=windowID;
     if(version)headers['X-PeekCub-Version']=version;
-    if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
+    if(path.endsWith('/view'))headers['X-PeekCub-Delta']='2';
+    else if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
     if(force)headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
     if(path.endsWith('/view')||path.includes('/page/'))headers['X-PeekCub-Scope']=active.scope;
@@ -481,6 +482,26 @@
   }
   $('compare').onchange=()=>changeScope($('compare').value);
 
+  // A notification wakes the open diff between ticks. The ordinary refresh
+  // timer takes over on unsupported filesystems or after a failed wait.
+  async function watchChanges(row,visit){
+    if(row.waiting===visit||row.pollOnly===visit)return;
+    row.waiting=visit;
+    const current=()=>active===row&&visit===selection&&row.version&&!stopped&&!document.hidden&&!hasModal();
+    const path=(row.slice?'stories/':'worktrees/')+row.id+'/wait';
+    try{
+      if(!current())return;
+      const ready=await request(path,'GET',row.version);
+      if(ready===null){row.pollOnly=visit;return}
+    }catch{
+      return;
+    }finally{
+      if(row.waiting===visit)row.waiting=null;
+    }
+    // A timeout still checks the session and any other tab's new version.
+    if(current())details(row);
+  }
+
   // Keep one graph or story request in flight. A quick series of jumps should load
   // the last selection without queuing full Git diffs for every stop.
   let readingSelection=false;
@@ -541,6 +562,7 @@
         return;
       }
       if(row.slice)stories.sync(row,s);
+      if(!row.tip&&row.version)watchChanges(row,visit);
       if(s.blocked){
         state('Incomplete','error');
         message(s.blocked+(s.blocked===1?' file blocked':' files blocked')+' · Select a blocked path for details',true);
@@ -850,7 +872,7 @@
     if(view==='stories'&&!active?.graph&&due&&!hasModal())stories.refresh();
     if(active){
       if(active.graph&&(active.tip||active.empty||active.stale))return;
-      if(!active.slice||!active.tip||!active.version||due)details(active);
+      if(active.waiting!==selection&&(!active.slice||!active.tip||!active.version||due))details(active);
       if(active.slice&&due)lastList=Date.now();
     }else if(due){
       lastList=Date.now();

@@ -1,4 +1,5 @@
 """Live reviews read local objects and saved files. No Git writes or source cache."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -11,7 +12,7 @@ import time
 import diff_data
 
 from file_content import new_file, read_page
-from local_git import Repository, ReviewError, link, local_directory, safe_path
+from local_git import Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
 from snapshot import require
 
 
@@ -136,15 +137,34 @@ class LiveRepo(Repository):
             cached = stamp, time.monotonic()+60, sorted(paths | (directories - {""})), gitlinks
             memo["paths"] = cached
         self.gitlinks = cached[3]
-        for name in cached[2]:
+        self.check_paths(cached[2])
+        return stamp[1]
+
+    def check_paths(self, paths):
+        # Paths are validated and sorted so a linked parent is rejected
+        # before inspecting anything below it. Recheck on every read.
+        prefix = str(self.root) + os.sep
+        for name in paths:
             try:
-                entry = (self.root / name).lstat()
+                entry = os.lstat(prefix + name)
             except (FileNotFoundError, NotADirectoryError):
                 continue
             require(not link(entry) and (stat.S_ISDIR(entry.st_mode) or
                     stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1),
                     "A tracked or selected path is linked or unsafe. Live review paused.")
-        return stamp[1]
+
+    def guard_selection(self, paths):
+        selected = set(paths)
+        for name in paths:
+            safe_path(name)
+            while True:
+                directory, slash, _ = name.rpartition("/")
+                selected.update((directory + slash + ".gitattributes", directory + slash + ".gitignore"))
+                if not directory:
+                    break
+                selected.add(directory)
+                name = directory
+        self.check_paths(sorted(selected))
 
     def comparison_base(self, tip):
         # Read the real parent even at a shallow boundary. Git log can hide it.
@@ -164,6 +184,42 @@ class LiveRepo(Repository):
             return ""
         require(head.startswith("ref: refs/heads/"), "Cannot identify the checked out branch.")
         return head.removeprefix("ref: refs/heads/")
+
+    def same_head(self, binding, tip):
+        """Confirm a previously resolved tip. Never choose a revision from these files."""
+        if self.branch() != binding:
+            return False
+        path = self.store / "HEAD"
+        if binding:
+            safe_path(binding)
+            path = self.common / "refs" / "heads" / binding
+        try:
+            local_directory(path.parent)
+            entry = path.lstat()
+        except FileNotFoundError:
+            return self.same_packed_head(binding, tip)
+        if link(entry) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+            return False
+        with path.open("rb") as source:
+            return source.read(len(tip) + 3).rstrip(b"\r\n") == tip.encode("ascii")
+
+    def same_packed_head(self, binding, tip):
+        # A loose ref always takes precedence. Only accept an unambiguous
+        # exact line in a bounded packed-refs file, otherwise defer to Git.
+        path = self.common / "packed-refs"
+        try:
+            entry = path.lstat()
+        except FileNotFoundError:
+            return self.head() == tip
+        if link(entry) or not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1:
+            return False
+        limit = 1024 * 1024
+        with path.open("rb") as source:
+            data = source.read(limit + 1)
+        suffix = b" refs/heads/" + binding.encode("utf8") + b"\n"
+        if len(data) > limit or data.count(suffix) != 1:
+            return self.head() == tip
+        return b"\n" + tip.encode("ascii") + suffix in b"\n" + data
 
     def index_changes(self, base):
         # Compare Git objects only. Read gitlinks without entering submodule worktrees.
@@ -248,21 +304,142 @@ class LiveRepo(Repository):
         return changes
 
 
-def target(root, *, identity=None, memo=None):
+def open_repo(root, identity, memo):
     checkout = Checkout.locate(root)
     if identity is not None:
         require(checkout.identity() == identity, "Checkout replaced. Refresh the worktree list.")
-    repo = LiveRepo(checkout, memo=memo)
+    return LiveRepo(checkout, memo=memo)
+
+
+def target(root, *, identity=None, memo=None):
+    repo = open_repo(root, identity, memo)
     return repo, repo.branch(), repo.head()
 
 
-def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=False, page=None):
+class LiveChecks:
+    """Keep one periodic verification off the foreground Git and notification threads."""
+    def __init__(self):
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-verify")
+        self.running = None
+
+    def close(self):
+        self.worker.shutdown(wait=True)
+
+    def poll(self, watch, record, cached, known, scope):
+        # Only the notification thread schedules work. Never queue a backlog
+        # when multiple windows are open. Manual checks always run in full.
+        if (not known or not cached or cached.get("version") != known
+                or cached.get("scope") != scope or cached.get("skipped")):
+            return watch.changes()
+        return watch.changes((cached["head"], known), lambda: self.start(record, scope))
+
+    def start(self, record, scope):
+        if self.running and not self.running.done():
+            return None
+        self.running = self.worker.submit(self.verify, record, scope)
+        return self.running
+
+    @staticmethod
+    def verify(record, scope):
+        # Use a fresh memo. Retain no source, never publish a background
+        # model and never replace a newer edit with a late result.
+        try:
+            result = scan(record, verify=True, scope=scope)
+            return result["head"], result["version"]
+        except (OSError, ReviewError, ValueError, TypeError, KeyError, IndexError):
+            return None
+
+
+def refresh_files(record, memo, known, scope, paths):
+    """Update ordinary edits only within an exact, previously sent inventory."""
+    token, prior = memo.get("sent", (None, {}))
+    summary = prior.get("summary")
+    if not summary or token != known or scope != summary["scope"]:
+        return None
+    # Limit the literal Git pathspec on Windows. Unknown names, including
+    # metadata, editor temporaries and short-name aliases, need discovery.
+    if len(paths) > 64 or sum(map(len, paths)) > 4096:
+        return None
+    index = memo["index"][2]
+    tracked, new = [], []
+    for path in paths:
+        old = prior["files"].get(path)
+        if not old or path.rpartition("/")[2].lower() in (".gitignore", ".gitattributes", ".gitmodules"):
+            return None
+        if old.untracked:
+            new.append(path)
+        elif old.has_base and (path not in index or index[path][-1] == "M"):
+            tracked.append(path)
+        else:
+            return None
+
+    repo = open_repo(Path(record["root"]), record["identity"], memo)
+    # Opening the repository invalidates the memo on any local config change.
+    if "sent" not in memo or str(repo.store) != record["store"]:
+        return None
+    binding, tip, base = summary["binding"], summary["head"], prior["base"]
+    if record.get("baseline", tip) != base or record.get("branch", binding) != binding:
+        return None
+    if repo.index_stamp() != prior["index"] or not repo.same_head(binding, tip):
+        return None
+    repo.guard_selection(paths)
+    if summary["untracked"]:
+        # User ignores can change outside the watched checkout. Reconfirm
+        # membership before reading new files or reusing their identities.
+        if repo.guard_paths(base, memo) != prior["index"]:
+            return None
+        names = repo.untracked()
+        if names is None or set(names) != {path for path, item in prior["files"].items() if item.untracked}:
+            return None
+
+    # Debit the remaining inline allowance conservatively. On exhaustion
+    # replan the combined patch with the normal limits and page selection.
+    repo.remaining, repo.lines_left = prior["budget"]
+    files = {}
+    if tracked:
+        try:
+            files = diff_data.tracked(repo, None if scope == "unstaged" else base, paths=tracked)
+        except ReviewLimit:
+            return None
+    for path in new:
+        files[path] = new_file(repo, path, detail=True)
+    if files.keys() != paths or any(f["note"] for f in files.values()):
+        return None
+    if scope == "saved":
+        for path in paths & index.keys():
+            files[path]["index"] = index[path]
+    result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
+                                  staged=summary["staged"], included=summary["untracked"], partial=prior)
+    repo.guard_selection(paths)
+    if repo.index_stamp() != prior["index"] or not repo.same_head(binding, tip):
+        return None
+    result["head"] = tip
+    if retained:
+        remember(memo, result, retained, repo, prior["index"], files)
+    return result
+
+
+def remember(memo, result, retained, repo, index_stamp, files):
+    # A shorter patch can bring a later new file back into the inline budget.
+    paged = any(change.get("view") == "text" for change in files.values())
+    if not (result["skipped"] or result["indexOnly"] or repo.gitlinks or paged):
+        retained["summary"] = {key: value for key, value in result.items() if key != "model"}
+        retained["index"] = index_stamp
+    memo["sent"] = result["version"], retained
+
+
+def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=False, page=None, changes=None):
     """Return one worktree's summary or a versioned full-file comparison."""
     require(scope in ("saved", "staged", "unstaged"), "Unknown diff comparison.")
     if memo is None:
         memo = {}
+    if changes and detail and known and scope != "staged" and not verify and page is None:
+        updated = refresh_files(record, memo, known, scope, changes)
+        if updated is not None:
+            return updated
     repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo)
     require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
+    counted, numstat = memo.pop("numstat", (None, None))
     base = record.get("baseline", tip)
     if "baseline" in record:
         require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
@@ -282,13 +459,16 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     index = repo.index_status(base, index_stamp, memo)
     links = {} if scope == "staged" else repo.module_changes(index if scope == "saved" else {})
     if scope == "saved" and not detail and not verify and page is None:
-        result = diff_data.summary(repo, base, binding, index, names, links)
+        result = diff_data.summary(repo, base, binding, index, names, links, memo)
         result["head"] = tip
         require(repo.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
         return result
 
     index_only = scope == "staged"
-    files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
+    if scope == "saved" and counted == base and changes == set() and detail and not verify and page is None:
+        files = diff_data.open_saved(repo, base, numstat)
+    else:
+        files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
     if scope == "saved":
         names = diff_data.reconcile_untracked(repo, files, index, names)
     files.update(links)
@@ -317,16 +497,23 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
     if "model" in result:
-        memo["sent"] = result["version"], retained
+        remember(memo, result, retained, repo, index_stamp, files)
     return result
 
 
 def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False,
-               staged=0, included=0, end=None, send=True, page=None):
+               staged=0, included=0, end=None, send=True, page=None, partial=None):
     """Share the same full-file representation for live and immutable comparisons."""
     # The unchanged context can change even when the patch stays identical.
     versions = {}
     added = removed = blocked = 0
+    if partial:
+        versions = {name: item.version for name, item in partial["files"].items()}
+        added, removed = partial["summary"]["added"], partial["summary"]["removed"]
+        for name in files:
+            old = partial["files"][name]
+            added -= old.added
+            removed -= old.removed
     for name, change in files.items():
         source = change["objects"][0] if scope == "unstaged" and "objects" in change else base
         # Raw patch and new-file digests already cover all source bytes.
@@ -349,15 +536,22 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
     for value in (scope, base, binding, end or ""):
         digest.update(value.encode())
     version = digest.hexdigest()
-    result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(files), binding=binding,
+    result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(versions), binding=binding,
                   added=added, removed=removed, version=version, staged=staged, indexOnly=index_only,
                   untracked=included, scope=scope, skipped=bool(blocked), blocked=blocked)
 
     retained = None
     if send and files and known != version:
         token, prior = memo.get("sent", (None, {}))
+        # Bases sent on this request are already in the browser at the next
+        # save. Reserve space for all patches and new files, not those bases.
+        budget = repo.remaining, repo.lines_left
         result["model"], retained = diff_data.pack(
             repo, base, files, versions, prior if token == known else {}, index_only, unstaged=scope == "unstaged")
+        retained["budget"] = budget
+        if partial:
+            result["model"]["partial"] = True
+            retained["files"] = {**partial["files"], **retained["files"]}
         if end:
             result["model"]["labels"][1] = end[:10]
     return result, retained

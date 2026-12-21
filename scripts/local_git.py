@@ -231,10 +231,11 @@ class Repository:
                       stdin=entries, index_file=index)
             yield index
 
-    def patch(self, base, *, staged=False, end=None, index_file=None):
-        args = self.diff_args(base, "--raw", "--numstat", "-z", "--unified=0", "--inter-hunk-context=0",
+    def patch(self, base, *, staged=False, end=None, index_file=None, paths=(), numstat=True):
+        counts = ("--numstat",) if numstat else ()
+        args = self.diff_args(base, "--raw", *counts, "-z", "--unified=0", "--inter-hunk-context=0",
                               staged=staged, end=end)
-        return self.read(*args, objects_only=end is not None, content=True, index_file=index_file)
+        return self.read(*args, *paths, objects_only=end is not None, content=True, index_file=index_file)
 
     def base_files(self, objects):
         """Read immutable text in one bounded Git process per worktree refresh."""
@@ -243,17 +244,20 @@ class Repository:
         # --raw already resolved the exact source blob on both tree and index
         # comparisons. Never walk the tree again for every path or reread a
         # moving index. A seekable input also avoids blocking on two full pipes.
+        copies = {}
+        for path, oid in objects.items():
+            safe_path(path)
+            if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
+                raise ReviewError("Invalid base object in Git diff.")
+            copies[oid] = copies.get(oid, 0) + 1
         with tempfile.TemporaryFile() as names:
-            for path, oid in objects.items():
-                safe_path(path)
-                if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
-                    raise ReviewError("Invalid base object in Git diff.")
+            for oid in copies:
                 names.write((oid + "\n").encode("ascii"))
             names.seek(0)
             data = self.read("cat-file", "--batch", "--buffer", stdin=names, content=True)
-        result = {}
+        blobs = {}
         offset = 0
-        for path, oid in objects.items():
+        for oid, count in copies.items():
             start = data.index(b"\n", offset) + 1
             header = data[offset:start-1].split()
             if (len(header) != 3 or header[0] != oid.encode("ascii")
@@ -262,17 +266,26 @@ class Repository:
             end = start + int(header[2])
             if data[end:end+1] != b"\n":
                 raise ReviewError("Incomplete base file.")
+            # Git only needs to read a shared blob once. The browser still
+            # receives one copy per path, so charge the full expanded size.
+            if count > 1:
+                extra = (count - 1) * (end + 1 - offset)
+                lines = (count - 1) * data.count(b"\n", offset, end + 1)
+                if extra > self.remaining or lines > self.lines_left:
+                    raise ReviewLimit("This content needs a paged view.")
+                self.remaining -= extra
+                self.lines_left -= lines
             if end-start > self.source_limit:
-                result[path] = None
+                blobs[oid] = None
             else:
                 try:
-                    result[path] = self.text_lines(data[start:end])
+                    blobs[oid] = self.text_lines(data[start:end])
                 except UnicodeDecodeError:
-                    result[path] = None
+                    blobs[oid] = None
             offset = end+1
         if offset != len(data):
             raise ReviewError("Unexpected base file output.")
-        return result
+        return {path: blobs[oid] for path, oid in objects.items()}
 
     @staticmethod
     def text_lines(blob):

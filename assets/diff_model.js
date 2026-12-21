@@ -11,6 +11,20 @@ function testPath(path){
 }
 
 function mergeDiff(snapshot,prior){
+  // An in-place save can replace a few entries in the exact previous
+  // inventory. Never treat that subset as the complete file list.
+  if(snapshot.partial){
+    if(!prior)throw Error('Missing inventory');
+    const updates=new Map(snapshot.diff.map(file=>[file.path,file]));
+    const diff=prior.diff.map(old=>{
+      const file=updates.get(old.path);
+      if(!file)return old;
+      updates.delete(old.path);
+      return mergeFile(file,old);
+    });
+    if(updates.size)throw Error('Unknown file update');
+    return {labels:snapshot.labels,diff};
+  }
   // Saves normally keep Git's path order. Only build a lookup if a path
   // moved, appeared or disappeared between snapshots.
   let files;
@@ -21,18 +35,22 @@ function mergeDiff(snapshot,prior){
       files??=new Map((prior?.diff||[]).map(f=>[f.path,f]));
       old=files.get(file.path);
     }
-    if(file.reuse){
-      if(!old||old.version!==file.version)throw Error('Missing file version');
-      return old;
-    }
-    if(file.reuseBase){
-      // The suffix is the change digest. Git object IDs may have 40 or 64 digits.
-      if(!old?.base||old.version.slice(0,-64)!==file.version.slice(0,-64))throw Error('Missing base');
-      file.base=old.base;
-    }
-    return file;
+    return mergeFile(file,old);
   });
   return {...snapshot,diff};
+}
+
+function mergeFile(file,old){
+  if(file.reuse){
+    if(!old||old.version!==file.version)throw Error('Missing file version');
+    return old;
+  }
+  if(file.reuseBase){
+    // The suffix is the change digest. Git object IDs may have 40 or 64 digits.
+    if(!old?.base||old.version.slice(0,-64)!==file.version.slice(0,-64))throw Error('Missing base');
+    file.base=old.base;
+  }
+  return file;
 }
 
 // Score similar lines inside a single replacement. Bounded, monotone alignment

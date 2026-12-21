@@ -225,9 +225,10 @@ class StoryStore:
 
 class StoryReader:
     """Only keep invalidation hints for the currently open slice, never source."""
-    def __init__(self, store, notifications):
+    def __init__(self, store, notifications, checks):
         self.store = store
         self.notifications = notifications
+        self.checks = checks
         self.lock = Lock()
         self.item = self.watch = self.summary = None
         self.memo = {}
@@ -238,7 +239,7 @@ class StoryReader:
         self.item = self.watch = self.summary = None
         self.memo = {}
 
-    def view(self, item, known=None, force=False, scope="saved"):
+    def view(self, item, known=None, force=False, scope="saved", *, partial=False):
         with self.lock:
             row = self.store.get(item)
             if row is None:
@@ -251,16 +252,21 @@ class StoryReader:
                 if not ref["tip"]:
                     self.watch = self.notifications.submit(ChangeHint, ref).result()
                 self.item = item
-            dirty = self.watch and self.notifications.submit(self.watch.changed).result()
             cached = self.summary
-            if (not (force or dirty) and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
+            changes = set()
+            if self.watch:
+                active = known if partial and not force else None
+                changes = self.notifications.submit(self.checks.poll, self.watch, ref, cached, active, scope).result()
+            if (not force and changes == set() and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
                     and (known == cached["version"] or cached["state"] == "clean")):
                 result = cached
             else:
                 self.summary = None
                 try:
+                    incremental = partial and not force and cached and cached["version"] == known
                     result = pinned(ref, self.memo, known) if ref["tip"] else scan(
-                        ref, detail=True, memo=self.memo, known=known, scope=scope)
+                        ref, detail=True, memo=self.memo, known=known, scope=scope,
+                        changes=changes if incremental else None)
                 except OSError as exc:
                     raise ReviewError("The original checkout is unavailable. Restore the folder or remove this slice.") from exc
                 if result["state"] == "unavailable":

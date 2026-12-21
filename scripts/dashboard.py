@@ -16,7 +16,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import Checkout, pinned, scan
+from live_git import Checkout, LiveChecks, pinned, scan
 from stories import StoryStore, StoryReader, StorySummaries, recent_commits
 from local_watch import ChangeHint
 from worktrees import Worktrees
@@ -109,14 +109,16 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.lanes = [threading.Lock() for _ in range(8)]
         self.clients = threading.BoundedSemaphore(12)
         self.readers = threading.BoundedSemaphore(3)
+        self.waiters = threading.BoundedSemaphore(3)
         self.cache = {}
         self.hints = {}
         self.watches = {}
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
+        self.checks = LiveChecks()
         self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None)
-        self.story_reader = StoryReader(self.stories, self.notifications)
+        self.story_reader = StoryReader(self.stories, self.notifications, self.checks)
         self.story_summaries = StorySummaries(self.stories, self.notifications)
         self.stopping = threading.Event()
         super().__init__(("127.0.0.1", port), Request)
@@ -130,48 +132,54 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.story_reader.close()
         self.story_summaries.close()
         self.stories.close()
-        self.notifications.shutdown(wait=True)
         for watch in self.watches.values():
             watch.close()
         self.watches.clear()
+        self.notifications.shutdown(wait=True)
+        self.checks.close()
 
-    def recent_summary(self, row):
+    def watch(self, key, record):
+        if key not in self.watches:
+            self.watches[key] = self.notifications.submit(ChangeHint, record).result()
+        return self.watches[key]
+
+    def fill_summary(self, row):
+        """Add counts if fresh. Return whether the worktree listing itself is still valid."""
         # Never block the list on a diff that is still being calculated.
+        row["stale"] = True
         key = row["id"]
         lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
         if not lane.acquire(blocking=False):
-            return None
+            return False
         try:
-            watch = self.watches.get(key)
+            record = self.trees.get(key)
+            if not record:
+                return False
+            watch = self.watch(key, record)
+            changes = self.notifications.submit(watch.changes).result()
             cached = self.cache.get(key)
-            if not watch or not cached:
-                return None
-            summary = cached
-            if (self.notifications.submit(watch.changed).result()
-                    or summary.get("state") not in ("clean", "changed")
-                    or summary.get("scope", "saved") != "saved"
-                    or row["oid"][:10] != summary.get("tip")
-                    or row["binding"] != summary.get("binding")):
-                self.cache.pop(key, None)
-                return None
-            return summary
+            moved = cached and "head" in cached and (
+                row["oid"] != cached["head"] or row["binding"] != cached.get("binding"))
+            if (changes == set() and cached and not moved and cached["state"] in ("clean", "changed")
+                    and cached.get("scope", "saved") == "saved"):
+                del row["stale"]
+                row["summary"] = cached
+                return True
+            self.cache.pop(key, None)
+            # Hidden rows need no summary yet. A source edit invalidates
+            # counts, but only Git metadata can change the branch or tip.
+            return (not moved and changes is not None
+                    and all(path.partition("/")[0].lower() != ".git" for path in changes))
         finally:
             lane.release()
 
     def list_trees(self, compact=False, force=False):
-        # On an idle Windows desktop the list does not need to run Git at all.
-        # Any changed row, new checkout, unavailable watch, or manual refresh
-        # takes the normal discovery path instead.
+        # Inventory and counts have different lifetimes. Recheck discovery
+        # on metadata changes, new locations, expiry or a manual refresh.
         if compact and not force:
             recent = self.trees.recent()
-            if recent:
-                for row in recent:
-                    summary = self.recent_summary(row)
-                    if summary is None:
-                        break
-                    row["summary"] = summary
-                else:
-                    return recent
+            if recent and all(self.fill_summary(row) for row in recent):
+                return recent
         items = self.trees.public()
         existing = {item["id"] for item in items}
         for identity in set(self.watches) - existing:
@@ -184,11 +192,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     self.hints.pop(identity, None)
         if compact:
             for row in items:
-                summary = self.recent_summary(row)
-                if summary is not None:
-                    row["summary"] = summary
-                else:
-                    row["stale"] = True
+                self.fill_summary(row)
         return items
 
     def selected_checkout(self, identity):
@@ -277,18 +281,40 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 self.stopping.set()
         self.stopping.set()
 
-    def current(self, identity, detail, known=None, *, force=False, scope="saved"):
+    def wait_for_change(self, collection, key, version):
+        # Hold neither a Git reader nor a worktree lock while the browser
+        # waits. A timeout or a tab change must not delay another selection.
+        if collection == "stories":
+            reader = self.story_reader
+            with reader.lock:
+                if reader.item != key:
+                    return None
+                watch, cached = reader.watch, reader.summary
+        else:
+            watch, cached = self.watches.get(key), self.cache.get(key)
+        if not watch:
+            return None
+        if not cached or cached.get("version") != version:
+            return True
+        if not self.waiters.acquire(blocking=False):
+            return None
+        try:
+            return watch.wait()
+        finally:
+            self.waiters.release()
+
+    def current(self, identity, detail, known=None, *, force=False, scope="saved", partial=False):
         with self.lanes[int(identity[:2], 16) % len(self.lanes)]:
             record = self.trees.get(identity)
             if not record:
                 return None
-            if identity not in self.watches:
-                self.watches[identity] = self.notifications.submit(ChangeHint, record).result()
-            dirty = self.notifications.submit(self.watches[identity].changed).result()
+            watch = self.watch(identity, record)
             cached = self.cache.get(identity)
-            if not force and not dirty and cached and cached.get("scope", "saved") == scope:
-                if cached["state"] == "clean" or (cached["state"] == "changed" and
-                                                    (not detail or cached["version"] == known)):
+            active = known if detail and partial and not force else None
+            changes = self.notifications.submit(self.checks.poll, watch, record, cached, active, scope).result()
+            if not force and changes == set() and cached and cached.get("scope", "saved") == scope:
+                matches = cached["state"] == "changed" and (not detail or cached["version"] == known)
+                if cached["state"] == "clean" or matches:
                     return cached
             if identity not in self.hints:
                 self.hints[identity] = self.trees.config(identity)
@@ -296,7 +322,12 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 if self.stopping.is_set():
                     return None
                 try:
-                    result = scan(record, detail=detail, memo=self.hints[identity], known=known, scope=scope)
+                    # An idle hint can reuse list counts. Sending a subset
+                    # also requires an opted-in client with the exact snapshot.
+                    incremental = (not force and cached and
+                                   (changes == set() or partial and cached.get("version") == known))
+                    result = scan(record, detail=detail, memo=self.hints[identity], known=known, scope=scope,
+                                  changes=changes if incremental else None)
                 except ReviewError as exc:
                     result = dict(state="unavailable", reason=str(exc))
                 except (OSError, ValueError, TypeError, KeyError, IndexError):
@@ -425,6 +456,13 @@ class Request(BaseHTTPRequestHandler):
                 return self.reply(400, dict(error=str(exc)))
             except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
                 return self.reply(400, dict(error="Cannot read local history. Refresh the graph."))
+        wait = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/wait", self.path)
+        if self.command == "GET" and wait:
+            collection, key = wait.groups()
+            version = self.headers.get("X-PeekCub-Version", "")
+            if len(key) != (16 if collection == "stories" else 32) or not re.fullmatch("[0-9a-f]{64}", version):
+                return self.reply(400)
+            return self.reply(200, server.wait_for_change(collection, key, version))
         page = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/page/([0-9]{1,10})", self.path)
         if self.command == "GET" and page:
             collection, key, number = page.groups()
@@ -453,7 +491,8 @@ class Request(BaseHTTPRequestHandler):
             if scope not in ("saved", "staged", "unstaged") or (not view and scope != "saved"):
                 return self.reply(400)
             result = server.current(identity, bool(view), self.headers.get("X-PeekCub-Version"),
-                                    force=self.headers.get("X-PeekCub-Refresh") == "1", scope=scope)
+                                    force=self.headers.get("X-PeekCub-Refresh") == "1", scope=scope,
+                                    partial=self.headers.get("X-PeekCub-Delta") == "2")
             return self.reply(200 if result is not None else 404, result)
         if self.path == "/api/stop" and self.command == "POST":
             server.stopping.set()
@@ -487,7 +526,8 @@ class Request(BaseHTTPRequestHandler):
                             scope = self.headers.get("X-PeekCub-Scope", "saved")
                             if scope not in ("saved", "staged", "unstaged"):
                                 return self.reply(400)
-                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope)
+                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope,
+                                                            partial=self.headers.get("X-PeekCub-Delta") == "2")
                         else:
                             data = server.story_summaries.read(key, force)
                     except ReviewError as exc:

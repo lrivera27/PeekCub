@@ -15,23 +15,30 @@ TEXT_PAGE = 65536
 BYTE_PAGE = 4096
 
 
-def check_file(path):
+def file_entry(path):
     local_directory(path.parent)
-    entry = path.lstat()
+    return path.lstat()
+
+
+def require_regular(entry):
     require(stat.S_ISREG(entry.st_mode) and not link(entry) and entry.st_nlink == 1,
             "The file is linked or not a regular file.")
-    return entry
 
 
-@contextmanager
 def saved_file(repo, name):
     safe_path(name)
     path = repo.root / name
-    entry = check_file(path)
+    return open_checked(path, file_entry(path))
+
+
+@contextmanager
+def open_checked(path, entry):
+    require_regular(entry)
     with path.open("rb") as source:
         require(os.path.samestat(entry, os.fstat(source.fileno())), "File replaced. Refresh the review.")
         yield source
-        after = check_file(path)
+        after = file_entry(path)
+        require_regular(after)
         require(os.path.samestat(entry, after) and entry.st_size == after.st_size
                 and entry.st_mtime_ns == after.st_mtime_ns, "File changed during refresh. Retrying.")
 
@@ -44,13 +51,13 @@ def new_file(repo, name, *, detail):
     try:
         safe_path(name)
         path = repo.root / name
-        local_directory(path.parent)
-        if stat.S_ISLNK(path.lstat().st_mode):
+        entry = file_entry(path)
+        if stat.S_ISLNK(entry.st_mode):
             # Only the link text is part of Git's change. Never open its destination.
             target = os.readlink(path)
             return dict(change, mode="Symbolic link", hunks=[((1, 1), ([], [target]))],
                         noNewline=[False, True])
-        with saved_file(repo, name) as source:
+        with open_checked(path, entry) as source:
             return read_added(repo, source, change, detail)
     except FileNotFoundError as exc:
         raise ReviewError("A new file moved during refresh. Retrying.") from exc

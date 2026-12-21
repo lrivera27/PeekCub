@@ -1,4 +1,5 @@
 """Session-only worktrees, discovered through Git's reciprocal checkout pointers."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import os
 import re
@@ -78,6 +79,7 @@ class Worktrees:
         self.inventory = None
         self.configs = {}
         self.commits = {}
+        self.discovery = Lock()
         self.lock = Lock()
 
     def include(self, root):
@@ -109,49 +111,66 @@ class Worktrees:
             except UNAVAILABLE:
                 continue
 
+    def project_rows(self, common):
+        """All siblings share one Git worktree list and one lookup of missing subjects."""
+        tips = None
+        config = {}
+        entries = []
+        for root in siblings(common):
+            try:
+                checkout = Checkout.locate(root)
+                if checkout.common != common:
+                    continue
+                identity = checkout.identity()
+                key = digest(str(root) + repr(identity))
+                # Each instance rechecks config bytes. A linked worktree with
+                # the same config can reuse the flags from the main checkout.
+                config = self.configs.get(key, config).copy()
+                repo = LiveRepo(checkout, memo=config)
+                branch = repo.branch()
+                # The worktree metadata directory is created by Git even
+                # when the destination directory already existed.
+                entry = checkout.store.stat()
+                created = getattr(entry, "st_birthtime", entry.st_ctime if os.name == "nt" else None)
+                if tips is None:
+                    tips = heads(repo)
+                    titles = {oid: self.commits[oid] for oid in tips.values() if oid in self.commits}
+                    commit_titles(repo, tips, titles)
+                oid = tips.get(root, "")
+                committed, subject = titles.get(oid, (None, ""))
+            except UNAVAILABLE:
+                continue
+            record = dict(root=str(root), store=str(checkout.store), identity=identity)
+            row = dict(id=key, group=project_id(common), project=common.parent.name,
+                       binding=branch, created=created, committed=committed,
+                       oid=oid, subject=subject, label=branch or "Detached HEAD",
+                       location=str(root), primary=root == common.parent)
+            entries.append((row, record, config))
+        return entries
+
     def public(self):
-        with self.lock:
-            rows, records = [], {}
-            locations = self.locations()
-            for common in sorted(set(self.projects(locations))):
-                tips = None
-                config = {}
-                for root in siblings(common):
-                    try:
-                        checkout = Checkout.locate(root)
-                        if checkout.common != common:
-                            continue
-                        identity = checkout.identity()
-                        key = digest(str(root) + repr(identity))
-                        # Each instance rechecks config bytes. A linked worktree with
-                        # the same config can reuse the flags from the main checkout.
-                        config = self.configs.setdefault(key, config.copy())
-                        repo = LiveRepo(checkout, memo=config)
-                        branch = repo.branch()
-                        # The worktree metadata directory is created by Git even
-                        # when the destination directory already existed.
-                        entry = checkout.store.stat()
-                        created = getattr(entry, "st_birthtime", entry.st_ctime if os.name == "nt" else None)
-                        if tips is None:
-                            tips = heads(repo)
-                            commit_titles(repo, tips, self.commits)
-                        oid = tips.get(root, "")
-                        committed, subject = self.commits.get(oid, (None, ""))
-                    except UNAVAILABLE:
-                        continue
-                    records[key] = dict(root=str(root), store=str(checkout.store), identity=identity)
-                    rows.append(dict(id=key, group=project_id(common), project=common.parent.name,
-                                     binding=branch, created=created, committed=committed,
-                                     oid=oid, subject=subject,
-                                     label=branch or "Detached HEAD",
-                                     location=str(root), primary=root==common.parent))
-            self.commits = {r["oid"]: self.commits[r["oid"]] for r in rows if r["oid"] in self.commits}
-            self.records = records
-            for key in self.configs.keys() - records.keys():
-                del self.configs[key]
-            # Discovery always runs again within the same interval as the
-            # periodic Git recheck, even if a notification was lost.
-            self.inventory = time.monotonic() + 15, locations, [row.copy() for row in rows]
+        # Only discovery writes these caches. Keep the previous inventory
+        # available to readers while independent repositories run Git.
+        with self.discovery:
+            with self.lock:
+                locations = self.locations()
+            projects = sorted(set(self.projects(locations)))
+            if len(projects) > 1:
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    groups = list(pool.map(self.project_rows, projects))
+            else:
+                groups = [self.project_rows(common) for common in projects]
+            rows, records, configs = [], {}, {}
+            for group in groups:
+                for row, record, config in group:
+                    rows.append(row)
+                    records[row["id"]] = record
+                    configs[row["id"]] = config
+            with self.lock:
+                self.commits = {r["oid"]: (r["committed"], r["subject"]) for r in rows if r["committed"] is not None}
+                self.records, self.configs = records, configs
+                # Recheck periodically even if a notification was lost.
+                self.inventory = time.monotonic() + 15, locations, [row.copy() for row in rows]
             return rows
 
     def config(self, key):

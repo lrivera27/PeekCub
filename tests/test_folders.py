@@ -71,22 +71,29 @@ class FolderTreeTests(DashboardCase):
                 expect(cursor).to_be_focused()
                 expect(cursor).to_be_in_viewport(ratio=1)
                 expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
+                page.evaluate("""() => {
+                  const edit={...sample.diff[0],version:'second',added:2,
+                              edits:[[1,1,[],['second update','extra line']]]};
+                  Diff.load({labels:sample.labels,partial:true,diff:[edit]});
+                }""")
+                expect(cursor).to_be_focused()
+                expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
                 find("#fileNext").click()
                 expect(find("#fileName")).to_have_text("src/group0/item0.js")
-                expect(find("#diffPanes")).to_contain_text("updated line")
+                expect(find("#diffPanes")).to_contain_text("second update")
                 expect(find("#overallStats .added")).to_have_text("+5001")
                 expect(cursor.locator(".added")).to_have_text("+2")
                 # The path count stays the same but the viewed file disappears
                 # and Git now returns the selected file at a different index.
                 page.evaluate("""() => {
                   const diff=sample.diff.slice(0,-1).map(({path,version},i)=>({
-                    path,version:i?version:'updated',reuse:true
+                    path,version:i?version:'second',reuse:true
                   })).reverse();
                   diff.push({...sample.diff.at(-1),path:'replacement.txt',version:'new'});
                   Diff.load({...sample,diff});
                 }""")
                 expect(find("#viewCount")).to_have_text("0 of 5000 viewed")
-                expect(find("#diffPanes")).to_contain_text("updated line")
+                expect(find("#diffPanes")).to_contain_text("second update")
                 cursor.press("End")
                 expect(cursor).to_have_attribute("aria-label", "replacement.txt")
                 expect(cursor).to_be_in_viewport(ratio=1)
