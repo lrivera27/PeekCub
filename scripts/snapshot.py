@@ -53,9 +53,16 @@ def parse_inventory(raw, *, paged=False):
     return files
 
 
-def parse_patch(raw):
+def parse_patch(raw, *, numstat=None):
     require(raw, "The two commits have no differences.")
     metadata, sep, patch = raw.partition(b"\0\0")
+    if numstat:
+        # A summary must match the current raw path order before it can
+        # associate any text with a file. Fall back even on timestamp noise.
+        paths = metadata.split(b"\0")[1::2]
+        counted = [entry.split(b"\t", 2)[-1] for entry in numstat.split(b"\0") if entry]
+        require(paths == counted, "The worktree changed after counting lines.")
+        metadata += b"\0" + numstat
     files = parse_inventory(metadata)
     parts = re.split(rb"(?m)^diff --git ", patch)[1:]
     # A type change is one raw record but Git renders a deletion and an addition.

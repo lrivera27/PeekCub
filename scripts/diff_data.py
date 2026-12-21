@@ -1,16 +1,43 @@
 """Diff-only transport. The browser holds source; the server retains identities only."""
 from hashlib import sha256
+from typing import NamedTuple
 
 from file_content import fingerprint, new_file
 from local_git import ReviewError, ReviewLimit
 from snapshot import parse_inventory, parse_patch
 
 
-def tracked(repo, base, *, staged=False, end=None, index_file=None):
+def open_saved(repo, base, numstat):
+    """Avoid a second Git line count when opening an unchanged worktree from the list."""
+    if not numstat:
+        return tracked(repo, base)
+    # Only the NUL-delimited counts came from the list. Git supplies every
+    # path, object and hunk afresh. Validate their totals as on a cold open.
+    budget = repo.remaining, repo.lines_left
+    try:
+        patch = repo.patch(base, numstat=False)
+    except ReviewLimit:
+        patch = None
+    if patch and len(numstat) <= repo.remaining:
+        try:
+            files = parse_patch(patch, numstat=numstat)
+        except (ReviewError, KeyError, ValueError):
+            files = None
+        if files and all(change["hunks"] for change in files.values()):
+            repo.remaining -= len(numstat)
+            return files
+    # A race, non-text entry or changed size budget needs the complete query.
+    repo.remaining, repo.lines_left = budget
+    return tracked(repo, base)
+
+
+def tracked(repo, base, *, staged=False, end=None, index_file=None, paths=()):
     """Keep all paths when a patch is too large to send as a single response."""
     try:
-        patch = repo.patch(base, staged=staged, end=end, index_file=index_file)
+        patch = repo.patch(base, staged=staged, end=end, index_file=index_file, paths=paths)
     except ReviewLimit:
+        if paths:
+            raise  # Recompute the whole review's inline budget before paging.
         args = repo.diff_args(base, "--raw", "-z", "--numstat", staged=staged, end=end)
         raw = repo.read(*args, objects_only=end is not None, index_file=index_file)
         changes = parse_inventory(raw, paged=True)
@@ -56,7 +83,7 @@ def reconcile_untracked(repo, files, index, names, *, count_only=False):
     return [name for name in names if name not in restored]
 
 
-def _counts(repo, tip, staged=False, end=None, *, index_file=None):
+def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None):
     # Same diff options as Repository.patch. With -z a filename is always literal,
     # and --no-renames gives exactly one NUL-delimited record per path.
     args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
@@ -66,6 +93,9 @@ def _counts(repo, tip, staged=False, end=None, *, index_file=None):
         if entry:
             plus, minus, name = entry.split(b"\t", 2)
             result[name.decode("utf8")] = (0, 0) if plus == b"-" else (int(plus), int(minus))
+    if (memo is not None and result and all(plus or minus for plus, minus in result.values())
+            and sum(plus + minus for plus, minus in result.values()) < repo.lines_left):
+        memo["numstat"] = tip, raw
     return result
 
 
@@ -78,9 +108,9 @@ def commit_summary(repo, base, end):
     return totals(_counts(repo, base, end=end))
 
 
-def summary(repo, tip, binding, index, names, links):
+def summary(repo, tip, binding, index, names, links, memo=None):
     """Count changes without building a patch, decoding context or rendering source."""
-    counts = _counts(repo, tip)
+    counts = _counts(repo, tip, memo=memo)
     names = reconcile_untracked(repo, counts, index, names, count_only=True)
     counts.update((name, line_counts(change)) for name, change in links.items())
     blocked = sum(bool(change.get("blocked")) for change in links.values())
@@ -105,6 +135,14 @@ def summary(repo, tip, binding, index, names, links):
                 skipped=bool(blocked), blocked=blocked, untracked=len(names))
 
 
+class FileState(NamedTuple):
+    version: str
+    has_base: bool
+    added: int
+    removed: int
+    untracked: bool
+
+
 def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
     """Transmit a base once per path and HEAD, and only changed hunks on later saves.
 
@@ -117,10 +155,10 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
     for path, change in files.items():
         version = versions[path]
         kind = change["kind"]
-        old_version, has_base = prior.get(path, (None, False))
-        if old_version == version:
+        old = prior.get(path)
+        if old and old.version == version:
             diff.append(dict(path=path, version=version, reuse=True))
-            retained[path] = prior[path]
+            retained[path] = old
             continue
         hunks = change["hunks"]
         added, removed = line_counts(change)
@@ -130,7 +168,7 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
                 item[key] = change[key]
         modified = kind == "M" and bool(hunks) and not item["note"]
         if modified:
-            if has_base and old_version[:len(base)] == version[:len(base)]:
+            if old and old.has_base and old.version[:len(base)] == version[:len(base)]:
                 item["reuseBase"] = True
             else:
                 need_base[path] = item
@@ -139,7 +177,7 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
             # Deletions and additions are fully represented by the patch.
             item["edits"] = [[a, b, len(old) if modified else old, new]
                              for (a, b), (old, new) in hunks]
-        retained[path] = (version, modified)
+        retained[path] = FileState(version, modified, added, removed, bool(change.get("untracked")))
         diff.append(item)
 
     try:
@@ -151,7 +189,7 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
         if lines is None:
             item.update(note="Git patch", view="patch")
             item.pop("edits", None)
-            retained[path] = (item["version"], False)
+            retained[path] = retained[path]._replace(has_base=False)
             continue
         # Reject mismatched patches rather than synthesizing misleading full files.
         for (a, _), (old, _) in files[path]["hunks"]:

@@ -42,6 +42,8 @@ In the file tree, **Home** and **End** reach the first and last visible rows. **
 
 **All changes** lists every path changed on disk or in the index, including new files Git does not ignore. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
 
+On Windows, PeekCub listens for saves while a live diff is open. When the same files are still in the review, it can update just the edited files. Changes to the index, branch or file list trigger a full check. Press **R** to request a full check at any time. If notifications are unavailable, the viewer polls Git.
+
 Large files and patches open in pages. Enter a page number and press Enter to jump. Binary and non-UTF-8 files show bytes before and after, with **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
 
 PeekCub keeps the path list separate from the inline text budget. A blocked file stays in the list with the reason. If PeekCub cannot verify the inventory or Git ignore rules, the review pauses. An incomplete slice cannot be marked reviewed. Git-ignored new files remain private. A submodule entry shows commit changes, removal, or uncommitted work. Review files inside the submodule separately.
@@ -111,4 +113,4 @@ The ZIP contains the windowed archive and its guide. To build a standalone conso
 
 See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and how PeekCub handles large changes.
 
-For development, see the [changed-file benchmark](benchmarks/README.md) to compare rendering performance across checkouts.
+For development, see the [performance benchmarks](benchmarks/README.md) to compare repository discovery, live saves and rendering across checkouts.

@@ -1,12 +1,14 @@
 """Live worktree discovery and full-file browsing in disposable Git checkouts."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
-from threading import Thread
-import unittest
+from threading import Event, Thread
+from unittest.mock import patch
 
 from test_dashboard import DashboardCase
 from dashboard import Dashboard
-from local_git import ReviewError
+from local_git import ReviewError, ReviewLimit
+from worktrees import heads
 
 
 class WorktreeTests(DashboardCase):
@@ -14,6 +16,27 @@ class WorktreeTests(DashboardCase):
         super().setUp()
         self.server = Dashboard(port=0, roots=[self.repo])
         self.addCleanup(self.server.server_close)
+
+    def test_refresh_keeps_the_previous_inventory_available_to_readers(self):
+        trees = self.server.trees
+        row, = trees.public()
+        key = row["id"]
+        expected = trees.get(key)
+        reading, resume = Event(), Event()
+
+        def delayed(repo):
+            reading.set()
+            resume.wait(5)
+            return heads(repo)
+
+        with patch("worktrees.heads", delayed), ThreadPoolExecutor(2) as pool:
+            refresh = pool.submit(trees.public)
+            try:
+                self.assertTrue(reading.wait(3))
+                self.assertEqual(pool.submit(trees.get, key).result(timeout=2), expected)
+            finally:
+                resume.set()
+            self.assertEqual(refresh.result(), [row])
 
     def test_discover_and_remove_linked_checkout(self):
         trees = self.server.trees
@@ -88,6 +111,22 @@ class WorktreeTests(DashboardCase):
         result = self.server.current(row["id"], True)
         self.assertEqual(result["count"], 2)
         self.assertEqual({f["path"] for f in result["model"]["diff"]}, set(paths))
+
+    def test_shared_blobs_still_count_each_copy_against_the_inline_limits(self):
+        from live_git import target
+        repo, _, _ = target(self.repo)
+        oid = self.git("rev-parse", "HEAD:math.py").decode().strip()
+        paths = {"one.py": oid, "two.py": oid}
+        before = repo.remaining, repo.lines_left
+        expected = repo.base_files({"one.py": oid})["one.py"]
+        size, lines = before[0] - repo.remaining, before[1] - repo.lines_left
+        for byte_limit, line_limit in ((size*2-1, lines*2), (size*2, lines*2-1)):
+            repo.remaining, repo.lines_left = byte_limit, line_limit
+            with self.assertRaises(ReviewLimit):
+                repo.base_files(paths)
+        repo.remaining, repo.lines_left = size*2, lines*2
+        self.assertEqual(repo.base_files(paths), dict.fromkeys(paths, expected))
+        self.assertEqual((repo.remaining, repo.lines_left), (0, 0))
 
     def test_preferences_survive_restart_and_ignore_invalid_settings(self):
         path = self.home / "viewer" / "preferences.json"
