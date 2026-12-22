@@ -8,6 +8,7 @@
   history.replaceState({peekcub:token,managed}, '', '/');
   const windowID=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
   const rows=new Map(),lists=new Map(),visits=new Map();
+  const repoModes=new Map();
   let current=resume||{};
   const repos=repositoryIndex(id=>browse(id));
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
@@ -54,7 +55,7 @@
   }
 
   function readPage(version,number){
-    if(active.graph&&active.tip)return graphDiff(active,{version,page:number});
+    if(active.commit||active.graph&&active.tip)return graphDiff(active,{version,page:number});
     const url=(active.slice?'stories/':'worktrees/')+active.id+'/page/'+number;
     return request(url,'GET',version);
   }
@@ -69,11 +70,15 @@
     // Carry only existing opaque IDs across the new local session.
     if(!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#open\.[A-Za-z0-9_-]{43}$/.test(address))return;
     await saving;
-    location.replace(address+'~'+(view||'')+'~'+(active?.graph?'':active?.id||''));
+    location.replace(address+'~'+(view||'')+'~'+(active?.graph||active?.commit?'':active?.id||''));
   });
   let folderDialog=false;
   const stories=storyView({request,rows,open:openWorktree,active:()=>active,home,
     showList:()=>browse('stories','open')});
+  const commits=commitHistory({request,open:openWorktree,pin:(tree,tip)=>stories.add(tree,null,false,tip),
+    canRead:()=>!active&&!stopped&&!document.hidden});
+  const showingCommits=()=>!!repos.get(view)&&repoModes.get(view)!=='trees';
+  const listKey=()=>showingCommits()?view+'-commits':view;
   const dateLabel=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
   const timeLabel=new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit'});
   const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
@@ -132,7 +137,8 @@
   function route(push=false,parent=null){
     const key=(current.key??0)+(push?1:0);
     pendingOpen=null;
-    current={key,view,tree:active?.graph?null:active?.id,graph:active?.graph?active.group:null,parent};
+    current={key,view,mode:repoModes.get(view),tree:active?.graph||active?.commit?null:active?.id,
+      graph:active?.graph?active.group:null,parent};
     history[push?'pushState':'replaceState']({peekcub:token,managed,route:current},'', '/');
     if(push){
       // A new branch of history drops Forward entries. Release their controls
@@ -144,7 +150,7 @@
   }
   function rememberList(origin){
     const list={query:searchBox.value,scroll:dashboard.scrollTop};
-    lists.set(view,list);
+    lists.set(listKey(),list);
     const slice=origin?.closest('.sliceLine')?.dataset.key;
     visits.set(current.key,{list,origin:slice?null:origin,slice,sort:$('treeSort').value,hideClean:hideClean.checked});
   }
@@ -158,6 +164,13 @@
   function presentList(){
     const repo=repos.get(view),index=view==='repos';
     const story=view==='stories';
+    const history=showingCommits();
+    dashboard.dataset.mode=history?'commits':'trees';
+    $('repoViews').hidden=!repo;
+    $('commitsTab').setAttribute('aria-pressed',String(history));
+    $('treesTab').setAttribute('aria-pressed',String(!history));
+    $('liveHeading').hidden=!history;
+    if(!history)commits.show(null);
     const title=listTitle(view);
     dashboard.dataset.view=repo?'repo':view;
     text($('listTitle'),title);
@@ -180,15 +193,16 @@
     $('repoList').hidden=!index;
     $('repoSummary').hidden=!index||!rows.size;
     $('emptyOpen').hidden=!folderDialog;
-    $('watchList').hidden=$('tableHead').hidden=index||story;
-    $('cleanFilter').hidden=$('worktreeSort').hidden=index||story;
+    $('watchList').hidden=index||story;
+    $('tableHead').hidden=$('cleanFilter').hidden=$('worktreeSort').hidden=index||story||history;
     $('searchBox').hidden=!rows.size&&!story;
-    searchBox.placeholder=story?'Find stories or slices':index?'Find repositories or paths':
+    searchBox.maxLength=history?200:524288;
+    searchBox.placeholder=story?'Find stories or slices':index?'Find repositories or paths':history?'Find a commit, branch, author or file':
       'Find branches, commits or paths';
     searchBox.setAttribute('aria-label',searchBox.placeholder);
   }
 
-  function filterRows(){
+  function filterRows(refreshHistory=false){
     if(!view||stopped)return;
     const query=searchBox.value.toLowerCase().trim(),terms=query.split(/\s+/);
     if(view==='stories'){
@@ -198,6 +212,8 @@
       return;
     }
     const index=view==='repos';
+    const history=showingCommits();
+    if(history)commits.show(repos.get(view),searchBox.value.trim(),refreshHistory);
     let size=0,shown=0,checking=0,matched=0;
     if(index){
       size=repos.size;
@@ -211,7 +227,7 @@
       const s=row.summary;
       const clean=s.state==='clean'&&!s.skipped;
       const pending=s.state==='checking'||(clean&&!row.lastCheck);
-      const hidden=!row.matches||hideClean.checked&&(pending||clean);
+      const hidden=!row.matches||(history||hideClean.checked)&&(pending||clean);
       if(row.matches){
         matched++;
         if(pending)checking++;
@@ -221,10 +237,14 @@
       if(!hidden)shown++;
     }
     const total=$('total');
-    text(total,query||(!index&&hideClean.checked)?shown+' / '+size:String(size));
+    text(total,query||(!index&&(history||hideClean.checked))?shown+' / '+size:String(size));
     total.dataset.single=size===1?'yes':'no';
-    $('watchLegend').hidden=!rows.size||index&&!shown;
-    $('watchTable').hidden=index&&!!shown;
+    $('watchLegend').hidden=history||!rows.size||index&&!shown;
+    const hideLive=history&&!!query&&!shown&&!checking;
+    $('liveHeading').hidden=!history||hideLive;
+    text($('liveCount'),String(shown));
+    text($('liveStatus'),checking?'Checking '+checking+'…':'');
+    $('watchTable').hidden=hideLive||index&&!!shown;
     $('discovering').hidden=true;
     $('noTrees').hidden=!!rows.size;
     $('noResults').hidden=!rows.size||!!shown;
@@ -259,7 +279,7 @@
     if(!restoring)route(how!=='replace',how==='replace'?null:previous);
     if(view==='stories')stories.refresh();
     const visit=restoring&&visits.get(current.key);
-    const saved=visit?.list||(how!=='open'&&lists.get(view));
+    const saved=visit?.list||(how!=='open'&&lists.get(listKey()));
     if(visit?.list&&(view==='all'||repos.get(view))){
       hideClean.checked=visit.hideClean;
       if($('treeSort').value!==visit.sort){
@@ -288,8 +308,9 @@
     pendingOpen=null;
     current=target||{};
     const next=target?.view;
+    if(repos.get(next))repoModes.set(next,target.mode||'commits');
     browse(next==='all'||next==='stories'||repos.get(next)?next:'repos','restore');
-    const row=view==='stories'?stories.get(target?.tree):rows.get(target?.tree);
+    const row=view==='stories'?stories.get(target?.tree):visits.get(current.key)?.commit||rows.get(target?.tree);
     if(repos.get(target?.graph))graph.start(repos.get(target.graph),false);
     else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
     else checkVisible();
@@ -310,12 +331,29 @@
   $('browseStories').onclick=()=>chooseList('stories');
   $('backRepos').onclick=back;
 
+  function chooseMode(mode){
+    if(!repos.get(view)||active||showingCommits()===(mode==='commits'))return;
+    rememberList(document.activeElement);
+    repoModes.set(view,mode);
+    route(false,current.parent);
+    const previous=lists.get(listKey());
+    searchBox.value=previous?.query||'';
+    $('watchNotice').textContent='';
+    presentList();
+    filterRows();
+    dashboard.scrollTop=previous?.scroll||0;
+    checkVisible();
+  }
+  $('commitsTab').onclick=()=>chooseMode('commits');
+  $('treesTab').onclick=()=>chooseMode('trees');
+
   function setFilter(){
     savePreference('hideClean',hideClean.checked?'1':'0');
     filterRows();
   }
   hideClean.onchange=setFilter;
   $('showClean').onclick=()=>{
+    if(showingCommits())chooseMode('trees');
     hideClean.checked=false;
     setFilter();
     hideClean.focus();
@@ -401,14 +439,36 @@
     return row;
   }
 
+  let sequence=[];
+  function showSteps(row){
+    const index=sequence.indexOf(row);
+    $('resultSteps').hidden=index<0||sequence.length<2;
+    text($('resultPosition'),(index+1)+' / '+sequence.length);
+    $('previousResult').disabled=index<=0;
+    $('nextResult').disabled=index<0||index===sequence.length-1;
+  }
+  function step(by){
+    const row=sequence[sequence.indexOf(active)+by];
+    if(row)openWorktree(row);
+  }
+  $('previousResult').onclick=()=>step(-1);
+  $('nextResult').onclick=()=>step(1);
+
   function openWorktree(row,push=true){
-    const switching=active?.slice&&row.slice||active?.graph&&row.graph;
+    const switching=active?.slice&&row.slice||active?.graph&&row.graph||active&&sequence.includes(row);
     if(stopped||active&&!switching)return;
     clearTimeout(searchTimer);
     if(switching){
       if(Diff.hasData())active.savedViews.set(active.scope,Diff.memory());
       Diff.reset();
-    }else if(push)rememberList(row.node);
+    }else{
+      if(push)rememberList(row.node);
+      if(showingCommits()&&!row.graph){
+        sequence=[...orderedRows.filter(item=>!item.node.hidden),...commits.items()];
+        if(!sequence.includes(row))sequence=[];
+      }
+    }
+    if(row.commit)commits.prepare(row);
     active=row;
     if(push)route(!switching,switching?current.parent:view);
     selection++;
@@ -420,10 +480,11 @@
     $('compare').value=row.scope;
     waiting('Opening diff…','Reading saved files');
     liveTitle(row);
-    const from=view==='stories'?'Stories':view==='repos'?'Repositories':view==='all'?'All worktrees':'Worktrees';
+    const from=view==='stories'?'Stories':view==='repos'?'Repositories':view==='all'?'All worktrees':showingCommits()?'Commits':'Worktrees';
     text($('backHome').lastElementChild,from);
     backLabel($('backHome'),from);
     stories.bar(row);
+    showSteps(row);
     if(!switching)$('backHome').focus();
     if(row.empty){
       waiting(row.label,'Choose a commit or change the filters','branch');
@@ -437,7 +498,9 @@
 
   function leaveDetail(){
     const row=active;
-    visits.set(current.key,{scope:row.scope});
+    visits.set(current.key,{scope:row.scope,commit:row.commit?row:null});
+    sequence=[];
+    $('resultSteps').hidden=true;
     selection++;
     if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
     if(row.graph)graph.close();
@@ -510,14 +573,15 @@
   // the last selection without queuing full Git diffs for every stop.
   let readingSelection=false;
   async function details(row,force=false){
-    const queued=row.slice||row.graph;
-    const paused=()=>hasModal()&&!(row.graph&&row.tip);
+    const queued=row.slice||row.graph||row.commit||sequence.length;
+    const immutable=row.commit||row.graph&&row.tip;
+    const paused=()=>hasModal()&&!immutable;
     if(row.empty||row.loading===selection||paused()||queued&&readingSelection)return;
     if(queued)readingSelection=true;
     const visit=selection;
     row.loading=visit;
     try{
-      const response=row.graph&&row.tip?await graphDiff(row):await request((row.slice?'stories/':'worktrees/')+row.id+'/view','GET',row.version,force);
+      const response=immutable?await graphDiff(row):await request((row.slice?'stories/':'worktrees/')+row.id+'/view','GET',row.version,force);
       if(stopped||active!==row||visit!==selection||paused())return;
       if(!response&&row.graph)throw Error('Worktree unavailable. Refresh the graph.');
       if(!response){home(row.slice?'Slice no longer available.':'Worktree no longer available.');return}
@@ -531,7 +595,7 @@
         message('Worktree moved · Refresh the graph (R)',true);
         return;
       }
-      if(!row.graph&&!row.slice&&row.scope==='saved')paintRow(row,s);
+      if(!row.graph&&!row.commit&&!row.slice&&row.scope==='saved')paintRow(row,s);
       if(!row.tip&&s.staged!=null){
         if(!s.staged&&row.scope!=='saved'){
           changeScope('saved');
@@ -546,7 +610,7 @@
         row.savedViews.delete(row.scope);
         row.version='';
         const heading=row.scope==='unstaged'?'No unstaged changes':
-          row.tip&&row.graph?'No file changes':row.slice?'No changes in this slice':'No changes against HEAD';
+          immutable?'No file changes':row.slice?'No changes in this slice':'No changes against HEAD';
         waiting(heading,row.tip?'Empty comparison':'Watching for saves','checkCircle');
       }else if(snapshot){
         try{
@@ -572,7 +636,7 @@
         message(s.blocked+(s.blocked===1?' file blocked':' files blocked')+' · Select a blocked path for details',true);
         return;
       }
-      if(row.graph&&row.tip){
+      if(immutable){
         state('Commit','ok');
         message(row.label);
         return;
@@ -592,7 +656,7 @@
       else message([row.scope==='unstaged'?'Unstaged':s.staged&&s.staged+' staged',s.untracked&&s.untracked+' new',
         'HEAD '+s.tip].filter(Boolean).join(' · '));
     }catch(error){
-      if(active===row&&visit===selection&&row.graph){
+      if(active===row&&visit===selection&&(row.graph||row.commit)){
         row.version='';
         waiting('Diff unavailable',error.message,'alert');
         state('Paused','error');
@@ -607,7 +671,7 @@
       if(visit===row.loading)row.loading=null;
       if(queued){
         readingSelection=false;
-        if(!stopped&&(active?.slice||active?.graph)&&selection!==visit)details(active);
+        if(!stopped&&(active?.slice||active?.graph||active?.commit||sequence.length)&&selection!==visit)details(active);
       }
     }
   }
@@ -627,6 +691,7 @@
   }
 
   function restoreLanding(){
+    if(repos.get(view)&&resume?.mode)repoModes.set(view,resume.mode);
     presentList();
     filterRows();
     const row=view==='stories'?stories.get(resume?.tree):rows.get(resume?.tree);
@@ -689,9 +754,9 @@
       }else if(view!=='stories'&&view!=='repos'&&view!=='all'&&!repos.get(view)){
         browse('repos','replace');
         text($('watchNotice'),'Repository no longer available.');
-      }else if(!active&&(inventoryChanged||summaryChanged)){
+      }else if(!active&&(inventoryChanged||summaryChanged||force)){
         if(inventoryChanged)presentList();
-        filterRows();
+        filterRows(force);
       }
       if(pendingOpen&&!active&&!requestAgain){
         const id=pendingOpen;
@@ -790,10 +855,11 @@
   function results(){
     if(view==='stories')return stories.results();
     if(view==='repos')return repos.results();
+    if(showingCommits())return [...$('watchList').querySelectorAll('.watchRow:not([hidden])'),...commits.results()];
     return $('watchList').querySelectorAll('.watchRow:not([hidden])');
   }
   function moveResult(e){
-    if(e.shiftKey||!e.target.matches('.repoCard,.watchRow,.sliceOpen'))return;
+    if(e.shiftKey||!e.target.matches('.repoCard,.watchRow,.sliceOpen,.commitRow'))return;
     if(!['Home','End','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
     if(view!=='repos'&&['ArrowLeft','ArrowRight'].includes(e.key))return;
     const items=Array.from(results()),index=items.indexOf(e.target);
@@ -808,6 +874,10 @@
   document.addEventListener('keydown',e=>{
     if(stopped||e.defaultPrevented||hasModal()||!menu.hidden)return;
     if(active?.graph&&graph.key(e))return;
+    if(active&&sequence.length&&e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&
+        !e.target.matches('input,textarea,select')&&['ArrowUp','ArrowDown'].includes(e.key)){
+      e.preventDefault();step(e.key==='ArrowUp'?-1:1);return;
+    }
     if(active?.slice&&e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&
         !e.target.matches('input,textarea,select')&&['ArrowLeft','ArrowRight'].includes(e.key)){
       e.preventDefault();
@@ -867,6 +937,7 @@
       $('updateBtn').hidden=true;
       $('refresh').disabled=$('menuButton').disabled=true;
       $('stories').hidden=$('storyBar').hidden=$('watchTable').hidden=$('repoList').hidden=$('browseNav').hidden=$('backRepos').hidden=true;
+      $('repoViews').hidden=$('liveHeading').hidden=$('commits').hidden=true;
       document.querySelector('.treeControls').hidden=true;
       $('watchLegend').hidden=$('projectPath').hidden=$('total').hidden=$('repoSummary').hidden=true;
       text($('listTitle'),'Session stopped');
@@ -883,7 +954,7 @@
     const due=!lastList||Date.now()-lastList>=2600;
     if(view==='stories'&&!active?.graph&&due&&!hasModal())stories.refresh();
     if(active){
-      if(active.graph&&(active.tip||active.empty||active.stale))return;
+      if(active.commit||active.graph&&(active.tip||active.empty||active.stale))return;
       if(active.waiting!==selection&&(!active.slice||!active.tip||!active.version||due))details(active);
       if(active.slice&&due)lastList=Date.now();
     }else if(due){

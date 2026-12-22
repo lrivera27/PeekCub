@@ -591,7 +591,7 @@ class Request(BaseHTTPRequestHandler):
             if server.preferences.update(*setting.groups()):
                 return self.reply(200, True)
             return self.reply(400)
-        if self.command == "POST" and self.path in ("/api/graph", "/api/graph/diff"):
+        if self.command == "POST" and self.path in ("/api/graph", "/api/graph/diff", "/api/graph/counts"):
             try:
                 length = self.headers.get("Content-Length", "")
                 if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
@@ -601,10 +601,14 @@ class Request(BaseHTTPRequestHandler):
                 if not isinstance(data, dict):
                     raise ReviewError("Expected a graph request.")
                 checkout = server.selected_checkout(data.get("tree"))
-                read = graph.history if self.path == "/api/graph" else graph.compare
                 # These flags are a request-local copy. LiveRepo still checks
                 # the actual configuration bytes on each read.
                 config = server.trees.config(data["tree"])
+                if self.path == "/api/graph/counts":
+                    with server.pin_slot():
+                        result = graph.counts(checkout, data, config=config)
+                    return self.reply(200, result)
+                read = graph.history if self.path == "/api/graph" else graph.compare
                 with server.readers:
                     result = read(checkout, data, config=config)
                 return self.reply(200, result)
