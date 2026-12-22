@@ -1,5 +1,51 @@
 # PeekCub performance benchmarks
 
+## Opening Stories
+
+Use `story_load.py` from the updated checkout with Playwright, Git and an installed Chromium browser. Both inputs accept a checkout folder or a portable Python archive. The benchmark creates one temporary repository, separate worktrees for live slices and a private Stories database. It alternates the two builds with the same inputs, a fresh server process, a fresh browser page, updates disabled and reduced motion.
+
+~~~powershell
+$browser = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 7 --diffs --revisit
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 4 --pins 4 --runs 7 --diffs --revisit
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 5 --landing early --diffs
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 5 --files 2000 --changed 100 --revisit
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 1 --pins 0 --runs 5 --files 10000 --changed 10000 --diffs --revisit
+~~~
+
+The default runs two entry paths. In `all`, wait for All worktrees counts, then measure from clicking Stories. In `stories`, measure from page navigation directly into Stories. Use `--landing all` or `--landing stories` to run one path. A third option, `--landing early`, clicks as soon as navigation appears and rejects a run if the worktree list is already counted. All timings exclude server and browser process launches. The summary gives minimum, median and maximum milliseconds, followed by individual samples.
+
+* `list_ms` measures time until each slice has a visible open button. `first_ms` and `all_ms` end on the first animation frame with one or all expected slice counts visible. Each row must have the right slice ID, file count, added lines and removed lines. The run fails on incorrect data, page errors or failed HTTP responses.
+* `worktrees_ms` measures the preceding worktree list. `preview_requests` counts Stories requests begun before the click. `requests` counts those begun during loading. The updated app can prepare one repository's pins from the first 12 entries in the newest story while loading the list. It uses only a listed repository with working Windows notifications.
+* `--diffs` checks the selected slice, total path count and actual edited text on first open and the next slice. `--revisit` times returning to an already displayed list through All worktrees.
+
+The viewer can check four live slices and one batch of pinned commits at a time. Within a single checkout, at least 1,024 files newer than the index can trigger a Git path inventory. If Git also reports enough changes, PeekCub can split the line count into four reads. Only one checkout can use these extra processes at a time. Timestamps only guide scheduling. The ordinary count remains the fallback for long arguments, failed reads and any difference in Git's path sequence.
+
+### Stories reference run
+
+On Windows, alternating pairs compared the commit-picker build with the updated portable app in Chrome at 1440 × 1000. The Edge row used the same viewport. The default repository contained 100 tracked files and up to ten changed paths per slice. The 2,000-file case used up to 100 changed paths in each worktree. The 10,000-file case changed every file. Values show the median and full range in milliseconds from clicking Stories or navigating directly to the page until every visible count was present.
+
+| Entry path and workload | Pairs | Previous | Updated | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| All worktrees → Stories, 8 live | 7 | 2,903.9 (2,792.3–3,006.6) | 31.5 (25.3–35.8) | 92.2× |
+| All worktrees → Stories, 4 live and 4 pinned | 7 | 1,939.0 (1,866.5–1,979.7) | 26.4 (20.8–33.0) | 73.4× |
+| All worktrees → Stories, 1 live and 7 pinned | 7 | 1,125.9 (1,065.1–1,149.9) | 25.4 (20.4–27.2) | 44.3× |
+| All worktrees → Stories, 8 pinned | 7 | 847.0 (829.2–889.4) | 26.5 (21.5–32.4) | 32.0× |
+| All worktrees → Stories, 1 live | 5 | 386.5 (368.1–443.1) | 20.6 (17.4–23.3) | 18.8× |
+| All worktrees → Stories, 8 live in Edge | 5 | 2,915.3 (2,822.6–3,000.3) | 21.4 (20.7–31.6) | 136.2× |
+| All worktrees → Stories, 8 live with 2,000 files each | 5 | 4,317.0 (4,202.6–4,490.9) | 26.2 (25.6–31.9) | 164.8× |
+| All worktrees → Stories, 1 live with 10,000 edits | 5 | 4,061.9 (3,630.8–4,451.6) | 24.3 (17.5–29.3) | 167.2× |
+| While worktrees load, 8 live | 5 | 3,254.6 (3,151.3–3,275.9) | 650.7 (627.6–652.4) | 5.0× |
+| While worktrees load, 4 live and 4 pinned | 5 | 2,132.4 (2,087.3–2,223.3) | 572.5 (364.6–596.3) | 3.7× |
+| Direct startup, 8 live | 7 | 3,158.9 (3,074.0–3,277.2) | 748.2 (723.2–763.5) | 4.2× |
+| Direct startup, 4 live and 4 pinned | 7 | 2,174.3 (2,117.4–2,260.9) | 474.1 (459.5–480.7) | 4.6× |
+| Direct startup, 8 pinned | 7 | 1,050.8 (1,025.5–1,102.8) | 214.6 (202.9–234.8) | 4.9× |
+| Direct startup, 1 live with 10,000 edits | 5 | 4,637.2 (4,547.2–4,700.4) | 2,202.4 (2,002.9–2,331.1) | 2.1× |
+
+In a separate profile the previous eight-live path launched Git 56 times after the worktrees had already been counted. The updated list can return the same verified counts with its metadata. The preceding worktree medians were 1,571.4 and 1,532.4 ms. For four live and four pinned slices they were 885.0 and 898.8 ms.
+
+With eight live slices, the clickable list itself appeared in 25.6 and 31.4 ms after the worktrees were ready. On direct startup it appeared in 253.4 and 79.4 ms. A new checkout, a different starting commit, pending changes, expired notifications or a reviewed live slice can require additional checks. Direct startup still needs Git to inspect files. The browser frame interval matters when comparing times near 20 ms.
+
 ## Live saves and discovery
 
 Run `live.py` from the updated checkout and change `--source` to compare two versions of PeekCub. The script creates temporary repositories, commits one distinct line per file and edits the requested number of files. It starts a private loopback server for those repositories only. Fixture setup, Git commits and cleanup are outside the timings.

@@ -1,6 +1,7 @@
 """Local invalidation hints. Missing or ambiguous evidence always requests a full scan."""
 import os
 from pathlib import Path
+import stat
 import struct
 from threading import Lock
 import time
@@ -18,10 +19,21 @@ if os.name == "nt":
                         ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
                         ("hEvent", wintypes.HANDLE)]
 
+        class FileInformation(ctypes.Structure):
+            _fields_ = [("attributes", wintypes.DWORD), ("times", wintypes.FILETIME * 3),
+                        ("volume", wintypes.DWORD), ("size", wintypes.DWORD * 2),
+                        ("links", wintypes.DWORD), ("high", wintypes.DWORD), ("low", wintypes.DWORD)]
+
+        class FileIdInformation(ctypes.Structure):
+            _fields_ = [("volume", ctypes.c_uint64), ("file_id", ctypes.c_ubyte * 16)]
+
         lib = ctypes.WinDLL("kernel32", use_last_error=True)
         lib.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         lib.CreateFileW.restype = wintypes.HANDLE
+        lib.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileInformation)]
+        lib.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                     ctypes.POINTER(FileIdInformation), wintypes.DWORD]
         lib.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
         lib.CreateEventW.restype = wintypes.HANDLE
         lib.ReadDirectoryChangesW.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.BOOL,
@@ -40,6 +52,33 @@ if os.name == "nt":
 
 
 ADDED, REMOVED, MODIFIED, RENAMED_FROM, RENAMED_TO = range(1, 6)
+
+
+def directory_ids(path):
+    """Windows Python versions use two different volume and file ID formats."""
+    if not _kernel:
+        return None
+    # Open the directory itself, without following a reparse point. Ask both
+    # APIs about this same handle so no identifier ever needs to be truncated.
+    backup_semantics, open_reparse_point = 0x02000000, 0x00200000
+    handle = _kernel.CreateFileW(str(path), 0, 7, None, 3, backup_semantics | open_reparse_point, None)
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return None
+    try:
+        info, extended = FileInformation(), FileIdInformation()
+        file_id_info = 18
+        if (not _kernel.GetFileInformationByHandle(handle, ctypes.byref(info))
+                or not info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY
+                or info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or not _kernel.GetFileInformationByHandleEx(handle, file_id_info, ctypes.byref(extended),
+                                                             ctypes.sizeof(extended))):
+            return None
+        index = info.high << 32 | info.low
+        file_id = int.from_bytes(extended.file_id, "little")
+        if index and file_id:
+            return [info.volume, index], [extended.volume, file_id]
+    finally:
+        _kernel.CloseHandle(handle)
 
 
 def notifications(data):
@@ -169,6 +208,7 @@ class ChangeHint:
         self.handles = []
         self.waiting = Lock()
         self.deadline = 0
+        self.generation = object()
         self.verification = None
         self.versions = set()
         if not _kernel:
@@ -207,7 +247,10 @@ class ChangeHint:
                     names = None
                 self.verification = None
                 self.versions.clear()
-        if names is not None and time.monotonic() < self.deadline:
+        fresh = time.monotonic() < self.deadline
+        if names != set() or not fresh:
+            self.generation = object()
+        if names is not None and fresh:
             return names
 
         # A lost notification, ambiguous event, unavailable worker or
@@ -225,6 +268,17 @@ class ChangeHint:
 
     def changed(self):
         return self.changes() != set()
+
+    def unchanged(self):
+        """Check a shared count without taking events away from the worktree reader."""
+        if not self.handles or self.verification or time.monotonic() >= self.deadline:
+            return False
+        events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
+        return _kernel.WaitForMultipleObjects(len(events), events, False, 0) == 258  # WAIT_TIMEOUT
+
+    def token(self):
+        # A different reader may consume events between two checks.
+        return self.generation if self.unchanged() else None
 
     def wait(self):
         """Wake a visible reader without consuming the events needed by its next scan."""

@@ -74,6 +74,8 @@ For a stack, pin each finished step in order and keep the unfinished step live. 
 
 Click a commit hash in **Stories** or in an open slice to change the comparison. Choose a recent commit or **Other local revision…** to enter a hash, branch, tag or revision such as `HEAD~1`. For a live slice, change the starting commit. For a pinned slice, change either end or choose **First parent of ending commit** to review one commit. **Save** updates the same slice and clears its reviewed mark if the comparison changed.
 
+You can open a slice while the other counts load. On Windows, PeekCub can reuse a worktree count when the live slice starts at the same HEAD and the checkout has stayed unchanged. While loading worktrees it can also prepare pinned counts for one listed repository in the newest story. These totals stay in memory. Press **R** in Stories to recount the visible slices.
+
 The pencil beside a slice also lets you rename, reorder or remove it. Choose **Edit** on the story heading to rename or delete the story. Editing or removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
 
 ### Optional commands and `peekcub` skill

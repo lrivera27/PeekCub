@@ -17,6 +17,10 @@ def digest(value):
     return sha256(os.fsencode(value)).hexdigest()[:32]
 
 
+def worktree_id(root, identity):
+    return digest(str(root) + repr(identity))
+
+
 def project_id(common):
     # A repo is identified by its shared Git directory, even when the picker
     # is pointed at a linked checkout or two projects have the same name.
@@ -75,6 +79,7 @@ class Worktrees:
     def __init__(self, roots=()):
         self.roots = roots if callable(roots) else lambda: roots
         self.records = {}
+        self.aliases = {}
         self.selected = set()
         self.inventory = None
         self.configs = {}
@@ -122,7 +127,7 @@ class Worktrees:
                 if checkout.common != common:
                     continue
                 identity = checkout.identity()
-                key = digest(str(root) + repr(identity))
+                key = worktree_id(root, identity)
                 # Each instance rechecks config bytes. A linked worktree with
                 # the same config can reuse the flags from the main checkout.
                 config = self.configs.get(key, config).copy()
@@ -145,7 +150,9 @@ class Worktrees:
                        binding=branch, created=created, committed=committed,
                        oid=oid, subject=subject, label=branch or "Detached HEAD",
                        location=str(root), primary=root == common.parent)
-            entries.append((row, record, config))
+            alternate = checkout.alternate_identity(identity)
+            alias = worktree_id(root, alternate) if alternate and alternate != identity else None
+            entries.append((row, record, config, alias))
         return entries
 
     def public(self):
@@ -160,18 +167,25 @@ class Worktrees:
                     groups = list(pool.map(self.project_rows, projects))
             else:
                 groups = [self.project_rows(common) for common in projects]
-            rows, records, configs = [], {}, {}
+            rows, records, configs, aliases = [], {}, {}, {}
             for group in groups:
-                for row, record, config in group:
+                for row, record, config, alias in group:
                     rows.append(row)
                     records[row["id"]] = record
                     configs[row["id"]] = config
+                    if alias:
+                        aliases[alias] = row["id"]
             with self.lock:
                 self.commits = {r["oid"]: (r["committed"], r["subject"]) for r in rows if r["committed"] is not None}
-                self.records, self.configs = records, configs
+                self.records, self.configs, self.aliases = records, configs, aliases
                 # Recheck periodically even if a notification was lost.
                 self.inventory = time.monotonic() + 15, locations, [row.copy() for row in rows]
             return rows
+
+    def story_key(self, ref):
+        key = worktree_id(ref["root"], ref["identity"])
+        with self.lock:
+            return self.aliases.get(key, key)
 
     def config(self, key):
         with self.lock:

@@ -25,7 +25,7 @@ function storyView({request,rows,open,active,showList,home}){
     return story.slices.reduce((n,s)=>n+Number(s.reviewed),0);
   }
   // Only request counts for visible slices. Opening a diff never waits on this queue.
-  const visible=new Set(),pending=new Map();
+  const visible=new Set(),pending=new Map(),counting=new Set();
   let reading=false;
   const observer=new IntersectionObserver(entries=>{
     for(const entry of entries){
@@ -58,28 +58,76 @@ function storyView({request,rows,open,active,showList,home}){
     if(active()||document.hidden||$('stories').hidden||dialog.open||editor.open)return;
     for(const row of visible){
       if(!force&&row.checked&&(row.tip&&row.summary?.state!=='unavailable'||Date.now()-row.checked<2200))continue;
-      if(!pending.has(row)||force)pending.set(row,force);
+      if(force||!counting.has(row)&&!pending.has(row))pending.set(row,force);
     }
     if(!reading)drain();
+  }
+  const onList=()=>!active()&&!document.hidden&&!$('stories').hidden;
+  function accept(row,data){
+    if(!data||!onList()||items.get(row.id)!==row)return;
+    row.summary=data;
+    row.checked=Date.now();
+    paintSummary(row);
+    if(row.reviewed&&data.reviewed===false)refresh();
+  }
+  async function counts(batch,force){
+    // Keep unrelated repositories independent. One job per set of pinned
+    // ranges, or per live worktree when its count could not be shared.
+    const queue=[],groups=new Map();
+    for(const row of batch){
+      if(!row.tip){queue.push(row);continue}
+      if(!groups.has(row.group)){
+        const pins=[];
+        groups.set(row.group,pins);
+        queue.push(pins);
+      }
+      groups.get(row.group).push(row);
+    }
+    async function commits(pins){
+      if(!pins.length)return;
+      let ready={};
+      try{ready=await request('stories/counts','POST','',force,pins.map(row=>row.id))||{}}
+      catch{/* Fall back to the single-slice reader. */}
+      for(const row of pins){
+        if(ready[row.id])accept(row,ready[row.id]);
+        else queue.push(row);
+      }
+    }
+    let cursor=0;
+    async function worker(){
+      while(onList()&&cursor<queue.length){
+        const row=queue[cursor++];
+        if(Array.isArray(row)){
+          await commits(row.filter(item=>visible.has(item)));
+          continue;
+        }
+        if(!visible.has(row))continue;
+        try{accept(row,await request('stories/'+row.id,'GET','',force))}
+        catch{row.checked=0}
+      }
+    }
+    // Up to four live scans and one grouped commit read. Leave a browser
+    // connection available for the slice the user opens.
+    const jobs=Math.min(queue.length,groups.size?5:4);
+    await Promise.all(Array.from({length:jobs},worker));
   }
   async function drain(){
     reading=true;
     try{
-      while(pending.size&&!active()&&!document.hidden&&!$('stories').hidden){
-        const [row,force]=pending.entries().next().value;
-        pending.delete(row);
-        if(!visible.has(row))continue;
-        const wasReviewed=row.reviewed;
-        try{
-          const data=await request('stories/'+row.id,'GET','',force);
-          if(!data||active()||items.get(row.id)!==row)continue;
-          row.summary=data;
-          row.checked=Date.now();
-          paintSummary(row);
-          if(wasReviewed&&row.reviewed&&data.reviewed===false)await refresh();
-        }catch{row.checked=0}
+      while(pending.size&&onList()){
+        const batch=[],force=pending.values().next().value;
+        for(const [row,requested] of pending){
+          if(requested!==force)continue;
+          pending.delete(row);
+          if(!visible.has(row))continue;
+          batch.push(row);
+          counting.add(row);
+          if(batch.length===24)break;
+        }
+        if(batch.length)await counts(batch,force);
+        counting.clear();
       }
-    }finally{reading=false}
+    }finally{counting.clear();reading=false}
   }
   function commitButton(item,side,caption){
     const button=el('button','storyCommit '+(side?'endCommit':'startCommit'),caption);
@@ -205,8 +253,14 @@ function storyView({request,rows,open,active,showList,home}){
   async function refresh(force=false){
     const requestID=++generation;
     try{
-      const data=await request('stories');
-      if(requestID===generation){apply(data);check(force)}
+      const data=await request('stories','GET','',force);
+      if(requestID!==generation)return;
+      apply(data.stories||data);
+      for(const [id,summary] of Object.entries(data.counts||{})){
+        const row=items.get(id);
+        if(row)accept(row,summary);
+      }
+      check(force);
     }catch(error){
       if(requestID!==generation)return;
       failed=error.message;
@@ -233,7 +287,7 @@ function storyView({request,rows,open,active,showList,home}){
       let matches=0;
       for(const item of story.slices){
         const visible=all||words.every(w=>item.search.includes(w));
-        item.node.parentElement.hidden=!visible;
+        item.line.hidden=!visible;
         if(visible)matches++;
       }
       story.node.hidden=!all&&!matches;

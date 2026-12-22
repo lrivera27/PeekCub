@@ -1,8 +1,10 @@
 """Loopback HTTP server for the read-only worktree viewer."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hmac
 from http.server import BaseHTTPRequestHandler
+from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -16,8 +18,8 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import Checkout, LiveChecks, pinned, scan
-from stories import StoryStore, StoryReader, StorySummaries, recent_commits
+from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
+from stories import StoryStore, StoryReader, StorySummaries, recent_commits, saved_checkout
 from local_watch import ChangeHint
 from worktrees import Worktrees
 from local_git import ReviewError
@@ -85,6 +87,7 @@ class Preferences:
 class Dashboard(ThreadingMixIn, TCPServer):
     """Read Git only on authenticated demand. Cache small summaries, never source."""
     request_queue_size = 16
+    reader_limit = 4
     daemon_threads = False
     timeout = 1
     # Rebind after a restart on Unix without weakening Windows exclusive binding.
@@ -108,7 +111,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.close_at = None
         self.lanes = [threading.Lock() for _ in range(8)]
         self.clients = threading.BoundedSemaphore(12)
-        self.readers = threading.BoundedSemaphore(3)
+        self.readers = threading.BoundedSemaphore(self.reader_limit)
         self.waiters = threading.BoundedSemaphore(3)
         self.cache = {}
         self.hints = {}
@@ -118,8 +121,11 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
         self.checks = LiveChecks()
         self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None)
-        self.story_reader = StoryReader(self.stories, self.notifications, self.checks)
-        self.story_summaries = StorySummaries(self.stories, self.notifications)
+        self.story_summaries = StorySummaries(self.stories, self.notifications, self.story_hints,
+                                              self.live_story_count)
+        self.story_reader = StoryReader(self.stories, self.notifications, self.checks, self.story_summaries.open_hints)
+        self.pin_reader = threading.Lock()
+        self.pin_preview = None
         self.stopping = threading.Event()
         super().__init__(("127.0.0.1", port), Request)
         self.authority = "127.0.0.1:" + str(self.server_address[1])
@@ -205,6 +211,153 @@ class Dashboard(ThreadingMixIn, TCPServer):
         if checkout.identity() != record["identity"] or str(checkout.store) != record["store"]:
             raise ReviewError("Worktree replaced. Refresh the list.")
         return checkout
+
+    def story_hints(self, ref, *, opening=False, force=False):
+        """Share checked config and inventory hints, including counts for an open.
+
+        LiveRepo checks the config bytes, base and index stamp before reuse
+        and examines the actual filesystem paths again on every scan.
+        The patch reader also checks path order and line totals.
+        """
+        key = self.trees.story_key(ref)
+        if force:
+            # User ignore settings can change outside the watched checkout.
+            # An earlier worktree count must not undo this manual refresh.
+            self.cache.pop(key, None)
+            return {}
+        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        if not ref["tip"] and lane.acquire(blocking=False):
+            try:
+                memo = self.hints.get(key)
+                if memo:
+                    hints = {k: memo[k] for k in ("config", "excludes", "autocrlf", "filters", "paths", "index")
+                             if k in memo}
+                    watch = self.watches.get(key)
+                    if (opening and key in self.cache and "numstat" in memo and memo["numstat"][0] == ref["baseline"]
+                            and watch and watch.unchanged()):
+                        hints["numstat"] = memo["numstat"]
+                    return hints
+            finally:
+                lane.release()
+        return self.trees.config(key)
+
+    def live_story_count(self, ref):
+        """A live slice starting at HEAD can share the matching All changes count."""
+        if not self.cache:
+            return None
+        key = self.trees.story_key(ref)
+        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        if not lane.acquire(blocking=False):
+            return None
+        try:
+            data = self.cache.get(key)
+            watch = self.watches.get(key)
+            if (not data or not watch or data["state"] not in ("changed", "clean") or
+                    data.get("scope", "saved") != "saved" or data.get("binding") != ref["branch"] or
+                    data.get("head") != ref["baseline"]):
+                return None
+            saved_checkout(ref)
+            if not watch.unchanged():
+                return None
+            return {k: data[k] for k in ("state", "count", "added", "removed", "skipped", "blocked")}
+        finally:
+            lane.release()
+
+    def watch_token(self, key):
+        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        if not lane.acquire(blocking=False):
+            return None
+        try:
+            watch = self.watches.get(key)
+            if watch:
+                return watch.token()
+        finally:
+            lane.release()
+
+    def prepare_pins(self, visible):
+        """One optional Git read for pins in a project already on screen."""
+        if (not isinstance(visible, list) or not 1 <= len(visible) <= 24 or
+                not all(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key) for key in visible)):
+            raise ReviewError("Choose worktrees from the list.")
+        try:
+            pins = self.stories.first_pins()
+            projects = {key: self.trees.story_key(ref) for key, ref in pins.items()}
+            tree = next((key for key in projects.values() if key in visible), None)
+            if not tree or not self.trees.get(tree):
+                return
+            watch = self.watches.get(tree)
+            # One bounded metadata read can overlap the worktree scans. Never
+            # wait on those scans, or queue a second preview behind the first.
+            if not watch or not watch.handles or not self.pin_reader.acquire(blocking=False):
+                return
+            try:
+                # The worktree may be counting right now. Snapshot the generation
+                # without waiting on its lane, then require a quiet watch on use.
+                generation = watch.generation
+                refs = {key: ref for key, ref in pins.items() if projects[key] == tree}
+                counts = pinned_counts(refs, self.trees.config(tree))
+                self.pin_preview = tree, generation, refs, counts
+            finally:
+                self.pin_reader.release()
+        except (ReviewError, OSError, ValueError, KeyError, TypeError):
+            return  # Read-ahead is optional. Visible rows still have a normal request.
+
+    def prepared_counts(self, targets):
+        preview = self.pin_preview
+        if not preview:
+            return {}
+        tree, generation, refs, counts = preview
+        if generation is not self.watch_token(tree):
+            return {}
+        try:
+            saved_checkout(next(iter(refs.values())))
+        except (ReviewError, OSError, ValueError, KeyError, TypeError):
+            return {}
+        return {key: counts[key] for key, ref in refs.items() if targets.get(key) == ref}
+
+    def story_index(self):
+        groups, targets = self.stories.index()
+        ready = self.prepared_counts(targets)
+        # No Git scans here. Reuse at most one screenful of already counted
+        # worktrees; everything else is requested when the row is visible.
+        for key, ref in islice(targets.items(), 24):
+            if ref["tip"]:
+                continue
+            try:
+                data = self.live_story_count(ref) or self.story_summaries.cached(key, ref)
+                if data:
+                    ready[key] = data
+            except (ReviewError, OSError, ValueError, KeyError, TypeError):
+                continue  # The ordinary single-slice request will report the reason.
+        return dict(stories=groups, counts=ready)
+
+    @contextmanager
+    def pin_slot(self):
+        # One metadata-only batch can overlap the live counts. Other
+        # repositories share the normal pool instead of queuing behind it.
+        if not self.pin_reader.acquire(blocking=False):
+            with self.readers:
+                yield
+            return
+        try:
+            yield
+        finally:
+            self.pin_reader.release()
+
+    def story_counts(self, items):
+        ready = {}
+        pins = {}
+        for key, ref in self.stories.selected(items).items():
+            if ref["tip"]:
+                identity = self.trees.story_key(ref)
+                pins.setdefault(identity, {})[key] = ref
+        for identity, group in pins.items():
+            try:
+                with self.pin_slot():
+                    ready.update(pinned_counts(group, self.trees.config(identity)))
+            except (ReviewError, OSError, ValueError, KeyError, TypeError):
+                continue  # Isolate missing commits and oversized batches on the normal path.
+        return ready
 
     def edit_stories(self, data):
         if not isinstance(data, dict):
@@ -505,14 +658,22 @@ class Request(BaseHTTPRequestHandler):
     def story_route(self):
         server = self.server
         try:
-            if self.path == "/api/stories":
+            if self.path == "/api/stories" or (self.command == "POST" and
+                                                self.path in ("/api/stories/counts", "/api/stories/prepare")):
                 if self.command == "GET":
+                    if self.headers.get("X-PeekCub-Delta") == "1":
+                        return self.reply(200, server.story_index())
                     return self.reply(200, server.stories.list())
                 length = self.headers.get("Content-Length", "")
                 if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
                         not 0 < int(length) <= 8192 or self.headers.get("Transfer-Encoding")):
                     return self.reply(400, dict(error="Send a small JSON story action."))
                 data = json.loads(self.rfile.read(int(length)))
+                if self.path == "/api/stories/prepare":
+                    server.prepare_pins(data)
+                    return self.reply(200, True)
+                if self.path == "/api/stories/counts":
+                    return self.reply(200, server.story_counts(data))
                 return self.reply(200, server.edit_stories(data))
             commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32}|[0-9a-f]{16})", self.path)
             if self.command == "GET" and commits:
@@ -524,20 +685,22 @@ class Request(BaseHTTPRequestHandler):
             if self.command == "GET" and item:
                 key, detail = item.groups()
                 force = self.headers.get("X-PeekCub-Refresh") == "1"
-                with server.readers:
-                    try:
-                        if detail:
-                            scope = self.headers.get("X-PeekCub-Scope", "saved")
-                            if scope not in ("saved", "staged", "unstaged"):
-                                return self.reply(400)
-                            data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope,
-                                                            partial=self.headers.get("X-PeekCub-Delta") == "2")
-                        else:
+                try:
+                    if detail:
+                        scope = self.headers.get("X-PeekCub-Scope", "saved")
+                        if scope not in ("saved", "staged", "unstaged"):
+                            return self.reply(400)
+                        # StoryReader already serializes the foreground diff.
+                        # Don't make it wait behind the list's background scans.
+                        data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope,
+                                                        partial=self.headers.get("X-PeekCub-Delta") == "2")
+                    else:
+                        with server.readers:
                             data = server.story_summaries.read(key, force)
-                    except ReviewError as exc:
-                        data = dict(state="unavailable", reason=str(exc))
-                    except (OSError, ValueError, KeyError, TypeError, IndexError):
-                        data = dict(state="unavailable", reason="Restore the original repository to resume this slice.")
+                except ReviewError as exc:
+                    data = dict(state="unavailable", reason=str(exc))
+                except (OSError, ValueError, KeyError, TypeError, IndexError):
+                    data = dict(state="unavailable", reason="Restore the original repository to resume this slice.")
                 return self.reply(200 if data is not None else 404, data)
             return self.reply(404)
         except ReviewError as exc:

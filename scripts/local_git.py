@@ -204,6 +204,11 @@ class Repository:
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
+    def diff_options(self):
+        # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
+        return ("-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                "--no-abbrev", "--full-index", "--no-relative", "--submodule=short")
+
     def diff_args(self, base, *options, staged=False, end=None):
         if end is not None:
             refs = ("--ignore-submodules=none", base, end)
@@ -211,9 +216,7 @@ class Repository:
             refs = ("--cached", "--ignore-submodules=dirty", base)
         else:
             refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
-        # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
-        return ("diff", "-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
-                "--no-abbrev", "--full-index", "--no-relative", "--submodule=short", *options, *refs, "--")
+        return ("diff", *self.diff_options(), *options, *refs, "--")
 
     @contextmanager
     def recreated_index(self, replacements):
