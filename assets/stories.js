@@ -301,6 +301,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     groups=data.map((record,index)=>{
       let group=prior.get(record.id);
       prior.delete(record.id);
+      if(record===group)return group;
       const version=JSON.stringify(record);
       if(group?.stamp!==version){
         changed=true;
@@ -358,10 +359,18 @@ function storyView({request,rows,open,active,visit,showList,home}){
   }
   async function change(data,closeOnSave=null){
     ++generation;
-    const response=await request('stories','POST','',false,data);
+    const base=indexVersion;
+    const response=await request('stories','POST',base,false,data);
     ++generation;
     closeOnSave?.close();
-    apply(response.stories);
+    if(response.story){
+      const group=groups.find(g=>g.id===response.story.id);
+      if(!group||indexVersion!==base){
+        await refresh(true);
+        return response.result;
+      }
+      apply(groups.map(g=>g===group?response.story:g));
+    }else apply(response.stories);
     indexVersion=response.version||'';
     return response.result;
   }
