@@ -416,6 +416,80 @@ class Portable(DashboardCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn(b"--browser", result.stdout)
 
+    def test_split_search_stays_aligned_through_resizing_and_scrolling(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        lines = ["\t" * 5 + f"const cost{i} = calculate(price, tax, quantity);" for i in range(1500)]
+        lines[2:4] = ["left marker", "markermarker"]
+        self.file("billing.ts", "\n".join(lines) + "\n")
+        self.commit("Billing")
+        lines[2] = "right marker"
+        for i in range(6, len(lines), 2):
+            lines[i] += " // changed"
+        self.file("billing.ts", "\n".join(lines) + "\n")
+        with running(self.dashboard()) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(server.origin + "/#" + server.token)
+                find = page.locator
+                find(".watchRow").click()
+                find("#sideBySide").click()
+                find("#wrapLines").click()
+                left, right = find(".reader").all()
+                find("#findBtn").click()
+                query = find("#findQuery")
+                query.fill("marker")
+                expect(find("#matchCount")).to_have_text("1 / 4")
+                expect(left.locator(".activeHit")).to_have_text("marker")
+                expect(right.locator(".activeHit")).to_have_count(0)
+                query.press("Enter")
+                expect(left.locator(".activeHit")).to_have_count(0)
+                expect(right.locator(".activeHit")).to_have_text("marker")
+                query.press("Enter")
+                expect(find(".activeHit")).to_have_count(2)
+                first = right.locator(".activeHit").bounding_box()["x"]
+                query.press("Enter")
+                self.assertGreater(right.locator(".activeHit").bounding_box()["x"], first)
+                expect(find("#matchCount")).to_have_text("4 / 4")
+                query.press("Enter")
+                expect(find("#matchCount")).to_have_text("1 / 4")
+                query.press("Shift+Enter")
+                expect(find("#matchCount")).to_have_text("4 / 4")
+                query.press("Escape")
+                expect(find(".hit")).to_have_count(0)
+
+                page.keyboard.press("Control+g")
+                find("#jumpNumber").fill("808")
+                find("#jumpNumber").press("Enter")
+                current = right.locator(".current")
+                expect(current).to_contain_text("cost807")
+                line = current.element_handle()
+                grip = find("#resizeFiles").bounding_box()
+                x, y = grip["x"] + grip["width"] / 2, grip["y"] + 20
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 150, y, steps=12)
+                page.mouse.up()
+                expect(current).to_be_in_viewport(ratio=1)
+                self.assertTrue(line.evaluate("e=>e.isConnected"))
+                self.assertAlmostEqual(current.bounding_box()["y"], left.locator(".current").bounding_box()["y"], delta=1)
+                for side, other, offset in [(left, right, 800), (right, left, -550)]:
+                    side.evaluate("(e,by)=>e.scrollTop+=by", offset)
+                    page.wait_for_function("""() => {
+                      const [a,b]=document.querySelectorAll('.reader');
+                      return Math.abs(a.scrollTop-b.scrollTop)<=1;
+                    }""")
+                    self.assertAlmostEqual(side.evaluate("e=>e.scrollTop"), other.evaluate("e=>e.scrollTop"), delta=1)
+                page.keyboard.press("End")
+                expect(right.locator("code").filter(has_text="cost1499")).to_be_in_viewport()
+                page.keyboard.press("Home")
+                expect(left.locator("code").filter(has_text="cost0 ")).to_be_in_viewport()
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+
     def test_browser_reading_and_switching_comparisons(self):
         expect, sync_playwright, binary = self.browser_tools()
         path = "Service.cs"
