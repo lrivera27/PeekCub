@@ -81,8 +81,23 @@ function storyView({request,rows,open,active,showList,home}){
       }
     }finally{reading=false}
   }
+  function commitButton(item,side,caption){
+    const button=el('button','storyCommit '+(side?'endCommit':'startCommit'),caption);
+    button.type='button';
+    button.title=(side?'Change ending commit':'Change starting commit')+' · '+caption;
+    button.setAttribute('aria-label',button.title);
+    button.setAttribute('aria-haspopup','dialog');
+    button.onclick=()=>editItem(item,side?'editCommit':'editBase');
+    return button;
+  }
+  function revision(side,caption){
+    const item=active();
+    if(!item?.slice)return caption;
+    const editable=side?item.tip:item.scope!=='unstaged';
+    return editable?commitButton(item,side,caption):caption;
+  }
   function sliceRow(item,index){
-    const line=el('div','sliceLine'),button=el('button','sliceOpen');
+    const line=el('div','sliceLine'),body=el('div','sliceBody'),button=el('button','sliceOpen');
     const badge=el('span','sliceNumber',String(index+1).padStart(2,'0'));
     const main=el('span','sliceMain'),meta=el('span','sliceMeta');
     const title=el('span','sliceTitle',item.title),descr=sourceText(item);
@@ -90,20 +105,25 @@ function storyView({request,rows,open,active,showList,home}){
     line.dataset.key=item.id;
     line.classList.toggle('reviewed',item.reviewed);
     flag.dataset.type=item.tip?'commit':'live';
-    meta.append(el('strong','',item.project),icon(item.tip?'commit':'branch'),el('span','sliceSource',descr));
-    main.append(title,meta);
+    const source=el('span','sliceSource');
+    if(!item.tip)source.append(el('span','sliceBranch',(item.branch||'Detached HEAD')+' · from'));
+    source.append(commitButton(item,0,item.initial?'Empty tree':item.baseline.slice(0,8)));
+    if(item.tip)source.append(' → ',commitButton(item,1,item.tip.slice(0,8)));
+    meta.append(el('strong','',item.project),icon(item.tip?'commit':'branch'),source);
+    button.append(title);
+    main.append(button,meta);
     item.line=line;
     item.stats=el('span','sliceStats');
     item.stats.id='sliceStats-'+item.id;
     button.setAttribute('aria-describedby',item.stats.id);
     paintSummary(item);
-    button.append(badge,main,item.stats,flag,icon('right'));
+    body.append(badge,main,item.stats,flag,icon('right'));
     button.setAttribute('aria-label','Open slice '+(index+1)+', '+item.title+', '+item.project+', '+descr+(item.reviewed?', reviewed':''));
     button.title=item.title+'\n'+item.project+' · '+descr;
     button.onclick=()=>open(item);
     item.node=button;
     const done=el('span','sliceDone');
-    button.insertBefore(done,flag);
+    body.insertBefore(done,flag);
     if(item.reviewed){
       done.title='Reviewed';done.append(icon('check'));
       badge.append(icon('check'));
@@ -111,7 +131,7 @@ function storyView({request,rows,open,active,showList,home}){
     const edit=action('edit','Edit slice '+item.title,()=>editItem(item));
     edit.setAttribute('aria-haspopup','dialog');
     edit.classList.add('editSlice');
-    line.append(button,edit);
+    line.append(body,edit);
     observer.observe(line);
     return line;
   }
@@ -168,13 +188,18 @@ function storyView({request,rows,open,active,showList,home}){
     for(const group of groups){
       group.slices=group.slices.map(meta=>{
         const search=[group.title,meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
-        const row=Object.assign(previous.get(meta.id)||{},meta,{slice:true,owner:group,search,
+        // A new range needs fresh counts and a new diff, even under the same slice ID.
+        const prior=previous.get(meta.id);
+        const same=prior&&prior.baseline===meta.baseline&&prior.tip===meta.tip;
+        const row=Object.assign(same?prior:{},meta,{slice:true,owner:group,search,
           label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
         items.set(meta.id,row);
         return row;
       });
     }
-    if(readKey()&&!items.has(readKey()))home('This slice was removed.');
+    const key=readKey();
+    if(key&&!items.has(key))home('This slice was removed.');
+    else if(key&&items.get(key)!==active())open(items.get(key),false);
     draw();
   }
   async function refresh(force=false){
@@ -188,10 +213,11 @@ function storyView({request,rows,open,active,showList,home}){
       filter(query);
     }
   }
-  async function change(data){
+  async function change(data,closeOnSave=null){
     ++generation;
     const response=await request('stories','POST','',false,data);
     ++generation;
+    closeOnSave?.close();
     apply(response.stories);
     return response.result;
   }
@@ -230,6 +256,24 @@ function storyView({request,rows,open,active,showList,home}){
     $('storyStart').onclick=empty?()=>add(null,null,true):()=>$('clearSearch').click();
   }
   function option(value,caption){const o=el('option','',caption);o.value=value;return o}
+  function revisions(select,history,current,automatic=''){
+    const options=history.map(c=>option(c.oid,c.oid.slice(0,8)+'  '+c.subject));
+    // A saved commit can be older than the history page or on another branch.
+    if(current&&current!=='other'&&!history.some(c=>c.oid===current)){
+      options.unshift(option(current,current.slice(0,8)));
+    }
+    if(automatic)options.unshift(option('',automatic));
+    select.replaceChildren(...options,option('other','Other local revision…'));
+    select.value=current;
+  }
+  function customField(select,input,enabled=true){
+    const custom=enabled&&select.value==='other';
+    input.parentElement.hidden=!custom;
+    input.required=custom;
+  }
+  function selectedRevision(select,input){
+    return select.value==='other'?input.value.trim():select.value||null;
+  }
   function source(){
     const row=sourcesById.get(tree.value);
     if(!row)return;
@@ -240,29 +284,30 @@ function storyView({request,rows,open,active,showList,home}){
     $('commitField').hidden=!pin;
     $('storyNameField').hidden=!!choose.value;
     $('storyName').required=!choose.value;
-    const custom=pin&&$('commitSelect').value==='other';
-    $('customCommitField').hidden=!custom;
-    $('sliceCommit').required=custom;
+    customField($('commitSelect'),$('sliceCommit'),pin);
+    customField($('baseSelect'),$('sliceBase'),$('baseChoice').open);
     text($('sliceHint'),pin?'Keep this commit’s diff even if the worktree moves on.':
       'Track saved edits and future commits from '+(row.oid.slice(0,8)||'HEAD')+'.');
     $('sliceLabel').placeholder=pin?'Use the commit title':row.label;
-    $('sliceBase').placeholder=pin?'First parent of the commit':'Current HEAD · '+row.oid.slice(0,8);
     text($('saveSlice'),choose.value?'Add slice':'Create story');
   }
-  async function commits(){
-    const id=tree.value,visit=++commitLoad,select=$('commitSelect');
-    const row=sourcesById.get(id);
-    select.replaceChildren(option(row.oid||'HEAD',(row.oid.slice(0,8)||'HEAD')+'  '+row.subject),
-      option('other','Other local revision…'));
-    source();
-    if(!pin)return;
+  async function commits(reset=false){
+    const id=tree.value,visit=++commitLoad,row=sourcesById.get(id);
+    const end=$('commitSelect'),base=$('baseSelect');
+    const automatic=pin?'First parent of the commit':'Current HEAD · '+row.oid.slice(0,8);
+    function populate(history,reset){
+      revisions(end,history,reset?row.oid||'HEAD':end.value);
+      revisions(base,history,reset?'':base.value,automatic);
+      source();
+    }
+    if(reset)$('sliceBase').value=$('sliceCommit').value='';
+    populate(row.history||[row],reset);
+    if(row.history||!pin&&!$('baseChoice').open)return;
     try{
       const history=await request('stories/commits/'+id);
-      if(visit!==commitLoad||tree.value!==id||!dialog.open||select.value==='other'||!history?.length)return;
-      const prior=select.value;
-      select.replaceChildren(...history.map(c=>option(c.oid,c.oid.slice(0,8)+'  '+c.subject)),option('other','Other local revision…'));
-      if(history.some(c=>c.oid===prior))select.value=prior;
-      source();
+      if(visit!==commitLoad||tree.value!==id||!dialog.open||!history?.length)return;
+      row.history=history;
+      populate(history,false);
     }catch{/* A typed local revision is still available. */}
   }
   async function add(row=null,owner=null,newStory=false){
@@ -297,25 +342,26 @@ function storyView({request,rows,open,active,showList,home}){
     const selected=row||sameProject.find(r=>r.binding===last.branch)||sameProject[0];
     if(selected&&sourcesById.has(selected.id))tree.value=selected.id;
     text($('sliceDialogTitle'),allowed?'Add to story':'New story');
-    source();
+    commits(true);
     dialog.showModal();
     (choose.value?row?choose:tree:$('storyName')).focus();
   }
   $('newStory').onclick=()=>add(null,null,true);
   choose.onchange=source;
-  tree.onchange=commits;
-  $('useLive').onclick=()=>{pin=false;commitLoad++;source()};
+  tree.onchange=()=>commits(true);
+  $('useLive').onclick=()=>{if(pin){pin=false;commits()}};
   $('useCommit').onclick=()=>{if(!pin){pin=true;commits()}};
-  $('commitSelect').onchange=source;
+  $('baseChoice').ontoggle=()=>{if(dialog.open)commits()};
+  $('baseSelect').onchange=$('commitSelect').onchange=source;
   form.onsubmit=async e=>{
     e.preventDefault();
-    const selected=$('commitSelect').value,row=sourcesById.get(tree.value);
+    const row=sourcesById.get(tree.value);
     const command={action:'add',tree:tree.value,story:choose.value||null,
       displayed:pin?null:{head:row.oid,branch:row.binding},
       title:choose.value?null:$('storyName').value.trim(),name:$('sliceLabel').value.trim()||null,
-      commit:pin?(selected==='other'?$('sliceCommit').value.trim():selected):null,
-      base:$('baseChoice').open?$('sliceBase').value.trim()||null:null};
-    if(pin&&!command.commit){text($('sliceError'),'Enter a commit ID or revision.');return}
+      commit:pin?selectedRevision($('commitSelect'),$('sliceCommit')):null,
+      base:$('baseChoice').open?selectedRevision($('baseSelect'),$('sliceBase')):null};
+    if(pin&&!command.commit||command.base===''){text($('sliceError'),'Enter a commit ID or revision.');return}
     $('saveSlice').disabled=true;
     try{
       const result=await change(command);
@@ -332,33 +378,71 @@ function storyView({request,rows,open,active,showList,home}){
     finally{$('saveSlice').disabled=false}
   };
 
-  function editItem(item){
+  const editBase=$('editBase'),editCommit=$('editCommit');
+  function editFields(){
+    customField(editBase,$('editBaseRevision'),!!editing.slice);
+    customField(editCommit,$('editCommitRevision'),!!editing.tip);
+  }
+  editBase.onchange=editCommit.onchange=editFields;
+  async function editRevisions(item){
+    const visit=++commitLoad;
+    const automatic=item.tip?'First parent of ending commit':'';
+    revisions(editBase,[],item.initial?'':item.baseline,automatic);
+    if(item.tip)revisions(editCommit,[],item.tip);
+    const hint=item.tip?'':('Ends at the live worktree on '+(item.branch||'detached HEAD')+'.');
+    text($('editComparisonHint'),[hint,item.reviewed?'Changing commits clears the reviewed mark.':''].filter(Boolean).join(' '));
+    try{
+      const history=await request('stories/commits/'+item.id);
+      if(visit!==commitLoad||editing!==item||!editor.open||!history?.length)return;
+      revisions(editBase,history,editBase.value,automatic);
+      if(item.tip)revisions(editCommit,history,editCommit.value);
+    }catch{
+      if(visit===commitLoad&&editor.open)text($('editComparisonHint'),'History unavailable. You can still enter a local revision.');
+    }
+  }
+  function editItem(item,focus=null){
     editing=item;
     text($('editHeading'),item.slice?'Edit slice':'Edit story');
     $('editStoryTitle').value=item.title;
     $('positionField').hidden=!item.slice;
+    editBase.parentElement.hidden=$('editComparisonHint').hidden=!item.slice;
+    editCommit.parentElement.hidden=!item.tip;
+    $('editBaseRevision').value=$('editCommitRevision').value='';
     if(item.slice){
       $('slicePosition').replaceChildren(...item.owner.slices.map((_,n)=>option(String(n+1),String(n+1))));
       $('slicePosition').value=String(item.owner.slices.indexOf(item)+1);
+      editRevisions(item);
     }
+    editFields();
     text($('removeStoryItem'),item.slice?'Remove slice':'Delete story');
     $('removeWarning').hidden=true;
     $('editStoryError').textContent='';
     editor.showModal();
-    $('editStoryTitle').select();
+    if(focus)$(focus).focus();
+    else $('editStoryTitle').select();
   }
   $('storyEditForm').onsubmit=async e=>{
     e.preventDefault();
     const item=editing,position=Number($('slicePosition').value);
     const title=$('editStoryTitle').value.trim();
+    const base=item.slice?selectedRevision(editBase,$('editBaseRevision')):null;
+    const commit=item.tip?selectedRevision(editCommit,$('editCommitRevision')):null;
+    if(base===''||commit===''){text($('editStoryError'),'Enter a commit ID or revision.');return}
+    // Send only the fields the user changed. Another window can rename or
+    // reorder this slice while the commit picker is open.
+    const value={};
+    if(title!==item.title)value.title=title;
+    if(item.slice&&position!==item.owner.slices.indexOf(item)+1)value.position=position;
+    if(item.slice&&(base!==(item.initial?null:item.baseline)||commit!==item.tip)){
+      value.comparison={base,commit,original:[item.baseline,item.tip]};
+    }
     $('saveStoryEdit').disabled=true;
     try{
-      const moved=item.slice&&position!==item.owner.slices.indexOf(item)+1;
-      if(moved&&item.title!==title)await change({action:'edit-slice',id:item.id,value:{title,position}});
-      else if(moved)await change({action:'move',id:item.id,value:position});
-      else if(item.title!==title)await change({action:item.slice?'rename':'rename-story',id:item.id,value:title});
-      editor.close();
-      if(item.slice)items.get(item.id)?.node.focus();
+      if(!Object.keys(value).length)editor.close();
+      else if(item.slice)await change({action:'edit-slice',id:item.id,value},editor);
+      else await change({action:'rename-story',id:item.id,value:title},editor);
+      if(readKey())$('sliceKind').focus();
+      else if(item.slice)items.get(item.id)?.node.focus();
       else groups.find(group=>group.id===item.id)?.toggle.focus();
     }catch(error){text($('editStoryError'),error.message)}
     finally{$('saveStoryEdit').disabled=false}
@@ -400,7 +484,7 @@ function storyView({request,rows,open,active,showList,home}){
     }));
     jump.value=row.id;
     jump.title=group.title+' · '+row.title+'\nSwitch slices or stories';
-    text($('sliceKind'),row.tip?'Commit':'Live worktree');
+    text($('sliceKind').firstElementChild,row.tip?'Commit':'Live worktree');
     $('sliceKind').dataset.type=row.tip?'commit':'live';
     text($('sliceIndex'),(index+1)+' / '+group.slices.length);
     $('prevSlice').disabled=index===0;
@@ -429,6 +513,7 @@ function storyView({request,rows,open,active,showList,home}){
   }
   $('prevSlice').onclick=()=>step(-1);
   $('nextSlice').onclick=()=>step(1);
+  $('sliceKind').onclick=()=>editItem(active(),'editBase');
   jump.onchange=()=>{if(items.has(jump.value))open(items.get(jump.value))};
   review.onclick=async()=>{
     const row=active();
@@ -438,6 +523,6 @@ function storyView({request,rows,open,active,showList,home}){
     catch(err){notify(err.message)}
     finally{if(readKey()===row.id)reviewState(row)}
   };
-  return {add,filter,refresh,bar,sync,get:id=>items.get(id),
+  return {add,filter,refresh,bar,sync,revision,get:id=>items.get(id),
     results:()=>list.querySelectorAll('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};
 }

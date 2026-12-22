@@ -2,7 +2,7 @@
 #stories .nothing{border:1px dashed var(--line2);border-radius:14px;padding:64px 20px}
 #stories .nothing p{max-width:410px;line-height:1.65}
 #storyList{display:grid;gap:22px}
-.storyPrimary,.appendSlice,.storyHeading,.storyTitle,.sliceLine,.sliceOpen,.sourceFlag,.sliceMeta,.storyProgress,
+.storyPrimary,.appendSlice,.storyHeading,.storyTitle,.sliceLine,.sliceBody,.sourceFlag,.sliceMeta,.storyProgress,
 .sliceDone,.sliceNumber,.storyActions,.sourceChoice,.sourceChoice button,#storyBar,.sliceSteps{
   display:flex;align-items:center
 }
@@ -14,7 +14,7 @@
 .storyTitle{gap:9px;min-width:0;flex:0 1 auto;font-size:17px;letter-spacing:-.32px;font-weight:620;text-align:left;min-height:32px}
 .storyTitle i{color:var(--muted)}
 .storyTitle:hover i,.storyTitle:hover span{color:var(--accent)}
-.storyTitle span,.sliceTitle,.sliceSource,.sliceMeta strong,#readingStory,#sliceLocation{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.storyTitle span,.sliceTitle,.sliceBranch,.sliceMeta strong,#readingStory,#sliceLocation{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .storyProgress{gap:10px;white-space:nowrap;color:var(--muted);font-size:12.5px;margin-right:auto;flex:none}
 .storyProgress::before{content:"";width:72px;height:5px;background:linear-gradient(to right,var(--accent) var(--complete),var(--track) var(--complete));border-radius:3px}
 .storyProgress.complete{color:var(--plus)}
@@ -25,10 +25,12 @@
 .appendSlice i svg{width:15px}
 .sliceLine{gap:9px;padding-right:16px;border-top:1px solid var(--line)}
 .sliceLine:hover,.sliceLine:focus-within{background:var(--hover)}
-.sliceOpen{min-height:76px;text-align:left;flex:1;gap:17px;padding:12px 8px 12px 24px;color:var(--fg);border-radius:0}
-.sliceOpen:focus-visible{outline-offset:-2px}
-.sliceOpen:hover .sliceTitle,.sliceOpen:hover>i{color:var(--accent)}
-.sliceOpen>i{color:var(--dim);margin-left:8px}
+.sliceBody{position:relative;min-height:76px;min-width:0;flex:1;gap:17px;padding:12px 8px 12px 24px}
+/* Keep the row clickable without nesting the commit controls in its button. */
+.sliceOpen{display:block;text-align:left;width:100%}
+.sliceOpen::after{content:"";position:absolute;inset:0}
+.sliceOpen:hover .sliceTitle,.sliceBody:has(.sliceOpen:hover)>i{color:var(--accent)}
+.sliceBody>i{color:var(--dim);margin-left:8px}
 .sliceNumber,.sliceDone{flex:none;justify-content:center}
 .sliceNumber i[data-icon]{display:none}
 .sliceNumber{position:relative;width:32px;height:32px;border:1px solid var(--line2);border-radius:10px;font:550 12px var(--mono);color:var(--sub);background:var(--field)}
@@ -36,10 +38,14 @@
 .sliceLine:not(:first-child) .sliceNumber::before{bottom:100%;top:auto}
 .sliceMain{min-width:0;flex:1}
 .sliceTitle{display:block;font-size:15px;font-weight:580;line-height:1.45;letter-spacing:-.2px}
-.sliceMeta{gap:7px;color:var(--muted);font-size:12px;margin-top:3px}
+.sliceMeta{flex-wrap:wrap;gap:2px 7px;color:var(--muted);font-size:12px;margin-top:3px}
 .sliceMeta strong{font-weight:560;color:var(--sub);max-width:40%}
 .sliceMeta i svg{width:13px;height:13px}
-.sliceSource{font:12px/1.55 var(--mono)}
+.sliceSource{display:flex;align-items:center;gap:5px;min-width:0;font:12px/1.55 var(--mono)}
+.sliceSource .storyCommit{min-height:24px}
+.storyCommit{position:relative;flex:none;font:12px/1.55 var(--mono);color:var(--sel-ink);text-decoration:underline dotted;text-underline-offset:3px;border-radius:3px}
+.storyCommit:hover,.storyCommit:focus-visible{color:var(--accent);background:var(--deep);text-decoration-style:solid}
+.storyCommit:focus-visible{outline-offset:-1px}
 .sliceStats{display:flex;flex:none;align-items:center;gap:18px;min-width:0;white-space:nowrap;color:var(--muted);font-size:12.5px}
 .sliceStats .numstat{justify-content:flex-end;min-width:72px}
 .sliceStats[data-state=warning]{color:var(--gold)}
@@ -68,7 +74,7 @@
 .sourceChoice button[aria-pressed=true]{color:var(--sel-ink);background:var(--deep)}
 .sourceChoice button:hover{color:var(--fg)}
 .storyForm p,.storyForm summary{font-size:12.5px;color:var(--muted)}
-#sliceHint{margin-top:-7px}
+#sliceHint,#editComparisonHint{margin-top:-7px}
 .storyForm summary{cursor:pointer;color:var(--sub);padding-block:4px}
 .storyForm details label{margin-top:9px}
 .storyForm p[role=alert],#removeWarning{color:var(--gold)}
@@ -82,13 +88,17 @@
 #storyBar>i:first-child{color:var(--accent)}
 #readingStory{max-width:24%;font-weight:600}
 #storyJump{height:30px;padding:0 7px;flex:0 1 375px;min-width:0;text-overflow:ellipsis}
+#sliceKind{display:flex;align-items:center}
+#sliceKind i svg{width:13px;height:13px}
+#sliceKind:hover{box-shadow:inset 0 0 0 1px currentColor}
 #reviewSlice{margin-left:auto;flex:none}
 .sliceSteps{flex:none;gap:6px;font-size:12px;color:var(--sub)}
 #sliceIndex{min-width:4em;text-align:center;white-space:nowrap}
 @media(max-width:860px){
  .storyProgress::before{display:none}
  #storyBar{gap:6px;padding:0 10px}
- #sliceKind{display:none}
+ #sliceKind{padding:7px}
+ #sliceKind span{display:none}
 }
 @media(max-width:675px){
  #dashboard[data-view=stories] #searchBox{flex:1 1 48%}
@@ -102,13 +112,14 @@
  .sliceStats[data-state=changed],.sliceStats:empty,.sliceStats .numstat{display:none}
  .sliceStats{font-size:11px}
  .sliceStats[data-state=clean]+.sourceFlag,.sliceStats[data-state=warning]+.sourceFlag{display:none}
- .sliceOpen{padding:12px 6px 12px 12px;gap:10px}
+ .sliceBody{padding:12px 6px 12px 12px;gap:10px}
  .sliceNumber{width:27px;height:27px;font-size:11px;border-radius:8px}
- .sliceOpen>i{display:none}
+ .sliceBody>i{display:none}
  .sliceTitle{font-size:14px;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical}
- .sliceMeta strong{flex:none}
+ .sliceMeta{column-gap:5px}
+ .sliceMeta strong{max-width:100%}
  .sourceFlag{min-width:0;font-size:11px;padding:3px 6px}
- .sliceMeta,.sliceSource{font-size:11px}
+ .sliceMeta,.sliceSource,.sliceSource .storyCommit{font-size:11px}
  #storyBar{flex-wrap:wrap;row-gap:4px;padding-block:6px}
  #readingStory{max-width:32%}
  #storyJump{flex:1;min-width:34%}
@@ -125,4 +136,7 @@
  .storyTitle{font-size:14px}
  .sourceChoice button{font-size:12px;gap:4px;padding-inline:2px}
  .storyActions button{padding-inline:7px}
+}
+@media(max-width:340px){
+ .sliceBody .sourceFlag{display:none}
 }

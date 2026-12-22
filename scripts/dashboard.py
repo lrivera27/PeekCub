@@ -219,6 +219,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
                                           title=data.get("title"), story=data.get("story"),
                                           name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
                                           displayed=data.get("displayed"))
+        elif action == "edit-slice":
+            with self.readers:
+                self.stories.edit(action, data.get("id"), data.get("value"))
         else:
             if action == "review" and data.get("value") is not None:
                 key, version = data.get("id"), data.get("value")
@@ -511,10 +514,11 @@ class Request(BaseHTTPRequestHandler):
                     return self.reply(400, dict(error="Send a small JSON story action."))
                 data = json.loads(self.rfile.read(int(length)))
                 return self.reply(200, server.edit_stories(data))
-            commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32})", self.path)
+            commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32}|[0-9a-f]{16})", self.path)
             if self.command == "GET" and commits:
                 with server.readers:
-                    items = recent_commits(server.selected_checkout(commits[1]))
+                    key = commits[1]
+                    items = server.stories.commits(key) if len(key) == 16 else recent_commits(server.selected_checkout(key))
                 return self.reply(200, items)
             item = re.fullmatch(r"/api/stories/([0-9a-f]{16})(/view)?", self.path)
             if self.command == "GET" and item:

@@ -135,7 +135,7 @@
 <nav id="storyBar" aria-label="Story review" hidden>
   <i data-icon="layers"></i><b id="readingStory"></b><i data-icon="right"></i>
   <select id="storyJump" aria-label="Jump to a slice in any story"></select>
-  <span id="sliceKind"></span>
+  <button type="button" id="sliceKind" aria-haspopup="dialog" aria-label="Edit slice comparison" title="Edit slice comparison"><span></span><i data-icon="edit"></i></button>
   <button id="reviewSlice" class="smallButton" aria-pressed="false" title="Mark this entire slice reviewed"><i data-icon="check"></i>Slice reviewed</button>
   <div class="sliceSteps">
     <button id="prevSlice" class="tool" aria-label="Previous slice" title="Previous slice (Shift+←)" aria-keyshortcuts="Shift+ArrowLeft"><i data-icon="left"></i></button>
@@ -242,7 +242,8 @@
     <label id="customCommitField" hidden>Local revision<input id="sliceCommit" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="Commit ID, branch, or HEAD~1"></label>
     <label>Slice name <small>Optional</small><input id="sliceLabel" maxlength="120" autocomplete="off" placeholder="Use the branch or commit title"></label>
     <details id="baseChoice"><summary>Choose a different base</summary>
-      <label>Compare from<input id="sliceBase" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, or tag"></label>
+      <label>Compare from<select id="baseSelect"></select></label>
+      <label hidden>Starting revision<input id="sliceBase" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, tag, or HEAD~1"></label>
     </details>
     <p id="sliceError" role="alert"></p>
     <div class="storyActions"><button type="button" data-close>Cancel</button><button id="saveSlice" type="submit" class="storyPrimary">Add slice</button></div>
@@ -253,6 +254,11 @@
   <form id="storyEditForm" class="storyForm">
     <label>Name<input id="editStoryTitle" maxlength="120" autocomplete="off" required></label>
     <label id="positionField">Position in story<select id="slicePosition"></select></label>
+    <label hidden>Starting commit<select id="editBase"></select></label>
+    <label hidden>Starting revision<input id="editBaseRevision" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, tag, or HEAD~1"></label>
+    <label hidden>Ending commit<select id="editCommit"></select></label>
+    <label hidden>Ending revision<input id="editCommitRevision" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, tag, or HEAD~1"></label>
+    <p id="editComparisonHint" hidden></p>
     <p id="removeWarning" hidden></p>
     <p id="editStoryError" role="alert"></p>
     <div class="storyActions"><button type="button" id="removeStoryItem">Remove</button><button type="button" data-close>Cancel</button><button type="submit" id="saveStoryEdit" class="storyPrimary">Save</button></div>
