@@ -365,11 +365,12 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 continue  # Isolate missing commits and oversized batches on the normal path.
         return ready
 
-    def edit_stories(self, data):
+    def edit_stories(self, data, known=""):
         if not isinstance(data, dict):
             raise ReviewError("Expected a story action.")
         action = data.get("action")
         result = {}
+        changed = None
         if action == "add":
             if data.keys() - {"action", "tree", "story", "title", "name", "commit", "base", "displayed"}:
                 raise ReviewError("Choose a known worktree.")
@@ -380,7 +381,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
                                           displayed=data.get("displayed"))
         elif action == "edit-slice":
             with self.readers:
-                self.stories.edit(action, data.get("id"), data.get("value"))
+                changed = self.stories.edit(action, data.get("id"), data.get("value"), known=known)
         else:
             if action == "review" and data.get("value") is not None:
                 key, version = data.get("id"), data.get("value")
@@ -391,7 +392,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 if (not current or current["state"] != "changed" or current.get("skipped")
                         or current["version"] != version):
                     raise ReviewError("The review changed or is incomplete. Refresh the slice before marking it.")
-            self.stories.edit(action, data.get("id"), data.get("value"))
+            changed = self.stories.edit(action, data.get("id"), data.get("value"), known=known)
+        if changed:
+            return dict(changed, result=result)
         groups, _, version = self.stories.index()
         return dict(stories=groups, result=result, version=version)
 
@@ -687,7 +690,7 @@ class Request(BaseHTTPRequestHandler):
                     return self.reply(200, True)
                 if self.path == "/api/stories/counts":
                     return self.reply(200, server.story_counts(data))
-                return self.reply(200, server.edit_stories(data))
+                return self.reply(200, server.edit_stories(data, self.headers.get("X-PeekCub-Version", "")))
             commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32}|[0-9a-f]{16})", self.path)
             if self.command == "GET" and commits:
                 with server.readers:

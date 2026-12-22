@@ -16,6 +16,30 @@ from snapshot import require
 from worktrees import digest, project_id
 
 LIST_COUNTS = 24
+ORDERED_SLICES = """SELECT slices.* FROM slices JOIN stories ON stories.id=slices.story
+                    ORDER BY stories.rowid DESC, slices.position"""
+
+
+def revision(db):
+    # data_version sees commits by other connections, including the CLI.
+    # total_changes covers our own edits. Read both inside the transaction.
+    return db.total_changes, db.execute("PRAGMA data_version").fetchone()[0]
+
+
+def public_slice(row, ref):
+    public = {key: ref[key] for key in ("project", "group", "branch", "baseline", "tip", "initial")}
+    return dict(public, id=row["id"], title=row["title"], reviewed=bool(row["reviewed"]))
+
+
+def count_targets(db):
+    targets = {}
+    for row in db.execute(ORDERED_SLICES):
+        ref = json.loads(row["source"])
+        if ref["tip"] or not row["reviewed"]:
+            targets[row["id"]] = ref
+        if len(targets) == LIST_COUNTS:
+            break
+    return targets
 
 
 def label(value):
@@ -186,6 +210,7 @@ class StoryStore:
                 self.db.close()
                 self.db = None
                 self.revision = None
+                self.version = ""
                 self.targets = {}
 
     def list(self):
@@ -197,25 +222,20 @@ class StoryStore:
             return [], {}, ""
         targets = {}
         with self.transaction() as db:
-            # data_version sees commits by other connections (including the
-            # CLI). total_changes covers our own writes on this connection.
-            # Test the pair inside the read transaction so a later write is
-            # visible on the next poll. Working files are checked separately.
-            revision = db.total_changes, db.execute("PRAGMA data_version").fetchone()[0]
-            if revision == self.revision and known == self.version:
+            stamp = revision(db)
+            if stamp == self.revision and known == self.version:
+                if self.targets is None:
+                    self.targets = count_targets(db)
                 return None, self.targets, self.version
             groups = {row["id"]: dict(id=row["id"], title=row["title"], slices=[])
                       for row in db.execute("SELECT * FROM stories ORDER BY rowid DESC")}
-            for row in db.execute("""SELECT slices.* FROM slices JOIN stories ON stories.id=slices.story
-                                     ORDER BY stories.rowid DESC, slices.position"""):
+            for row in db.execute(ORDERED_SLICES):
                 ref = json.loads(row["source"])
-                public = {key: ref[key] for key in ("project", "group", "branch", "baseline", "tip", "initial")}
-                groups[row["story"]]["slices"].append(dict(public, id=row["id"], title=row["title"],
-                                                          reviewed=bool(row["reviewed"])))
+                groups[row["story"]]["slices"].append(public_slice(row, ref))
                 if len(targets) < LIST_COUNTS and (ref["tip"] or not row["reviewed"]):
                     targets[row["id"]] = ref
-            if revision != self.revision:
-                self.revision = revision
+            if stamp != self.revision:
+                self.revision = stamp
                 self.version = secrets.token_hex(16)
             self.targets = targets
             return list(groups.values()), targets, self.version
@@ -318,7 +338,7 @@ class StoryStore:
         db.execute("UPDATE slices SET source=?, target_key=?, reviewed=NULL WHERE id=?",
                    (json.dumps(updated), key, item))
 
-    def edit(self, action, item, value=None):
+    def edit(self, action, item, value=None, *, known=""):
         require(isinstance(item, str) and re.fullmatch("[a-f0-9]{16}", item), "Choose an existing story or slice.")
         # Resolve Git names outside the write transaction. Check the saved source
         # again before committing the comparison, name and order together.
@@ -329,41 +349,69 @@ class StoryStore:
             if "comparison" in value:
                 comparison = self.prepare_comparison(item, value["comparison"])
         with self.transaction(True) as db:
-            if action == "rename-story":
-                title = label(value)
-                require(not db.execute("SELECT 1 FROM stories WHERE id<>? AND name_key=?",
-                                       (item, title.casefold())).fetchone(), "That story name is in use.")
-                result = db.execute("UPDATE stories SET title=?,name_key=? WHERE id=?", (title, title.casefold(), item))
-            elif action == "delete-story":
-                result = db.execute("DELETE FROM stories WHERE id=?", (item,))
-            elif action == "rename":
-                result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value), item))
-            elif action == "remove":
-                result = db.execute("DELETE FROM slices WHERE id=?", (item,))
-            elif action == "review":
-                require(value is None or isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value),
-                        "Review a diff before marking this slice.")
-                result = db.execute("UPDATE slices SET reviewed=? WHERE id=?", (value, item))
-            elif action in ("move", "edit-slice"):
-                if comparison:
-                    self.save_comparison(db, item, comparison)
-                if action == "edit-slice":
-                    if "title" in value:
-                        result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value["title"]), item))
-                        require(result.rowcount, "This slice no longer exists.")
-                    if "position" not in value:
-                        return
-                    value = value["position"]
-                ids = [r[0] for r in db.execute(
-                    "SELECT id FROM slices WHERE story=(SELECT story FROM slices WHERE id=?) ORDER BY position", (item,))]
-                require(item in ids and type(value) is int and 1 <= value <= len(ids), "Choose a valid slice position.")
-                ids.remove(item)
-                ids.insert(value - 1, item)
-                db.executemany("UPDATE slices SET position=? WHERE id=?", enumerate(ids, 1))
+            # Only a browser with this exact pre-edit index can replace just
+            # one story. A concurrent edit or a changed story list needs all rows.
+            owner = None
+            if known and known == self.version and action != "delete-story" and revision(db) == self.revision:
+                if action == "rename-story":
+                    owner = item
+                else:
+                    row = db.execute("SELECT story FROM slices WHERE id=?", (item,)).fetchone()
+                    owner = row["story"] if row else None
+            self.apply_edit(db, action, item, value, comparison)
+            if not owner:
                 return
-            else:
-                raise ReviewError("Unknown story action.")
-            require(result.rowcount, "This story or slice no longer exists.")
+            title = db.execute("SELECT title FROM stories WHERE id=?", (owner,)).fetchone()["title"]
+            rows = db.execute("SELECT * FROM slices WHERE story=? ORDER BY position", (owner,))
+            slices = [public_slice(row, json.loads(row["source"])) for row in rows]
+            stamp = revision(db)
+
+        # Publish the new token only after the write commits. If a different
+        # request already advanced the index, return the latest complete list.
+        with self.lock:
+            if known != self.version:
+                return
+            self.version = secrets.token_hex(16)
+            self.revision = stamp
+            self.targets = None
+            return dict(story=dict(id=owner, title=title, slices=slices), version=self.version)
+
+    def apply_edit(self, db, action, item, value, comparison):
+        if action == "rename-story":
+            title = label(value)
+            require(not db.execute("SELECT 1 FROM stories WHERE id<>? AND name_key=?",
+                                   (item, title.casefold())).fetchone(), "That story name is in use.")
+            result = db.execute("UPDATE stories SET title=?,name_key=? WHERE id=?", (title, title.casefold(), item))
+        elif action == "delete-story":
+            result = db.execute("DELETE FROM stories WHERE id=?", (item,))
+        elif action == "rename":
+            result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value), item))
+        elif action == "remove":
+            result = db.execute("DELETE FROM slices WHERE id=?", (item,))
+        elif action == "review":
+            require(value is None or isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value),
+                    "Review a diff before marking this slice.")
+            result = db.execute("UPDATE slices SET reviewed=? WHERE id=?", (value, item))
+        elif action in ("move", "edit-slice"):
+            if comparison:
+                self.save_comparison(db, item, comparison)
+            if action == "edit-slice":
+                if "title" in value:
+                    result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value["title"]), item))
+                    require(result.rowcount, "This slice no longer exists.")
+                if "position" not in value:
+                    return
+                value = value["position"]
+            ids = [r[0] for r in db.execute(
+                "SELECT id FROM slices WHERE story=(SELECT story FROM slices WHERE id=?) ORDER BY position", (item,))]
+            require(item in ids and type(value) is int and 1 <= value <= len(ids), "Choose a valid slice position.")
+            ids.remove(item)
+            ids.insert(value - 1, item)
+            db.executemany("UPDATE slices SET position=? WHERE id=?", enumerate(ids, 1))
+            return
+        else:
+            raise ReviewError("Unknown story action.")
+        require(result.rowcount, "This story or slice no longer exists.")
 
     def clear_stale_review(self, item, version):
         with self.transaction(True) as db:
@@ -473,10 +521,14 @@ class StorySummaries:
             if not entry:
                 return None
             watch, saved, summary, _ = entry
-            if not summary or saved != (ref["baseline"], None) or not watch.unchanged():
+            if not summary or saved != (ref["baseline"], None):
                 return None
         saved_checkout(ref)
-        return summary
+        # Checkout validation can overlap a save, eviction or another read.
+        # Check the live notification and the exact entry just before reuse.
+        with self.lock:
+            if self.recent.get(item) is entry and watch.unchanged():
+                return summary
 
     def read(self, item, force=False):
         row = self.store.get(item)

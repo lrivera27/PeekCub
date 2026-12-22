@@ -16,10 +16,12 @@ from local_git import ReviewError
 from stories import StoryStore, checkout_at, recent_commits
 
 
-def post(app, data, *, origin=None, content_type="application/json", path="/api/stories"):
+def post(app, data, *, origin=None, content_type="application/json", path="/api/stories", version=None):
     client = http.client.HTTPConnection(*app.server_address, timeout=12)
     headers = {"Authorization": "Bearer " + app.token, "Origin": origin or app.origin,
                "Content-Type": content_type}
+    if version:
+        headers["X-PeekCub-Version"] = version
     try:
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
         client.request("POST", path, body, headers)
@@ -499,6 +501,44 @@ class StoryTests(DashboardCase):
             self.assertEqual(changed["stories"][0]["slices"], [])
             self.assertEqual(changed["counts"], {})
             self.assertEqual(fetch(app, "stories")[1], self.stories.list())
+
+    def test_only_a_current_story_index_gets_a_single_story_after_an_edit(self):
+        live = self.add()
+        pin = self.add(commit="HEAD")
+        other = self.stories.add(self.tree, title="Related", commit="HEAD")["id"]
+        with running(self.app) as app:
+            first = app.story_index()
+            action = dict(action="edit-slice", id=pin, value=dict(title="First", position=1))
+            status, moved = post(app, action, version=first["version"])
+            self.assertEqual(status, 200)
+            self.assertNotIn("stories", moved)
+            self.assertNotIn("source", json.dumps(moved))
+            self.assertEqual([s["id"] for s in moved["story"]["slices"]], [pin, live])
+            self.assertNotEqual(first["version"], moved["version"])
+            self.assertIsNone(app.story_index(moved["version"])["stories"])
+
+            # A CLI edit to another story must survive the browser's next save.
+            self.cli("rename", other, "Changed externally")
+            action = dict(action="edit-slice", id=live, value=dict(title="Current"))
+            status, merged = post(app, action, version=moved["version"])
+            self.assertEqual(status, 200)
+            self.assertEqual(merged["stories"], self.stories.list())
+            self.assertEqual(merged["stories"][0]["slices"][0]["title"], "Changed externally")
+            self.assertEqual(merged["stories"][1]["slices"][1]["title"], "Current")
+
+            # The new count targets must reflect a deletion even when the
+            # next poll can omit the public rows.
+            status, removed = post(app, dict(action="remove", id=live), version=merged["version"])
+            self.assertEqual(status, 200)
+            self.assertEqual(removed["story"]["slices"], merged["stories"][1]["slices"][:1])
+            with patch.object(app, "live_story_count", side_effect=AssertionError("Removed target")):
+                self.assertIsNone(app.story_index(removed["version"])["stories"])
+            stale = app.story_index(merged["version"])
+            self.assertEqual(stale["stories"], self.stories.list())
+            status, deleted = post(app, dict(action="delete-story", id=removed["story"]["id"]),
+                                   version=stale["version"])
+            self.assertEqual(status, 200)
+            self.assertEqual(deleted["stories"], stale["stories"][:1])
 
     def test_linked_worktree_saves_commits_and_repinning_update_the_same_story(self):
         expect, sync_playwright, binary = self.browser_tools()

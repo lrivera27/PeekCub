@@ -11,7 +11,7 @@ from unittest.mock import patch
 from test_dashboard import DashboardCase
 from test_portable import fetch, running
 from test_stories import post
-from stories import reference
+from stories import reference, saved_checkout
 from dashboard import Dashboard
 import diff_data
 import graph
@@ -203,6 +203,23 @@ class StoryLoadTests(DashboardCase):
             self.assertEqual(self.app.story_index()["counts"][key], refreshed)
             self.assertEqual(self.app.story_summaries.read(key), refreshed)
             self.assertEqual(self.app.current(row["id"], False)["count"], 0)
+
+    def test_save_during_checkout_validation_invalidates_the_list_count(self):
+        key = self.add()
+        self.file("math.py", "one edit\n")
+        self.assertEqual(self.app.story_summaries.read(key)["count"], 1)
+        saved = Event()
+
+        def validate(ref):
+            checkout = saved_checkout(ref)
+            self.file("extra.txt", "another edit\n")
+            saved.set()
+            return checkout
+
+        with patch("stories.saved_checkout", validate), patch.object(ChangeHint, "unchanged", lambda _: not saved.is_set()):
+            self.assertEqual(self.app.story_index()["counts"], {})
+        self.assertTrue(saved.is_set())
+        self.assertEqual(self.app.story_summaries.read(key, force=True)["count"], 2)
 
     @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
     def test_direct_story_polls_reuse_quiet_counts_until_a_save_or_range_edit(self):
