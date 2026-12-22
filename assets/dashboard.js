@@ -39,7 +39,8 @@
     if(path.startsWith('window/'))headers['X-PeekCub-Window']=windowID;
     if(version)headers['X-PeekCub-Version']=version;
     if(path.endsWith('/view'))headers['X-PeekCub-Delta']='2';
-    else if(path.startsWith('worktrees')||path==='stories'&&method==='GET'&&!active&&!force)headers['X-PeekCub-Delta']='1';
+    else if(path==='stories'&&method==='GET')headers['X-PeekCub-Delta']=active||force?'2':'1';
+    else if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
     if(force)headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
     if(path.endsWith('/view')||path.includes('/page/'))headers['X-PeekCub-Scope']=active.scope;

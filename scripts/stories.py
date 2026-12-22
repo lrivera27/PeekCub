@@ -15,6 +15,8 @@ from local_git import MAX_INPUT, ReviewError, local_directory
 from snapshot import require
 from worktrees import digest, project_id
 
+LIST_COUNTS = 24
+
 
 def label(value):
     require(isinstance(value, str), "Enter a name.")
@@ -138,6 +140,9 @@ class StoryStore:
         self.path = path
         self.lock = Lock()
         self.db = None
+        self.revision = None
+        self.version = ""
+        self.targets = {}
 
     @contextmanager
     def transaction(self, write=False):
@@ -180,16 +185,25 @@ class StoryStore:
             if self.db is not None:
                 self.db.close()
                 self.db = None
+                self.revision = None
+                self.targets = {}
 
     def list(self):
         return self.index()[0]
 
-    def index(self):
-        """Read public rows and their private targets in one consistent snapshot."""
+    def index(self, known=""):
+        """Read public rows and the targets for the first screen in one snapshot."""
         if self.path is not None and not self.path.exists() and self.db is None:
-            return [], {}
+            return [], {}, ""
         targets = {}
         with self.transaction() as db:
+            # data_version sees commits by other connections (including the
+            # CLI). total_changes covers our own writes on this connection.
+            # Test the pair inside the read transaction so a later write is
+            # visible on the next poll. Working files are checked separately.
+            revision = db.total_changes, db.execute("PRAGMA data_version").fetchone()[0]
+            if revision == self.revision and known == self.version:
+                return None, self.targets, self.version
             groups = {row["id"]: dict(id=row["id"], title=row["title"], slices=[])
                       for row in db.execute("SELECT * FROM stories ORDER BY rowid DESC")}
             for row in db.execute("""SELECT slices.* FROM slices JOIN stories ON stories.id=slices.story
@@ -198,9 +212,13 @@ class StoryStore:
                 public = {key: ref[key] for key in ("project", "group", "branch", "baseline", "tip", "initial")}
                 groups[row["story"]]["slices"].append(dict(public, id=row["id"], title=row["title"],
                                                           reviewed=bool(row["reviewed"])))
-                if ref["tip"] or not row["reviewed"]:
+                if len(targets) < LIST_COUNTS and (ref["tip"] or not row["reviewed"]):
                     targets[row["id"]] = ref
-            return list(groups.values()), targets
+            if revision != self.revision:
+                self.revision = revision
+                self.version = secrets.token_hex(16)
+            self.targets = targets
+            return list(groups.values()), targets, self.version
 
     def first_pins(self):
         """Consider only the first screen of the newest story for read-ahead."""

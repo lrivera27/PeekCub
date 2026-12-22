@@ -10,6 +10,12 @@
 .storyPrimary{padding:0 15px;min-height:40px;border-radius:9px;font-size:13.5px;background:var(--accent);color:var(--accent-text);justify-content:center}
 .storyPrimary:not(:disabled):hover{filter:brightness(1.07)}
 .storyCard{border:1px solid var(--line);background:var(--panel);border-radius:14px;min-width:0;overflow:hidden;box-shadow:var(--surface-shadow)}
+/* Skip layout and paint outside the scroll window. Reserve each card's
+   header and matching rows so scrolling and keyboard focus stay stable. */
+.storyCard{--row-size:77px;--heading-size:60px;content-visibility:auto;
+  contain-intrinsic-block-size:auto calc(var(--heading-size) + var(--slices,0) * var(--row-size))}
+.storyCard:has(.storyRows[hidden]){contain-intrinsic-block-size:var(--heading-size)}
+.storyRows:has(>.sliceLine:nth-child(25))>.sliceLine{content-visibility:auto;contain-intrinsic-block-size:auto var(--row-size)}
 .storyHeading{gap:14px;padding:13px 16px 13px 18px;background:color-mix(in srgb,var(--bg) 44%,var(--panel))}
 .storyTitle{gap:9px;min-width:0;flex:0 1 auto;font-size:17px;letter-spacing:-.32px;font-weight:620;text-align:left;min-height:32px}
 .storyTitle i{color:var(--muted)}
@@ -101,6 +107,7 @@
  #sliceKind span{display:none}
 }
 @media(max-width:675px){
+ .storyCard{--row-size:98px;--heading-size:72px}
  #dashboard[data-view=stories] #searchBox{flex:1 1 48%}
  .storyHeading{display:grid;gap:3px 8px;padding:11px 12px;grid-template-columns:minmax(0,1fr) auto auto}
  .storyTitle{font-size:15px;gap:5px}
