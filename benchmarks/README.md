@@ -42,7 +42,9 @@ The default runs two entry paths. In `all`, wait for All worktrees counts, then 
 
 Use `--fresh-checkouts` to create independent copies of the same workload for each trial and build. This tests first access to new directories on Windows, where a directory read can trigger a write notification. Checkout creation stays outside the timer. Before starting the watch, PeekCub opens directory metadata for Git branch heads and up to 32 folders across the first two levels of the checkout. Once the watch starts, a new notification still invalidates the count.
 
-The viewer can check four live slices and one batch of pinned commits at a time. Within a single checkout, at least 1,024 files newer than the index can trigger a Git path inventory. If Git also reports enough changes, PeekCub can split the line count into four reads. Only one checkout can use these extra processes at a time. Timestamps only guide scheduling. The ordinary count remains the fallback for long arguments, failed reads and any difference in Git's path sequence.
+The viewer can check four live slices and one batch of pinned commits at a time. Within a single checkout, at least 1,024 files newer than the index can trigger grouped line counts alongside Git's complete path inventory. Timestamps only guide scheduling. Opening a counted diff can also group its patches. The current raw Git records, including modes and blob IDs, must match an independent unfiltered read in order, and each hunk must agree with the counts.
+
+Only one large checkout can use these extra processes at a time. Four groups handle ordinary large reviews. At 8,192 paths on machines with at least 16 logical processors, eight groups can share the same total byte and line limits. Long arguments, failed reads, oversized groups and mismatched inventories fall back to the full Git query.
 
 ### Stories reference run
 

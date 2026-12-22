@@ -16,7 +16,7 @@ from dashboard import Dashboard
 import diff_data
 import graph
 from live_git import Checkout, pinned_counts, scan
-from local_git import Repository, ReviewError
+from local_git import Repository, ReviewError, ReviewLimit
 from local_watch import ChangeHint
 
 
@@ -428,6 +428,63 @@ class StoryLoadTests(DashboardCase):
                 self.assertEqual(memo["numstat"], serial["numstat"])
                 self.assertGreater(len(jobs), 1)
                 self.assertEqual(sum(args[-1] == "--" for args in jobs), int(bool(fault)))
+
+        # A modified file with an old timestamp outside every group must
+        # still be counted, even though it was missing from the hints.
+        self.file("util.py", "edited but backdated\n")
+        os.utime(self.repo / "util.py", ns=(index_time, index_time - 2_000_000_000))
+        expected = scan(ref)
+        with patch.object(diff_data, "MIN_PARALLEL_PATHS", 8):
+            self.assertEqual(scan(ref, memo={}), expected)
+
+    def test_large_patch_rechecks_inventory_and_falls_back_without_losing_any_files(self):
+        paths = []
+        for folder in ("a", "b", "c", "d", "e", "nested/src", "two words", "unicode-Ω"):
+            (self.repo / folder).mkdir(parents=True)
+            for number in range(8):
+                name = f"{folder}/file [{number}].py"
+                self.file(name, f"line {number}\nkeep\n")
+                paths.append(name)
+        self.commit("Grouped patch inputs")
+        key = self.add()
+        ref, _ = self.stories.get(key)
+        for number, name in enumerate(paths):
+            self.file(name, f"updated {number}\nkeep\nextra")
+        self.git("add", paths[0])
+        counted = {}
+        scan(ref, memo=counted)
+        expected = scan(ref, detail=True)
+        direct = Repository.patch
+
+        def simulate(repo, *args, **options):
+            names = options.get("paths")
+            calls.append(bool(names))
+            if names and names[0] == "a":
+                if fault == "missing":
+                    return b""
+                if fault == "overlap":
+                    options["paths"] = names + ["nested/src"]
+                if fault == "limit":
+                    raise ReviewLimit("Retrying in one read")
+            return direct(repo, *args, **options)
+
+        for fault in (None, "missing", "overlap", "limit"):
+            calls = []
+            with self.subTest(fault=fault), patch.object(diff_data, "MIN_PARALLEL_PATHS", 8), patch.object(
+                    Repository, "patch", simulate):
+                result = scan(ref, detail=True, memo=counted.copy(), changes=set())
+                self.assertEqual(result, expected)
+                self.assertGreater(calls.count(True), 1)
+                self.assertEqual(calls.count(False), int(bool(fault)))
+
+        # Model a delayed directory notification. All counted paths still
+        # have the same hunks, but another tracked file and a draft changed.
+        self.file("util.py", "outside every group\n")
+        self.file("draft.txt", "untracked after the count\n")
+        with patch.object(diff_data, "MIN_PARALLEL_PATHS", 8):
+            result = scan(ref, detail=True, memo=counted.copy(), changes=set())
+        self.assertEqual(result["count"], len(paths) + 2)
+        self.assertEqual(result, scan(ref, detail=True))
 
     def test_manual_refresh_dirty_watch_and_different_base_skip_the_saved_counts(self):
         key = self.add()

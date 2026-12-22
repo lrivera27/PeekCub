@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from hashlib import sha256
+import os
 import tempfile
 from threading import Lock
 from typing import NamedTuple
@@ -19,7 +20,7 @@ def open_saved(repo, base, numstat):
     # path, object and hunk afresh. Validate their totals as on a cold open.
     budget = repo.remaining, repo.lines_left
     try:
-        patch = repo.patch(base, numstat=False)
+        patch = saved_patch(repo, base, numstat)
     except ReviewLimit:
         patch = None
     if patch and len(numstat) <= repo.remaining:
@@ -101,13 +102,19 @@ def numstat(entries):
 # The extra inventory read pays off only for many edits. Allow one large
 # worktree at a time to use extra Git processes across all dashboard readers.
 MIN_PARALLEL_PATHS = 1024
-COUNT_JOBS = 4
-_large_count = Lock()
+READ_JOBS = 4
+MAX_READ_JOBS = 8
+_large_read = Lock()
 
 
-def count_groups(paths):
+def path_groups(paths):
     """Keep Git order and use a directory only when it fits in one group."""
-    width = (len(paths) + COUNT_JOBS - 1) // COUNT_JOBS
+    jobs = READ_JOBS
+    # Double the pool only when each group has at least one full batch
+    # and the pool size is at most half the logical processor count.
+    if len(paths) >= MAX_READ_JOBS * MIN_PARALLEL_PATHS and (os.cpu_count() or 0) >= 2 * MAX_READ_JOBS:
+        jobs = MAX_READ_JOBS
+    width = (len(paths) + jobs - 1) // jobs
     groups = []
     for start in range(0, len(paths), width):
         stop = start + width
@@ -129,19 +136,50 @@ def count_groups(paths):
     return groups
 
 
+def saved_patch(repo, base, counts):
+    """Read the saved comparison in groups, validating against a fresh unfiltered inventory."""
+    if counts.count(b"\0") < MIN_PARALLEL_PATHS or not _large_read.acquire(blocking=False):
+        return repo.patch(base, numstat=False)
+    try:
+        paths = [entry.split(b"\t", 2)[-1] for entry in counts.split(b"\0") if entry]
+        groups = path_groups(paths)
+        if not groups:
+            return repo.patch(base, numstat=False)
+
+        def read(names):
+            reader = copy(repo)
+            reader.remaining //= len(groups)
+            reader.lines_left //= len(groups)
+            return reader.patch(base, paths=names, numstat=False).partition(b"\0\0")
+
+        with ThreadPoolExecutor(max_workers=len(groups), thread_name_prefix="peekcub-patch") as pool:
+            pending = pool.map(read, groups)
+            probe = copy(repo)
+            expected = probe.read(*repo.diff_args(base, "--raw", "-z"))
+            sections = list(pending)
+        # A new change can be outside all of the counted paths. Require the
+        # complete raw records, including modes and blob IDs, in Git order.
+        if any(not sep or not body for _, sep, body in sections):
+            return None
+        if b"".join(header + b"\0" for header, _, _ in sections) != expected:
+            return None
+        patch = expected + b"\0" + b"".join(body for _, _, body in sections)
+        repo.remaining -= len(patch)
+        repo.lines_left -= patch.count(b"\n")
+        return patch
+    except (OSError, ReviewError, ValueError):
+        return None
+    finally:
+        _large_read.release()
+
+
 def large_counts(repo, base, args):
-    if repo.recent_writes < MIN_PARALLEL_PATHS or not _large_count.acquire(blocking=False):
+    if len(repo.recent_writes) < MIN_PARALLEL_PATHS or not _large_read.acquire(blocking=False):
         return None
     try:
-        # Split the metadata budget between the path list and the workers.
-        # Charge the parent only for the verified result, as in a single read.
-        probe = copy(repo)
-        probe.metadata_left //= 2
-        raw = probe.read(*repo.diff_args(base, "--name-only", "-z"))
-        paths = raw.split(b"\0")
-        if paths.pop() or len(paths) < MIN_PARALLEL_PATHS:
-            return None
-        groups = count_groups(paths)
+        # Use the paths already visited for link checks to start the groups
+        # alongside Git's authoritative path list. Timestamps are hints only.
+        groups = path_groups([name.encode("utf8") for name in repo.recent_writes])
         if not groups:
             return None
 
@@ -151,7 +189,13 @@ def large_counts(repo, base, args):
             return reader.read(*args, *names)
 
         with ThreadPoolExecutor(max_workers=len(groups), thread_name_prefix="peekcub-count") as pool:
-            raw = b"".join(pool.map(count, groups))
+            pending = pool.map(count, groups)
+            probe = copy(repo)
+            probe.metadata_left //= 2
+            paths = probe.read(*repo.diff_args(base, "--name-only", "-z")).split(b"\0")
+            if paths.pop() or len(paths) < MIN_PARALLEL_PATHS:
+                return None
+            raw = b"".join(pending)
         # A save, timestamp noise, overlapping pathspecs or a missing record
         # must never produce a partial count or seed an incorrect patch.
         entries = raw.split(b"\0")
@@ -162,7 +206,7 @@ def large_counts(repo, base, args):
     except (OSError, ReviewError, ValueError):
         return None
     finally:
-        _large_count.release()
+        _large_read.release()
 
 
 def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None, raw=None):

@@ -115,7 +115,7 @@ class LiveRepo(Repository):
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
         self.common = checkout.common
         self.gitlinks = {}
-        self.recent_writes = 0
+        self.recent_writes = []
 
     def index_stamp(self):
         try:
@@ -167,7 +167,7 @@ class LiveRepo(Repository):
         # Paths are validated and sorted so a linked parent is rejected
         # before inspecting anything below it. Recheck on every read.
         prefix = str(self.root) + os.sep
-        recent = 0
+        recent = []
         for name in paths:
             try:
                 entry = os.lstat(prefix + name)
@@ -178,7 +178,7 @@ class LiveRepo(Repository):
                     "A tracked or selected path is linked or unsafe. Live review paused.")
             # A scheduling hint only. Git still determines every changed path.
             if index_time and entry.st_mtime_ns > index_time and stat.S_ISREG(entry.st_mode):
-                recent += 1
+                recent.append(name)
         return recent
 
     def guard_selection(self, paths):
@@ -268,7 +268,7 @@ class LiveRepo(Repository):
             queries["names"] = self.untracked_args
         if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
             queries["index"] = self.diff_args(base, "--raw", "-z", staged=True)
-        if count_only and self.recent_writes < diff_data.MIN_PARALLEL_PATHS:
+        if count_only and len(self.recent_writes) < diff_data.MIN_PARALLEL_PATHS:
             queries["counts"] = self.diff_args(base, "-z", "--numstat")
         raw = self.read_together(**queries)
         names = self.untracked(raw["names"]) if "names" in raw else []
