@@ -4,10 +4,11 @@
 // with ordinary worktrees; story navigation never copies or moves a checkout.
 function storyView({request,rows,open,active,visit,showList,home}){
   const list=$('storyList'),closed=new Set(),searchClosed=new Set(),items=new Map();
+  let indexVersion='';
   const form=$('sliceForm'),dialog=$('sliceDialog'),tree=$('sliceTree'),choose=$('storySelect');
   const sourcesById=new Map();
   const editor=$('storyEditor'),review=$('reviewSlice'),jump=$('storyJump');
-  let groups=[],stamp=null,query='',generation=0,failed='',pin=false,commitLoad=0,editing=null;
+  let groups=[],jumpDirty=true,query='',generation=0,failed='',pin=false,commitLoad=0,editing=null;
   const readKey=()=>active()?.slice?active().id:null;
   const sourceText=row=>row.tip?(row.initial?'Empty tree':row.baseline.slice(0,8))+' → '+row.tip.slice(0,8):
     (row.branch||'Detached HEAD')+' · from '+row.baseline.slice(0,8);
@@ -144,118 +145,179 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const editable=side?item.tip:item.scope!=='unstaged';
     return editable?commitButton(item,side,caption):caption;
   }
-  function sliceRow(item,index){
+  function describeSlice(item,index){
+    const number=String(index+1).padStart(2,'0'),button=item.node;
+    const source=sourceText(item);
+    text(button.firstChild,item.title);
+    button.setAttribute('aria-label','Open slice '+(index+1)+', '+item.title+', '+item.project+', '+source+(item.reviewed?', reviewed':''));
+    button.title=item.title+'\n'+item.project+' · '+source;
+    item.edit.title='Edit slice '+item.title;
+    item.edit.setAttribute('aria-label',item.edit.title);
+    item.line.classList.toggle('reviewed',item.reviewed);
+    item.badge.textContent=number;
+    item.done.replaceChildren();
+    item.done.title=item.reviewed?'Reviewed':'';
+    if(item.reviewed){
+      item.done.append(icon('check'));
+      item.badge.append(icon('check'));
+    }
+  }
+  function sliceRow(item){
     const line=el('div','sliceLine'),body=el('div','sliceBody'),button=el('button','sliceOpen');
-    const badge=el('span','sliceNumber',String(index+1).padStart(2,'0'));
     const main=el('span','sliceMain'),meta=el('span','sliceMeta');
-    const title=el('span','sliceTitle',item.title),descr=sourceText(item);
     const flag=el('span','sourceFlag',item.tip?'Commit':'Live');
     line.dataset.key=item.id;
-    line.classList.toggle('reviewed',item.reviewed);
     flag.dataset.type=item.tip?'commit':'live';
     const source=el('span','sliceSource');
     if(!item.tip)source.append(el('span','sliceBranch',(item.branch||'Detached HEAD')+' · from'));
     source.append(commitButton(item,0,item.initial?'Empty tree':item.baseline.slice(0,8)));
     if(item.tip)source.append(' → ',commitButton(item,1,item.tip.slice(0,8)));
     meta.append(el('strong','',item.project),icon(item.tip?'commit':'branch'),source);
-    button.append(title);
+    button.append(el('span','sliceTitle'));
     main.append(button,meta);
     item.line=line;
+    item.node=button;
     item.stats=el('span','sliceStats');
     item.stats.id='sliceStats-'+item.id;
     button.setAttribute('aria-describedby',item.stats.id);
-    paintSummary(item);
-    body.append(badge,main,item.stats,flag,icon('right'));
-    button.setAttribute('aria-label','Open slice '+(index+1)+', '+item.title+', '+item.project+', '+descr+(item.reviewed?', reviewed':''));
-    button.title=item.title+'\n'+item.project+' · '+descr;
     button.onclick=()=>open(item);
-    item.node=button;
-    const done=el('span','sliceDone');
-    body.insertBefore(done,flag);
-    if(item.reviewed){
-      done.title='Reviewed';done.append(icon('check'));
-      badge.append(icon('check'));
-    }
-    const edit=action('edit','Edit slice '+item.title,()=>editItem(item));
-    edit.setAttribute('aria-haspopup','dialog');
-    edit.classList.add('editSlice');
-    line.append(body,edit);
+    item.badge=el('span','sliceNumber');
+    item.done=el('span','sliceDone');
+    body.append(item.badge,main,item.stats,item.done,flag,icon('right'));
+    item.edit=action('edit','Edit slice',()=>editItem(item));
+    item.edit.setAttribute('aria-haspopup','dialog');
+    item.edit.classList.add('editSlice');
+    line.append(body,item.edit);
     observer.observe(line);
-    return line;
+    items.set(item.id,item);
   }
-  function draw(){
-    observer.disconnect();visible.clear();pending.clear();
-    const focus=document.activeElement;
-    const key=focus?.closest('[data-key]')?.dataset.key;
-    const focusClass=focus?.className;
-    const fragment=document.createDocumentFragment();
-    for(const story of groups){
-      const card=el('article','storyCard'),heading=el('div','storyHeading');
-      const toggle=action('down',story.title,()=>{
-        const folds=query?searchClosed:closed;
-        if(folds.has(story.id))folds.delete(story.id);else folds.add(story.id);
-        filter(query);
-      },story.title,'storyTitle');
-      const n=story.slices.length,done=completed(story);
-      const progress=el('span','storyProgress',done+' / '+n+' reviewed');
-      progress.style.setProperty('--complete',n?100*done/n+'%':'0%');
-      if(n&&done===n)progress.classList.add('complete');
-      const addButton=action('plus','Add slice to '+story.title,()=>add(null,story.id),'Add slice','appendSlice');
-      const editButton=action('edit','Edit story '+story.title,()=>editItem(story),'Edit','tool editStory');
-      for(const button of [addButton,editButton])button.setAttribute('aria-haspopup','dialog');
-      heading.append(toggle,progress,addButton,editButton);
-      card.dataset.key=story.id;
-      const body=el('div','storyRows');
-      body.id='slices-'+story.id;
-      toggle.setAttribute('aria-controls',body.id);
-      story.slices.forEach((row,i)=>body.append(sliceRow(row,i)));
-      if(!n)body.append(el('p','emptyStory','Add a slice to start this review.'));
-      card.append(heading,body);
-      story.node=card;
-      story.toggle=toggle;
-      story.body=body;
-      fragment.append(card);
+  function fold(story){
+    const folded=(query?searchClosed:closed).has(story.id);
+    if(story.body.hidden===folded&&story.toggle.hasAttribute('aria-expanded'))return;
+    story.body.hidden=folded;
+    story.toggle.setAttribute('aria-expanded',String(!folded));
+    setIcon(story.toggle.firstChild,folded?'right':'down');
+  }
+  function progress(story){
+    const n=story.slices.length,done=completed(story);
+    text(story.progress,done+' / '+n+' reviewed');
+    story.progress.style.setProperty('--complete',n?100*done/n+'%':'0%');
+    story.progress.classList.toggle('complete',!!n&&done===n);
+  }
+  function card(story){
+    const node=el('article','storyCard'),heading=el('div','storyHeading');
+    const toggle=action('down',story.title,()=>{
+      const folds=query?searchClosed:closed;
+      if(folds.has(story.id))folds.delete(story.id);else folds.add(story.id);
+      fold(story);
+    },story.title,'storyTitle');
+    const addButton=action('plus','Add slice to '+story.title,()=>add(null,story.id),'Add slice','appendSlice');
+    const editButton=action('edit','Edit story '+story.title,()=>editItem(story),'Edit','tool editStory');
+    for(const button of [addButton,editButton])button.setAttribute('aria-haspopup','dialog');
+    story.progress=el('span','storyProgress');
+    heading.append(toggle,story.progress,addButton,editButton);
+    node.dataset.key=story.id;
+    const body=el('div','storyRows');
+    body.id='slices-'+story.id;
+    toggle.setAttribute('aria-controls',body.id);
+    node.append(heading,body);
+    Object.assign(story,{node,toggle,body,addButton,editButton});
+    fold(story);
+  }
+  function detach(row){
+    observer.unobserve(row.line);
+    visible.delete(row);
+    pending.delete(row);
+    row.line.remove();
+    items.delete(row.id);
+  }
+  function renameStory(story,title){
+    story.title=title;
+    text(story.toggle.lastChild,title);
+    for(const [button,label] of [[story.toggle,title],[story.addButton,'Add slice to '+title],[story.editButton,'Edit story '+title]]){
+      button.title=label;
+      button.setAttribute('aria-label',label);
     }
-    list.replaceChildren(fragment);
-    filter(query);
-    if(key&&typeof focusClass==='string'){
-      const parent=[...list.querySelectorAll('[data-key]')].find(n=>n.dataset.key===key);
-      [...parent?.querySelectorAll('button')||[]].find(b=>b.className===focusClass)?.focus({preventScroll:true});
-    }
-    if(readKey())bar(active());
+    jumpDirty=true;
+  }
+  function updateStory(group,data){
+    const body=group.body;
+    const ids=new Set(data.map(row=>row.id));
+    for(const row of group.slices)if(!ids.has(row.id))detach(row);
+    if(body.firstElementChild?.classList.contains('emptyStory'))body.firstChild.remove();
+    group.slices=data.map((meta,index)=>{
+      const prior=items.get(meta.id);
+      // A changed comparison invalidates both the open diff and any pending
+      // count. Never accept the old request just because the slice ID matches.
+      const same=prior&&prior.baseline===meta.baseline&&prior.tip===meta.tip&&prior.initial===meta.initial&&
+        prior.project===meta.project&&prior.branch===meta.branch&&prior.group===meta.group;
+      if(prior&&!same)detach(prior);
+      const moved=group.slices[index]?.id!==meta.id;
+      const renamed=prior?.title!==meta.title;
+      if(moved||renamed)jumpDirty=true;
+      if(same&&!moved&&!renamed&&prior.reviewed===meta.reviewed&&prior.owner===group)return prior;
+      const search=[meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
+      const row=Object.assign(same?prior:{},meta,{slice:true,owner:group,search,
+        label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
+      if(!same)sliceRow(row);
+      describeSlice(row,index);
+      if(body.children[index]!==row.line)body.insertBefore(row.line,body.children[index]||null);
+      return row;
+    });
+    if(!group.slices.length)body.append(el('p','emptyStory','Add a slice to start this review.'));
+    progress(group);
   }
   function apply(data){
-    const recovered=!!failed;
+    const focus=document.activeElement,focused=focus?.closest('[data-key]')?.dataset.key;
+    const prior=new Map(groups.map(g=>[g.id,g]));
+    let changed=!!failed||groups.length!==data.length;
     failed='';
-    const version=JSON.stringify(data);
-    if(version===stamp){if(recovered)filter(query);return}
-    stamp=version;
-    const previous=new Map(items);
-    items.clear();
-    groups=data;
-    for(const group of groups){
-      group.slices=group.slices.map(meta=>{
-        const search=[group.title,meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
-        // A new range needs fresh counts and a new diff, even under the same slice ID.
-        const prior=previous.get(meta.id);
-        const same=prior&&prior.baseline===meta.baseline&&prior.tip===meta.tip;
-        const row=Object.assign(same?prior:{},meta,{slice:true,owner:group,search,
-          label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
-        items.set(meta.id,row);
-        return row;
-      });
+    groups=data.map((record,index)=>{
+      let group=prior.get(record.id);
+      prior.delete(record.id);
+      const version=JSON.stringify(record);
+      if(group?.stamp!==version){
+        changed=true;
+        if(!group){
+          group={id:record.id,title:record.title,slices:[]};
+          card(group);
+          jumpDirty=true;
+        }else if(record.title!==group.title)renameStory(group,record.title);
+        if(group.slices.length!==record.slices.length)jumpDirty=true;
+        updateStory(group,record.slices);
+        group.stamp=version;
+      }
+      if(list.children[index]!==group.node){
+        list.insertBefore(group.node,list.children[index]||null);
+        changed=jumpDirty=true;
+      }
+      return group;
+    });
+    for(const group of prior.values()){
+      group.node.remove();
+      for(const row of group.slices)detach(row);
+      closed.delete(group.id);
+      searchClosed.delete(group.id);
+      jumpDirty=true;
     }
+    if(!changed)return;
     const key=readKey();
     if(key&&!items.has(key))home('This slice was removed.');
     else if(key&&items.get(key)!==active())open(items.get(key),false);
-    draw();
+    filter(query);
+    if(focused&&document.activeElement!==focus){
+      const parent=items.get(focused)?.line||groups.find(g=>g.id===focused)?.node;
+      [...parent?.querySelectorAll('button')||[]].find(b=>b.className===focus.className)?.focus({preventScroll:true});
+    }
+    if(readKey())bar(active());
   }
   async function refresh(force=false){
     const requestID=++generation;
     try{
-      const data=await request('stories','GET','',force);
+      const data=await request('stories','GET',force?'':indexVersion,force);
       if(requestID!==generation)return;
-      apply(data.stories||data);
+      if(data.stories!==null)apply(data.stories||data);
+      indexVersion=data.version||'';
       for(const [id,summary] of Object.entries(data.counts||{})){
         const row=items.get(id);
         if(row)accept(row,summary);
@@ -263,6 +325,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
       check(force);
     }catch(error){
       if(requestID!==generation)return;
+      indexVersion='';
       failed=error.message;
       filter(query);
     }
@@ -273,6 +336,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     ++generation;
     closeOnSave?.close();
     apply(response.stories);
+    indexVersion=response.version||'';
     return response.result;
   }
   function filter(value){
@@ -283,19 +347,27 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const words=value.toLowerCase().trim().split(/\s+/);
     for(const story of groups){
       const name=story.title.toLowerCase();
-      const all=words.every(w=>name.includes(w));
-      let matches=0;
-      for(const item of story.slices){
-        const visible=all||words.every(w=>item.search.includes(w));
-        item.line.hidden=!visible;
-        if(visible)matches++;
+      const missing=words.filter(w=>!name.includes(w));
+      const all=!missing.length;
+      const matches=all?null:story.slices.filter(item=>missing.every(w=>item.search.includes(w)));
+      const hidden=!all&&!matches.length;
+      if(story.node.hidden!==hidden)story.node.hidden=hidden;
+      if(hidden)continue;
+      shown++;
+      const count=all?story.slices.length:matches.length;
+      if(count!==story.shown){
+        story.node.style.setProperty('--slices',String(count));
+        story.shown=count;
       }
-      story.node.hidden=!all&&!matches;
-      if(!story.node.hidden)shown++;
-      const folded=(value?searchClosed:closed).has(story.id);
-      story.body.hidden=folded;
-      story.toggle.setAttribute('aria-expanded',String(!folded));
-      setIcon(story.toggle.firstChild,folded?'right':'down');
+      if(!all||story.filtered){
+        const selected=matches&&new Set(matches);
+        for(const item of story.slices){
+          const hide=!all&&!selected.has(item);
+          if(item.line.hidden!==hide)item.line.hidden=hide;
+        }
+        story.filtered=!all;
+      }
+      fold(story);
     }
     text($('total'),value?shown+' / '+groups.length:String(groups.length));
     $('storyEmpty').hidden=!!shown&&!failed;
@@ -540,13 +612,16 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const group=row.owner,index=group.slices.indexOf(row);
     text($('readingStory'),group.title);
     $('readingStory').title=group.title;
-    jump.replaceChildren(...groups.filter(g=>g.slices.length).map(g=>{
-      const section=el('optgroup');
-      section.label=g.title;
-      section.append(...g.slices.map((s,n)=>option(s.id,(n+1)+'. '+s.title)));
-      return section;
-    }));
-    jump.value=row.id;
+    if(jumpDirty){
+      jump.replaceChildren(...groups.filter(g=>g.slices.length).map(g=>{
+        const section=el('optgroup');
+        section.label=g.title;
+        section.append(...g.slices.map((s,n)=>option(s.id,(n+1)+'. '+s.title)));
+        return section;
+      }));
+      jumpDirty=false;
+    }
+    if(jump.value!==row.id)jump.value=row.id;
     jump.title=group.title+' · '+row.title+'\nSwitch slices or stories';
     text($('sliceKind').firstElementChild,row.tip?'Commit':'Live worktree');
     $('sliceKind').dataset.type=row.tip?'commit':'live';
@@ -565,8 +640,9 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }
     if('reviewed' in summary&&row.reviewed!==!!summary.reviewed){
       row.reviewed=!!summary.reviewed;
-      stamp=null;
-      draw();
+      row.owner.stamp=null;
+      describeSlice(row,row.owner.slices.indexOf(row));
+      progress(row.owner);
     }
     reviewState(row);
   }

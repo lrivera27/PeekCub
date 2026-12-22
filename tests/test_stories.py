@@ -461,6 +461,198 @@ class StoryTests(DashboardCase):
             self.assertNotEqual(self.stories.get(first)[0]["tip"], self.head)
             browser.close()
 
+    def test_unchanged_story_polls_still_observe_other_connections_and_current_counts(self):
+        live = self.add(name="Initial title")
+        with running(self.app) as app:
+            def poll(version="", mode="1"):
+                status, body = fetch(app, "stories", **{"X-PeekCub-Delta": mode, "X-PeekCub-Version": version})
+                self.assertEqual(status, 200)
+                return body
+
+            first = poll()
+            self.assertEqual(first["stories"], self.stories.list())
+            quiet = poll(first["version"], "2")
+            self.assertIsNone(quiet["stories"])
+            self.assertNotIn("counts", quiet)
+            self.assertEqual(quiet["version"], first["version"])
+
+            self.cli("rename", live, "Updated by CLI")
+            external = poll(first["version"])
+            self.assertNotEqual(external["version"], first["version"])
+            self.assertEqual(external["stories"][0]["slices"][0]["title"], "Updated by CLI")
+            self.stories.edit("rename", live, "Updated here")
+            local = poll(external["version"])
+            self.assertNotEqual(local["version"], external["version"])
+            self.assertEqual(local["stories"][0]["slices"][0]["title"], "Updated here")
+
+            row, = app.list_trees(compact=True)
+            self.file("math.py", "changed file\n")
+            app.current(row["id"], False)
+            with patch("local_watch.ChangeHint.unchanged", return_value=True):
+                update = poll(local["version"])
+                self.assertIsNone(update["stories"])
+                self.assertEqual(update["counts"][live]["count"], 1)
+            with patch("local_watch.ChangeHint.unchanged", return_value=False):
+                self.assertEqual(poll(local["version"])["counts"], {})
+            self.cli("remove", live)
+            changed = poll(local["version"])
+            self.assertEqual(changed["stories"][0]["slices"], [])
+            self.assertEqual(changed["counts"], {})
+            self.assertEqual(fetch(app, "stories")[1], self.stories.list())
+
+    def test_linked_worktree_saves_commits_and_repinning_update_the_same_story(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        draft = self.home.parent / "draft"
+        self.git("worktree", "add", "-q", "-b", "draft", str(draft))
+        source = draft / "math.py"
+        source.write_bytes(b"first draft\n")
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page(reduced_motion="no-preference")
+            page.set_default_timeout(10000)
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find(".worktreeEntry:visible").filter(has_text="draft").locator(".addToStory").click()
+            find("#storyName").fill("Linked review")
+            find("#sliceLabel").fill("Live edits")
+            find("#saveSlice").click()
+            expect(find(".sliceStats")).to_contain_text("1 file")
+            find(".appendSlice").click()
+            find("#useCommit").click()
+            find("#sliceLabel").fill("Checkpoint")
+            find("#saveSlice").click()
+            expect(find(".sliceCount")).to_have_text(["1 file", "3 files"])
+            group, = json.loads(self.cli("list", "--json"))
+            live, pin = group["slices"]
+            self.assertEqual((live["branch"], live["baseline"], pin["tip"]), ("draft", self.head, self.head))
+
+            # The other process refreshes metadata while the user is on a
+            # commit button. Keep both focus and the already counted row.
+            target = find(".sliceSource .endCommit")
+            target.focus()
+            original = target.element_handle()
+            self.cli("rename", live["id"], "Revised draft")
+            expect(find(".sliceTitle").first).to_have_text("Revised draft", timeout=9500)
+            self.assertTrue(original.evaluate("button=>button.isConnected && button===document.activeElement"))
+            (draft / "second.txt").write_bytes(b"also new\n")
+            expect(find(".sliceCount")).to_have_text(["2 files", "3 files"], timeout=10000)
+            find(".sliceOpen").first.click()
+            expect(find(".reader")).to_contain_text("first draft")
+            find("#reviewSlice").click()
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
+            source.write_bytes(b"other draft\n")
+            expect(find(".reader")).to_contain_text("other draft", timeout=10000)
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "false")
+            self.git("-C", str(draft), "add", "-A")
+            self.git("-C", str(draft), "commit", "-qm", "Save draft")
+            newer = self.git("-C", str(draft), "rev-parse", "HEAD").decode().strip()
+            find("#backHome").click()
+            find("#refresh").click()
+            expect(find(".sliceCount")).to_have_text(["2 files", "3 files"], timeout=9500)
+
+            target.click()
+            find("#editBase").select_option(self.head)
+            find("#editCommit").select_option(newer)
+            find("#saveStoryEdit").click()
+            expect(target).to_have_text(newer[:8])
+            expect(find(".sliceCount")).to_have_text(["2 files", "2 files"])
+            find(".sliceOpen").last.click()
+            expect(find(".reader")).to_contain_text("other draft")
+            source.write_bytes(b"only in the live slice\n")
+            jump = find("#storyJump option").last.element_handle()
+            find("#prevSlice").click()
+            expect(find(".reader")).to_contain_text("only in the live slice", timeout=10000)
+            find("#nextSlice").click()
+            expect(find(".reader")).to_contain_text("other draft")
+            self.assertTrue(jump.evaluate("option=>option.isConnected"))
+            page.reload()
+            expect(find("#meta .endCommit")).to_have_text(newer[:10])
+            saved, = json.loads(self.cli("list", "--json"))
+            self.assertEqual([item["id"] for item in saved["slices"]], [live["id"], pin["id"]])
+            self.assertEqual([item["baseline"] for item in saved["slices"]], [self.head, self.head])
+            self.assertEqual(saved["slices"][1]["tip"], newer)
+            self.assertFalse(saved["slices"][0]["reviewed"])
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_a_delayed_count_cannot_replace_the_edited_comparison(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        pin = self.add(commit="HEAD")
+        root = self.git("rev-parse", "HEAD^").decode().strip()
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.set_default_timeout(8000)
+            held = []
+            page.route("**/api/stories/counts", held.append, times=1)
+            with page.expect_request("**/api/stories/counts"):
+                page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find(".sliceSource .endCommit").click()
+            find("#editBase").select_option(value="")
+            find("#editCommit").select_option(root)
+            find("#saveStoryEdit").click()
+            expect(find(".sliceSource .endCommit")).to_have_text(root[:8])
+            expect(find(".sliceSource .startCommit")).to_have_text("Empty tree")
+            page.evaluate("""()=>{
+              window.counts=[];
+              const stats=document.querySelector('.sliceStats');
+              new MutationObserver(()=>counts.push(stats.textContent)).observe(stats,{childList:true});
+            }""")
+            held[0].fulfill(json={pin: dict(state="changed", count=77, added=80, removed=4)})
+            expect(find(".sliceCount")).to_have_text("3 files")
+            expect(find(".sliceStats .removed")).to_have_text("−0")
+            self.assertFalse(any("77 files" in entry for entry in page.evaluate("counts")))
+            self.assertEqual(self.stories.get(pin)[0]["tip"], root)
+            browser.close()
+
+    def test_story_changes_preserve_focus_and_filtering_across_reorders(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.add(name="Latest", commit="HEAD")
+        self.add(name="Root", commit="HEAD^")
+        self.add(name="Current")
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.set_default_timeout(9000)
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            rows = find(".sliceOpen")
+            expect(rows).to_have_text(["Latest", "Root", "Current"])
+            original = rows.last.element_handle()
+            find(".editSlice").first.click()
+            find("#slicePosition").select_option("3")
+            find("#saveStoryEdit").click()
+            expect(rows).to_have_text(["Root", "Current", "Latest"])
+            expect(rows.last).to_be_focused()
+            expect(find(".sliceNumber")).to_have_text(["01", "02", "03"])
+            self.assertTrue(original.evaluate("button=>button.isConnected"))
+            find(".editStory").click()
+            find("#editStoryTitle").fill("Shipping")
+            find("#saveStoryEdit").click()
+            expect(find(".storyTitle")).to_have_text("Shipping")
+            expect(find(".appendSlice")).to_have_attribute("aria-label", "Add slice to Shipping")
+            search = find("#searchReviews")
+            search.fill("Shipping Current")
+            expect(find(".sliceOpen:visible")).to_have_text("Current")
+            search.press("Escape")
+            expect(find(".sliceOpen:visible")).to_have_count(3)
+            self.assertTrue(original.evaluate("button=>button.isConnected"))
+            rows.first.click()
+            expect(find("#storyJump option")).to_have_text(["1. Root", "2. Current", "3. Latest"])
+            find("#backHome").click()
+            find(".storyTitle").click()
+            expect(rows.first).to_be_hidden()
+            search.fill("Latest")
+            expect(find(".sliceOpen:visible")).to_have_text("Latest")
+            search.press("Escape")
+            expect(rows.first).to_be_hidden()
+            browser.close()
+
     def test_browser_cli_and_worktree_review_round_trip(self):
         expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "a live edit\n")

@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hmac
 from http.server import BaseHTTPRequestHandler
-from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -320,12 +319,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
             return {}
         return {key: counts[key] for key, ref in refs.items() if targets.get(key) == ref}
 
-    def story_index(self):
-        groups, targets = self.stories.index()
+    def story_index(self, known="", *, counts=True):
+        groups, targets, version = self.stories.index(known)
+        if not counts:
+            return dict(stories=groups, version=version)
         ready = self.prepared_counts(targets)
         # No Git scans here. Reuse at most one screenful of already counted
         # worktrees; everything else is requested when the row is visible.
-        for key, ref in islice(targets.items(), 24):
+        for key, ref in targets.items():
             if ref["tip"]:
                 continue
             try:
@@ -334,7 +335,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     ready[key] = data
             except (ReviewError, OSError, ValueError, KeyError, TypeError):
                 continue  # The ordinary single-slice request will report the reason.
-        return dict(stories=groups, counts=ready)
+        return dict(stories=groups, counts=ready, version=version)
 
     @contextmanager
     def pin_slot(self):
@@ -391,7 +392,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
                         or current["version"] != version):
                     raise ReviewError("The review changed or is incomplete. Refresh the slice before marking it.")
             self.stories.edit(action, data.get("id"), data.get("value"))
-        return dict(stories=self.stories.list(), result=result)
+        groups, _, version = self.stories.index()
+        return dict(stories=groups, result=result, version=version)
 
     def page(self, collection, key, scope, page):
         # Resolve a version in a fresh, authenticated comparison. Never accept
@@ -670,8 +672,10 @@ class Request(BaseHTTPRequestHandler):
             if self.path == "/api/stories" or (self.command == "POST" and
                                                 self.path in ("/api/stories/counts", "/api/stories/prepare")):
                 if self.command == "GET":
-                    if self.headers.get("X-PeekCub-Delta") == "1":
-                        return self.reply(200, server.story_index())
+                    mode = self.headers.get("X-PeekCub-Delta")
+                    if mode in ("1", "2"):
+                        known = self.headers.get("X-PeekCub-Version", "")
+                        return self.reply(200, server.story_index(known, counts=mode == "1"))
                     return self.reply(200, server.stories.list())
                 length = self.headers.get("Content-Length", "")
                 if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
