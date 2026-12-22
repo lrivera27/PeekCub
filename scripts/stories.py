@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sys
 from threading import Lock
 import unicodedata
 
@@ -520,7 +521,7 @@ class StoryReader:
 
 class StorySummaries:
     """Read list counts independently of the open diff. Keep only a screenful of watches."""
-    capacity = 24
+    capacity = LIST_COUNTS
 
     def __init__(self, store, notifications, hints, live_count):
         self.store = store
@@ -536,6 +537,25 @@ class StorySummaries:
                 watch.close()
             self.recent.clear()
 
+    def retain(self, memo):
+        # Split one input budget among the live slices. Keep validated flags,
+        # small path inventories and counts, never patches or file contents.
+        result = {key: memo[key] for key in ("config", "excludes", "autocrlf", "filters") if key in memo}
+        budget = MAX_INPUT // self.capacity
+        counts = memo.get("numstat")
+        if counts and len(counts[1]) <= budget:
+            result["numstat"] = counts
+            budget -= len(counts[1])
+        paths = memo.get("paths")
+        if paths and not paths[3]:
+            names = paths[2]
+            if sys.getsizeof(names) + sum(map(sys.getsizeof, names)) <= budget:
+                result["paths"] = paths
+        index = memo.get("index")
+        if index and not index[2]:
+            result["index"] = index
+        return result
+
     def open_hints(self, item, ref):
         """Reuse counts from either list. The patch reader checks every path and hunk."""
         hints = self.hints(ref, opening=True)
@@ -545,9 +565,14 @@ class StorySummaries:
             entry = self.recent.get(item)
             if not entry:
                 return hints
-            watch, _, _, counts = entry
-            if counts and counts[0] == ref["baseline"] and watch.unchanged():
-                hints["numstat"] = counts
+            watch, saved, _, retained = entry
+            if not retained or saved[0] != ref:
+                return hints
+            if "paths" not in hints:
+                hints = retained.copy()
+                hints.pop("numstat", None)
+            if "numstat" in retained and watch.unchanged():
+                hints["numstat"] = retained["numstat"]
         return hints
 
     def cached(self, item, ref):
@@ -557,7 +582,7 @@ class StorySummaries:
             if not entry:
                 return None
             watch, saved, summary, _ = entry
-            if not summary or saved != (ref["baseline"], None):
+            if not summary or saved != (ref, None):
                 return None
         saved_checkout(ref)
         # Checkout validation can overlap a save, eviction or another read.
@@ -587,9 +612,9 @@ class StorySummaries:
                 fresh = self.notifications.submit(ChangeHint, ref).result()
                 self.recent[item] = fresh, None, None, None
             self.recent.move_to_end(item)
-            watch, saved, summary, _ = self.recent[item]
+            watch, saved, summary, retained = self.recent[item]
             dirty = self.notifications.submit(watch.changed).result()
-            if not force and not dirty and summary and saved == (ref["baseline"], reviewed):
+            if not force and not dirty and summary and saved == (ref, reviewed):
                 return summary
             # Only publish if a newer read or eviction hasn't replaced this entry.
             reading = watch, None, None, None
@@ -598,6 +623,11 @@ class StorySummaries:
         # Git runs outside the watch lock. A reviewed slice still needs its
         # patch fingerprint because an edit can preserve all the line counts.
         memo = self.hints(ref, force=force)
+        if not force and retained and saved[0] == ref and "paths" not in memo:
+            # A save invalidates totals. The path and empty-index hints have
+            # independent base, index and expiry checks in LiveRepo.
+            memo = retained.copy()
+            memo.pop("numstat", None)
         data = scan(ref, verify=bool(reviewed), memo=memo)
         if data["state"] == "unavailable":
             if reviewed:
@@ -608,11 +638,8 @@ class StorySummaries:
             reviewed = None
         summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped", "blocked")}
         summary["reviewed"] = bool(reviewed)
-        # Bound the combined per-path counts to one input budget. No source or patches.
-        counts = memo.get("numstat")
-        if counts and len(counts[1]) > MAX_INPUT // self.capacity:
-            counts = None
+        retained = self.retain(memo)
         with self.lock:
             if self.recent.get(item) is reading:
-                self.recent[item] = watch, (ref["baseline"], reviewed), summary, counts
+                self.recent[item] = watch, (ref, reviewed), summary, retained
         return summary

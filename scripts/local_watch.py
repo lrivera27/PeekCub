@@ -102,18 +102,27 @@ def prepare_directories(root, common):
         visit(heads)
     except (OSError, ReviewError):
         pass
-    try:
-        local_directory(root)
-        # Bound the optional work even in a large flat checkout. No descent
-        # into children, and no file contents or directory names retained.
-        with os.scandir(root) as entries:
-            for entry in islice(entries, 32):
-                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
-                    continue
-                if not link(entry.stat(follow_symlinks=False)):
-                    visit(entry.path)
-    except (OSError, ReviewError):
-        pass
+
+    def folders(parent):
+        try:
+            local_directory(parent)
+            with os.scandir(parent) as entries:
+                for entry in islice(entries, 32):
+                    if entry.name.casefold() == ".git" or not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if not link(entry.stat(follow_symlinks=False)):
+                        yield Path(entry.path)
+        except (OSError, ReviewError):
+            return
+
+    # Fresh linked checkouts can also signal an untouched folder under
+    # src/. Spend the same 32 directory handles across the first two levels.
+    top = list(folders(root))
+    for folder in top:
+        visit(folder)
+    nested = (child for folder in top for child in folders(folder))
+    for folder in islice(nested, 32 - len(top)):
+        visit(folder)
 
 
 def notifications(data):
