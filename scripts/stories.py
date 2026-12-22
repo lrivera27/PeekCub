@@ -34,13 +34,46 @@ def checkout_at(folder):
     raise ReviewError("Run in a local checkout or use --worktree with its path.")
 
 
-def recent_commits(checkout):
+def recent_commits(checkout, tip=None):
     repo = LiveRepo(checkout)
+    # Pinned slices can belong to a branch without a remaining worktree.
+    revisions = ["HEAD", "--branches", repo.resolve_commit(tip)] if tip else ["HEAD"]
     raw = repo.read("log", "-30", "--first-parent", "--no-show-signature", "--no-notes",
-                    "-z", "--format=%H%x00%s", "HEAD", "--")
+                    "-z", "--format=%H%x00%s", *revisions, "--")
     parts = raw.split(b"\0")
     return [dict(oid=oid.decode("ascii"), subject=subject.decode("utf8", "replace")[:240])
             for oid, subject in zip(parts[::2], parts[1::2])]
+
+
+def saved_checkout(ref):
+    checkout = Checkout.locate(Path(ref["root"]))
+    require(checkout.identity() == ref["identity"] and str(checkout.store) == ref["store"],
+            "The original checkout has been replaced.")
+    return checkout
+
+
+def target_key(ref, automatic=False):
+    if ref["tip"]:
+        endpoints = [ref["baseline"], ref["tip"]]
+    else:
+        endpoints = [ref["branch"], None if automatic else ref["baseline"]]
+    return digest(json.dumps([os.path.normcase(ref["root"]), ref["identity"], *endpoints]))
+
+
+def matching_slice(db, story, ref, key, exclude=""):
+    # A live slice added without --base keeps its identity across commits.
+    # An explicit base can also describe that exact same comparison.
+    def find(target):
+        return db.execute("SELECT id, source FROM slices WHERE story=? AND target_key=? AND id<>?",
+                          (story, target, exclude)).fetchone()
+
+    match = find(key)
+    if match or ref["tip"]:
+        return match
+    automatic = target_key(ref, automatic=True)
+    other = find(automatic if key != automatic else target_key(ref))
+    if other and json.loads(other["source"])["baseline"] == ref["baseline"]:
+        return other
 
 
 def reference(checkout, commit=None, base=None, displayed=None):
@@ -79,13 +112,11 @@ def reference(checkout, commit=None, base=None, displayed=None):
                 repo.read("merge-base", "--is-ancestor", start, head)
             except ReviewError as exc:
                 raise ReviewError("A live slice must start at HEAD or one of its ancestors.") from exc
-    require(repo.head() == head and repo.branch() == branch, "Worktree changed while adding. Try again.")
+    require(repo.head() == head and repo.branch() == branch, "Worktree changed while saving. Try again.")
     identity = checkout.identity()
     item = dict(root=str(checkout.root), store=str(checkout.store), identity=identity, branch=branch,
                 baseline=start, tip=end, initial=initial, project=folder.name, group=project_id(checkout.common))
-    key = [os.path.normcase(checkout.root), identity, start, end] if end else [
-        os.path.normcase(checkout.root), identity, branch, start if base else None]
-    return item, digest(json.dumps(key)), " ".join(default.split())[:120]
+    return item, target_key(item, automatic=base is None), " ".join(default.split())[:120]
 
 
 class StoryStore:
@@ -157,6 +188,12 @@ class StoryStore:
             if row is not None:
                 return json.loads(row["source"]), row["reviewed"]
 
+    def commits(self, item):
+        row = self.get(item)
+        require(row, "This slice no longer exists.")
+        ref, _ = row
+        return recent_commits(saved_checkout(ref), ref["tip"])
+
     def add(self, checkout, *, title=None, story=None, name=None, commit=None, base=None, displayed=None):
         require(all(v is None or isinstance(v, str) for v in (title, story, name, commit, base)),
                 "Use text for story names, labels and revisions.")
@@ -174,17 +211,59 @@ class StoryStore:
                     story = secrets.token_hex(8)
                     db.execute("INSERT INTO stories VALUES (?,?,?)", (story, title, title.casefold()))
             require(db.execute("SELECT 1 FROM stories WHERE id=?", (story,)).fetchone(), "Story no longer exists.")
-            previous = db.execute("SELECT id FROM slices WHERE story=? AND target_key=?", (story, key)).fetchone()
+            previous = matching_slice(db, story, ref, key)
             if previous:
-                return dict(story=story, id=previous[0], added=False)
+                return dict(story=story, id=previous["id"], added=False)
             position = db.execute("SELECT COALESCE(MAX(position),0)+1 FROM slices WHERE story=?", (story,)).fetchone()[0]
             item = secrets.token_hex(8)
             db.execute("INSERT INTO slices (id,story,position,title,source,target_key) VALUES (?,?,?,?,?,?)",
                        (item, story, position, name, json.dumps(ref), key))
             return dict(story=story, id=item, added=True)
 
+    def prepare_comparison(self, item, comparison):
+        require(isinstance(comparison, dict) and comparison.keys() == {"base", "commit", "original"},
+                "Choose a starting and ending revision.")
+        row = self.get(item)
+        require(row, "This slice no longer exists.")
+        previous, _ = row
+        require(comparison["original"] == [previous["baseline"], previous["tip"]],
+                "This comparison changed. Reopen the slice and try again.")
+        base, commit = comparison["base"], comparison["commit"]
+        if previous["tip"]:
+            require(isinstance(commit, str), "Choose an ending commit for this pinned slice.")
+        else:
+            require(commit is None and isinstance(base, str), "Choose a starting commit for this live slice.")
+        checkout = saved_checkout(previous)
+        updated, key, _ = reference(checkout, commit, base, displayed={"branch": previous["branch"]})
+        require(updated["identity"] == previous["identity"], "The original checkout has been replaced.")
+        # The branch recorded when pinning may be different from the main checkout's branch.
+        updated["branch"] = previous["branch"]
+        return previous, updated, key
+
+    def save_comparison(self, db, item, comparison):
+        previous, updated, key = comparison
+        current = db.execute("SELECT story, source, target_key FROM slices WHERE id=?", (item,)).fetchone()
+        require(current and json.loads(current["source"]) == previous,
+                "This comparison changed. Reopen the slice and try again.")
+        if updated == previous:
+            return
+        if not updated["tip"] and current["target_key"] == target_key(previous, automatic=True):
+            key = current["target_key"]
+        duplicate = matching_slice(db, current["story"], updated, key, exclude=item)
+        require(not duplicate, "This story already contains that comparison.")
+        db.execute("UPDATE slices SET source=?, target_key=?, reviewed=NULL WHERE id=?",
+                   (json.dumps(updated), key, item))
+
     def edit(self, action, item, value=None):
         require(isinstance(item, str) and re.fullmatch("[a-f0-9]{16}", item), "Choose an existing story or slice.")
+        # Resolve Git names outside the write transaction. Check the saved source
+        # again before committing the comparison, name and order together.
+        comparison = None
+        if action == "edit-slice":
+            require(isinstance(value, dict) and value and value.keys() <= {"title", "position", "comparison"},
+                    "Choose a slice name, position or comparison.")
+            if "comparison" in value:
+                comparison = self.prepare_comparison(item, value["comparison"])
         with self.transaction(True) as db:
             if action == "rename-story":
                 title = label(value)
@@ -202,11 +281,15 @@ class StoryStore:
                         "Review a diff before marking this slice.")
                 result = db.execute("UPDATE slices SET reviewed=? WHERE id=?", (value, item))
             elif action in ("move", "edit-slice"):
-                # Renaming and moving in one dialog is a single atomic edit.
+                if comparison:
+                    self.save_comparison(db, item, comparison)
                 if action == "edit-slice":
-                    require(isinstance(value, dict), "Choose a slice title and position.")
-                    db.execute("UPDATE slices SET title=? WHERE id=?", (label(value.get("title")), item))
-                    value = value.get("position")
+                    if "title" in value:
+                        result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value["title"]), item))
+                        require(result.rowcount, "This slice no longer exists.")
+                    if "position" not in value:
+                        return
+                    value = value["position"]
                 ids = [r[0] for r in db.execute(
                     "SELECT id FROM slices WHERE story=(SELECT story FROM slices WHERE id=?) ORDER BY position", (item,))]
                 require(item in ids and type(value) is int and 1 <= value <= len(ids), "Choose a valid slice position.")
@@ -230,13 +313,13 @@ class StoryReader:
         self.notifications = notifications
         self.checks = checks
         self.lock = Lock()
-        self.item = self.watch = self.summary = None
+        self.item = self.source = self.watch = self.summary = None
         self.memo = {}
 
     def close(self):
         if self.watch:
             self.watch.close()
-        self.item = self.watch = self.summary = None
+        self.item = self.source = self.watch = self.summary = None
         self.memo = {}
 
     def view(self, item, known=None, force=False, scope="saved", *, partial=False):
@@ -247,11 +330,12 @@ class StoryReader:
                 return None
             ref, reviewed = row
             require(not ref["tip"] or scope == "saved", "Pinned commits have no live index.")
-            if item != self.item:
+            if item != self.item or ref != self.source:
                 self.close()
                 if not ref["tip"]:
                     self.watch = self.notifications.submit(ChangeHint, ref).result()
                 self.item = item
+                self.source = ref
             cached = self.summary
             changes = set()
             if self.watch:
@@ -312,7 +396,7 @@ class StorySummaries:
             self.recent.move_to_end(item)
             watch, saved, summary = self.recent[item]
             dirty = self.notifications.submit(watch.changed).result()
-            if not force and not dirty and summary and saved == reviewed:
+            if not force and not dirty and summary and saved == (ref["baseline"], reviewed):
                 return summary
             # An edit can change the content without changing line counts. Check
             # the patch fingerprint only for reviewed slices, never read the base
@@ -328,5 +412,5 @@ class StorySummaries:
                 reviewed = None
             summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped", "blocked")}
             summary["reviewed"] = bool(reviewed)
-            self.recent[item] = watch, reviewed, summary
+            self.recent[item] = watch, (ref["baseline"], reviewed), summary
             return summary

@@ -72,7 +72,9 @@ Choose **Add to story** on a worktree row, or **Stories → New story**. Give th
 
 For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. Use **Base to index** and **Unstaged** to inspect the two steps in a live slice. Return to **All changes** to mark the slice reviewed. **Slice reviewed** records progress across restarts and clears when the live comparison changes, including a restage or a change to binary content. **Viewed** applies to one file during this session.
 
-Use the pencil beside a slice to rename, reorder or remove it. Choose **Edit** on the story heading to rename or delete the story. Removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
+Click a commit hash in **Stories** or in an open slice to change the comparison. Choose a recent commit or **Other local revision…** to enter a hash, branch, tag or revision such as `HEAD~1`. For a live slice, change the starting commit. For a pinned slice, change either end or choose **First parent of ending commit** to review one commit. **Save** updates the same slice and clears its reviewed mark if the comparison changed.
+
+The pencil beside a slice also lets you rename, reorder or remove it. Choose **Edit** on the story heading to rename or delete the story. Editing or removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
 
 ### Optional commands and `peekcub` skill
 

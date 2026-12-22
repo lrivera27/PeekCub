@@ -86,8 +86,11 @@ Follow a story
   to cover several commits. All revisions must be available locally.
 
   Open any slice to read the full diff. Shift+Left and Shift+Right move
-  through a story. The selector jumps between stories. Use the pencil
-  beside a slice to rename, reorder or remove it. Git stays intact.
+  through a story. The selector jumps between stories. Click a commit hash
+  in the list or diff to change the start of a live slice or either end of
+  a pinned slice. Pick a recent commit or use Other local revision to enter
+  a hash, branch, tag or HEAD~1. Save updates the slice in place.
+  Use the pencil to edit, reorder or remove a slice. Git stays intact.
   Use Base to index and Unstaged for a live slice. Return to All changes
   to mark the slice reviewed. The mark clears when the comparison changes.
 

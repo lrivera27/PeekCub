@@ -44,6 +44,106 @@ class StoryTests(DashboardCase):
     def add(self, **options):
         return self.stories.add(self.tree, title="Checkout", **options)["id"]
 
+    def edit_range(self, item, base, commit=None, **changes):
+        ref, _ = self.stories.get(item)
+        comparison = dict(base=base, commit=commit, original=[ref["baseline"], ref["tip"]])
+        value = dict(title="Updated", position=1, comparison=comparison)
+        value.update(changes)
+        self.stories.edit("edit-slice", item, value)
+
+    def test_changing_a_live_base_refreshes_cached_counts_and_review_without_a_save(self):
+        item = self.add()
+        self.assertEqual(self.summary(item)["count"], 0)
+        before = self.view(item)
+        self.assertEqual(before["state"], "clean")
+        self.edit_range(item, "HEAD~1")
+        self.assertEqual(self.summary(item)["count"], 3)
+        after = self.view(item, before["version"])
+        self.assertEqual(materialize(after["model"])["new text.txt"], ([], [MARKUP]))
+        self.stories.edit("review", item, after["version"])
+        self.edit_range(item, "HEAD^")
+        self.assertTrue(self.view(item, after["version"])["reviewed"])
+        self.edit_range(item, "HEAD")
+        self.assertIsNone(self.stories.get(item)[1])
+        self.assertEqual(self.view(item, after["version"])["state"], "clean")
+
+    def test_edited_live_range_keeps_tracking_and_cannot_duplicate_another_base(self):
+        live = self.add()
+        older = self.add(base="HEAD^")
+        with self.assertRaisesRegex(ReviewError, "already contains"):
+            self.edit_range(older, "HEAD")
+        with self.assertRaisesRegex(ReviewError, "already contains"):
+            self.edit_range(live, "HEAD^")
+        self.stories.edit("remove", older)
+        self.edit_range(live, "HEAD^")
+        self.assertEqual(self.add(base="HEAD^"), live)
+        self.file("math.py", "next change\n")
+        self.commit("Next")
+        self.assertEqual(self.add(), live)
+        self.assertEqual(self.stories.get(live)[0]["baseline"], self.git("rev-parse", "HEAD~2").decode().strip())
+
+    def test_live_edit_checks_the_original_branch_and_ancestry(self):
+        item = self.add()
+        self.git("switch", "-qc", "other")
+        self.file("math.py", "separate change\n")
+        self.commit("Unrelated")
+        with self.assertRaisesRegex(ReviewError, "branch changed"):
+            self.edit_range(item, "HEAD~1")
+        self.git("switch", "-q", "-")
+        with self.assertRaisesRegex(ReviewError, "ancestors"):
+            self.edit_range(item, "other")
+        self.assertEqual(self.stories.get(item)[0]["baseline"], self.head)
+
+    def test_comparison_only_edit_preserves_concurrent_rename_and_move(self):
+        item = self.add(commit="HEAD")
+        other = self.add()
+        ref, _ = self.stories.get(item)
+        comparison = dict(base=None, commit="HEAD^", original=[ref["baseline"], ref["tip"]])
+        self.stories.edit("edit-slice", item, dict(title="New name", position=2))
+        self.stories.edit("edit-slice", item, dict(comparison=comparison))
+        first, second = self.stories.list()[0]["slices"]
+        self.assertEqual((first["id"], second["id"], second["title"]), (other, item, "New name"))
+        self.assertTrue(second["initial"])
+        with self.assertRaisesRegex(ReviewError, "comparison changed"):
+            self.stories.edit("edit-slice", item, dict(comparison=comparison))
+
+    def test_changing_pinned_endpoints_keeps_the_slice_and_replaces_its_old_target(self):
+        live = self.add()
+        item = self.add(commit="HEAD")
+        before = self.view(item)
+        self.stories.edit("review", item, before["version"])
+        self.file("math.py", "third version\n")
+        self.commit("Third")
+        self.edit_range(item, "HEAD~2", "HEAD")
+        updated, other = self.stories.list()[0]["slices"]
+        self.assertEqual((updated["id"], updated["title"], other["id"]), (item, "Updated", live))
+        self.assertFalse(updated["reviewed"])
+        self.assertEqual(self.add(base="HEAD~2", commit="HEAD"), item)
+        self.assertNotEqual(self.add(commit=self.head), item)
+        after = self.view(item, before["version"])
+        self.assertEqual(materialize(after["model"])["math.py"][1], ["third version"])
+        self.edit_range(item, None, "HEAD~2")
+        self.assertEqual(self.view(item, after["version"])["model"]["labels"][0], "Empty tree")
+
+    def test_invalid_duplicate_and_stale_edits_leave_the_whole_slice_unchanged(self):
+        self.add(commit="HEAD~1")
+        item = self.add(commit="HEAD")
+        self.stories.edit("review", item, self.view(item)["version"])
+        original = self.stories.list()
+        for base, commit in [("missing", "HEAD"), (None, "HEAD~1"), ("HEAD", "HEAD"),
+                             ("HEAD^", None), ([], "HEAD"), ("HEAD", "-x")]:
+            with self.subTest(base=base, commit=commit), self.assertRaises(ReviewError):
+                self.edit_range(item, base, commit)
+            self.assertEqual(self.stories.list(), original)
+        self.file("math.py", "third version\n")
+        self.commit("Third")
+        with self.assertRaises(ReviewError):
+            self.edit_range(item, self.head, "HEAD", position=0)
+        with self.assertRaises(ReviewError):
+            self.edit_range(item, self.head, "HEAD", comparison=dict(base=self.head, commit="HEAD",
+                                                                    original=[self.head, "HEAD"]))
+        self.assertEqual(self.stories.list(), original)
+
     def test_work_committed_during_selection_is_included_and_branch_is_checked(self):
         branch = self.git("branch", "--show-current").decode().strip()
         displayed = dict(head=self.head, branch=branch)
@@ -206,6 +306,10 @@ class StoryTests(DashboardCase):
             item = value["result"]["id"]
             self.assertEqual(value["stories"][0]["slices"][0]["title"], MARKUP)
             self.assertNotIn("root", value["stories"][0]["slices"][0])
+            self.assertEqual(fetch(app, "stories/commits/" + item)[1][0]["oid"], self.head)
+            self.assertEqual(fetch(app, "stories/commits/" + item, token="wrong")[0], 403)
+            comparison = dict(base="HEAD^", commit=None, original=[self.head, None], root=str(self.repo))
+            self.assertEqual(post(app, dict(action="edit-slice", id=item, value=dict(comparison=comparison)))[0], 400)
             self.assertEqual(post(app, dict(action="move", id=item, value=True))[0], 400)
             path = "stories/" + item
             self.assertEqual(fetch(app, path)[1]["state"], "clean")
@@ -247,6 +351,90 @@ class StoryTests(DashboardCase):
         self.assertEqual(json.loads(self.cli("list", "--json")), self.stories.list())
         self.cli("remove", live["id"])
         self.assertEqual(self.stories.list()[0]["slices"][0]["id"], pin["id"])
+
+    def test_browser_can_choose_a_base_when_adding_a_slice_and_cancel_an_edit(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        root = self.git("rev-parse", "HEAD^").decode().strip()
+        self.file("math.py", "new amount\n")
+        self.commit("Third")
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page(viewport={"width": 360, "height": 720})
+            page.set_default_timeout(8000)
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find("#browseStories").click()
+            find("#newStory").click()
+            find("#storyName").fill("Checkout")
+            find("#useCommit").click()
+            find("#baseChoice summary").click()
+            find("#baseSelect").select_option(root)
+            find("#saveSlice").click()
+            expect(find(".sliceSource")).to_contain_text(root[:8])
+            find(".sliceOpen").press("Tab")
+            expect(find(".startCommit").first).to_be_focused()
+            page.keyboard.press("Enter")
+            find("#editBase").select_option(self.head)
+            page.keyboard.press("Escape")
+            expect(find(".sliceSource")).to_contain_text(root[:8])
+            find(".sliceSource .endCommit").click()
+            expect(find("#editCommit")).to_be_focused()
+            expect(find("#editBase")).to_have_value(root)
+            self.assertEqual(self.stories.list()[0]["slices"][0]["baseline"], root)
+            browser.close()
+
+    def test_browser_changes_commits_from_story_list_and_open_diff(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        root = self.git("rev-parse", "HEAD^").decode().strip()
+        self.file("math.py", "new amount\n")
+        self.commit("Third")
+        pin = self.add(name="Amounts", commit="HEAD")
+        live = self.add(name="Draft")
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.set_default_timeout(8000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find("#browseStories").click()
+            find(".sliceSource").first.get_by_role("button", name="Change starting commit").click()
+            expect(find("#editBase")).to_be_focused()
+            expect(find("#editBase")).to_have_value(self.head)
+            find("#editBase").select_option(root)
+            find("#saveStoryEdit").click()
+            expect(find(".sliceStats").first).to_contain_text("3 files")
+            find(".sliceOpen").first.click()
+            expect(find("#meta")).to_contain_text(root[:10])
+            find("#reviewSlice").click()
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
+            find("#meta").get_by_role("button", name="Change ending commit").click()
+            expect(find("#editCommit")).to_be_focused()
+            find("#editCommit").select_option(root)
+            find("#saveStoryEdit").click()
+            expect(find("#editStoryError")).to_contain_text("different commits")
+            find("#editCommit").select_option(self.head)
+            find("#saveStoryEdit").click()
+            expect(find("#meta")).to_contain_text(self.head[:10])
+            expect(find("#liveBranch")).to_contain_text(self.head[:10])
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "false")
+            expect(find("#storyJump")).to_have_value(pin)
+            find("#nextSlice").click()
+            expect(find("#storyJump")).to_have_value(live)
+            expect(find("#waitingPanel")).to_contain_text("No changes")
+            find("#sliceKind").click()
+            expect(find("#editCommit")).to_be_hidden()
+            find("#editBase").select_option("other")
+            find("#editBaseRevision").fill("HEAD~1")
+            find("#saveStoryEdit").click()
+            expect(find(".reader")).to_contain_text("new amount")
+            expect(find("#meta")).to_contain_text(self.head[:10])
+            page.reload()
+            expect(find("#storyJump")).to_have_value(live)
+            expect(find("#meta")).to_contain_text(self.head[:10])
+            self.assertEqual(errors, [])
+            browser.close()
 
     def test_browser_cli_and_worktree_review_round_trip(self):
         expect, sync_playwright, binary = self.browser_tools()

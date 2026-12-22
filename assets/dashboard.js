@@ -354,7 +354,9 @@
     text($('liveName'),row.project);
     $('liveName').title=row.location;
     if($('liveBranch').textContent!==row.label){
-      $('liveBranch').replaceChildren(icon(row.tip?'commit':'branch'),el('span','',row.label));
+      const label=el('span');
+      label.append(stories.revision(1,row.label));
+      $('liveBranch').replaceChildren(icon(row.tip?'commit':'branch'),label);
       $('liveBranch').title=row.label;
       document.title=row.label+' · PeekCub';
     }
@@ -908,7 +910,7 @@
       openRepo.hidden=$('openKey').hidden=!folderDialog;
       $('treeSort').value=settings.sort;
       theme(settings.theme||'dark');
-      Diff.settings(settings,savePreference,readPage);
+      Diff.settings(settings,savePreference,readPage,stories.revision);
     }catch{preferenceWarning()}
     if(stopped)return;
     hideClean.disabled=$('treeSort').disabled=false;

@@ -11,7 +11,7 @@ const Diff=(()=>{
   const filterFolders=new Set();
   let matches=[],selectedSide=1,listOpen=true,split=false,grouped=true,resizeFrame=0;
   let search=null,hit=null,sensitive=false,searchTimer,changedRows=[],positionsBeforeSearch=null;
-  let nextPref=()=>{},loadPage,pagePosition=null,wrap=false,measureFrame=0;
+  let nextPref=()=>{},loadPage,revision,pagePosition=null,wrap=false,measureFrame=0;
   // Measurements belong to a single immutable file in the active snapshot.
   // Losing a correction above the viewport moves a restored position by a
   // whole wrapped line. Weak keys release the offsets with the file.
@@ -444,10 +444,14 @@ const Diff=(()=>{
   function labels(){
     return [snapshot.labels[0],now()?.target||snapshot.labels[1]];
   }
+  function revisionLabel(side,tag='span'){
+    const node=el(tag),caption=labels()[side];
+    node.append(revision?.(side,caption)??caption);
+    return node;
+  }
   function updateMeta(){
     const meta=$('meta');
-    const [before,after]=labels();
-    meta.replaceChildren(icon('commit'),el('code','',before),icon('arrow'),el('span','',after));
+    meta.replaceChildren(icon('commit'),revisionLabel(0,'code'),icon('arrow'),revisionLabel(1));
     if(!now())return;
     const badges={M:'Modified',A:'Added',D:'Deleted',T:'Type changed'};
     const badge=el('span','fileKind',badges[now().kind]||'Changed');
@@ -514,7 +518,7 @@ const Diff=(()=>{
     for(const side of sides){
       if(paired){
         const label=el('div',side?'after':'before');
-        label.append(el('b','',side?'After':'Before'),el('span','',labels()[side]));
+        label.append(el('b','',side?'After':'Before'),revisionLabel(side));
         $('sideNames').append(label);
       }
       readers.push(createReader(side));
@@ -989,9 +993,10 @@ const Diff=(()=>{
     if(k==='escape'&&listOpen&&compact.matches){e.preventDefault();toggleList(false);return}
     if(action&&(layout||!['home','end','pageup','pagedown'].includes(k))){e.preventDefault();action()}
   }
-  function settings(options,save,readPage){
+  function settings(options,save,readPage,renderRevision){
     nextPref=save;
     loadPage=readPage;
+    revision=renderRevision;
     split=options.layout==='split';
     wrap=options.wrap==='on';
   }
