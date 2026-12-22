@@ -11,6 +11,7 @@ from unittest.mock import patch
 from test_dashboard import DashboardCase
 from test_portable import fetch, running
 from test_stories import post
+from stories import reference
 from dashboard import Dashboard
 import diff_data
 import graph
@@ -445,6 +446,47 @@ class StoryLoadTests(DashboardCase):
             last.scroll_into_view_if_needed()
             expect(counts.last).to_contain_text("3 files")
             browser.close()
+
+    def test_keyboard_and_filter_reach_distant_commit_controls_before_scrolling(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        # Reuse one real commit across different stories without repeatedly
+        # resolving the same Git revision during setup.
+        with patch("stories.reference", return_value=reference(self.tree, "HEAD")):
+            for number in range(40):
+                self.stories.add(self.tree, title=f"Story {number}", commit="HEAD", name=f"Change-{number}")
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport=dict(width=1100, height=600))
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(app.origin + "/#" + app.token)
+                find = page.locator
+                rows = find(".sliceLine")
+                expect(rows).to_have_count(40)
+                expect(rows.first.locator(".sliceCount")).to_have_text("3 files")
+                rows.first.locator(".sliceOpen").press("End")
+                expect(rows.last.locator(".sliceOpen")).to_be_focused()
+                page.keyboard.press("Tab")
+                expect(rows.last.locator(".startCommit")).to_be_focused()
+                expect(rows.last.locator(".sliceCount")).to_have_text("3 files")
+                page.keyboard.press("Tab")
+                page.keyboard.press("Enter")
+                expect(find("#editCommit")).to_be_focused()
+                page.keyboard.press("Escape")
+                rows.last.locator(".sliceOpen").press("Home")
+                expect(rows.first.locator(".sliceOpen")).to_be_focused()
+                find("#searchReviews").fill("Change-8")
+                match = find(".sliceLine:visible")
+                expect(match.locator(".sliceTitle")).to_have_text("Change-8")
+                expect(match.locator(".sliceCount")).to_have_text("3 files")
+                match.locator(".endCommit").click()
+                expect(find("#editCommit")).to_be_focused()
+                page.keyboard.press("Escape")
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
 
     def test_slice_counts_and_commit_buttons_remain_visible_in_a_narrow_window(self):
         expect, sync_playwright, binary = self.browser_tools()

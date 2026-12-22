@@ -28,6 +28,16 @@ function storyView({request,rows,open,active,visit,showList,home}){
   // Only request counts for visible slices. Opening a diff never waits on this queue.
   const visible=new Set(),pending=new Map(),counting=new Set();
   let reading=false;
+  // Keep every title and its tab stop in document order. Build the extra
+  // controls just ahead of scrolling, or synchronously on keyboard focus.
+  // Only the viewport observer below is allowed to request counts.
+  const approaching=new IntersectionObserver(entries=>{
+    for(const entry of entries){
+      if(!entry.isIntersecting)continue;
+      const row=items.get(entry.target.dataset.key);
+      if(row?.line===entry.target)showDetails(row);
+    }
+  },{rootMargin:'640px 0px'});
   const observer=new IntersectionObserver(entries=>{
     for(const entry of entries){
       const row=items.get(entry.target.dataset.key);
@@ -39,8 +49,8 @@ function storyView({request,rows,open,active,visit,showList,home}){
   });
   function paintSummary(row){
     const data=row.summary,node=row.stats;
-    if(!data)return;
-    const key=[data.state,data.count,data.blocked,data.reason,data.added,data.removed].join('|');
+    if(!data||!node)return;
+    const key=[data.state,data.count,data.blocked,data.skipped,data.reason,data.added,data.removed].join('|');
     if(node.dataset.summary===key)return;
     node.dataset.summary=key;
     const paused=data.state==='unavailable';
@@ -151,9 +161,10 @@ function storyView({request,rows,open,active,visit,showList,home}){
     text(button.firstChild,item.title);
     button.setAttribute('aria-label','Open slice '+(index+1)+', '+item.title+', '+item.project+', '+source+(item.reviewed?', reviewed':''));
     button.title=item.title+'\n'+item.project+' · '+source;
+    item.line.classList.toggle('reviewed',item.reviewed);
+    if(!item.edit)return;
     item.edit.title='Edit slice '+item.title;
     item.edit.setAttribute('aria-label',item.edit.title);
-    item.line.classList.toggle('reviewed',item.reviewed);
     item.badge.textContent=number;
     item.done.replaceChildren();
     item.done.title=item.reviewed?'Reviewed':'';
@@ -164,32 +175,46 @@ function storyView({request,rows,open,active,visit,showList,home}){
   }
   function sliceRow(item){
     const line=el('div','sliceLine'),body=el('div','sliceBody'),button=el('button','sliceOpen');
-    const main=el('span','sliceMain'),meta=el('span','sliceMeta');
-    const flag=el('span','sourceFlag',item.tip?'Commit':'Live');
+    const main=el('span','sliceMain');
     line.dataset.key=item.id;
+    button.append(el('span','sliceTitle'));
+    main.append(button);
+    body.append(main);
+    line.append(body);
+    item.line=line;
+    item.node=button;
+    button.onclick=()=>open(item);
+    button.onfocus=()=>showDetails(item);
+    items.set(item.id,item);
+    approaching.observe(line);
+  }
+  function showDetails(item){
+    if(item.edit)return;
+    const {line,node:button}=item,body=line.firstChild;
+    approaching.unobserve(line);
+    button.onfocus=null;
+    const meta=el('span','sliceMeta'),flag=el('span','sourceFlag',item.tip?'Commit':'Live');
     flag.dataset.type=item.tip?'commit':'live';
     const source=el('span','sliceSource');
     if(!item.tip)source.append(el('span','sliceBranch',(item.branch||'Detached HEAD')+' · from'));
     source.append(commitButton(item,0,item.initial?'Empty tree':item.baseline.slice(0,8)));
     if(item.tip)source.append(' → ',commitButton(item,1,item.tip.slice(0,8)));
     meta.append(el('strong','',item.project),icon(item.tip?'commit':'branch'),source);
-    button.append(el('span','sliceTitle'));
-    main.append(button,meta);
-    item.line=line;
-    item.node=button;
+    button.parentElement.append(meta);
     item.stats=el('span','sliceStats');
     item.stats.id='sliceStats-'+item.id;
     button.setAttribute('aria-describedby',item.stats.id);
-    button.onclick=()=>open(item);
     item.badge=el('span','sliceNumber');
     item.done=el('span','sliceDone');
-    body.append(item.badge,main,item.stats,item.done,flag,icon('right'));
+    body.prepend(item.badge);
+    body.append(item.stats,item.done,flag,icon('right'));
     item.edit=action('edit','Edit slice',()=>editItem(item));
     item.edit.setAttribute('aria-haspopup','dialog');
     item.edit.classList.add('editSlice');
-    line.append(body,item.edit);
+    line.append(item.edit);
+    describeSlice(item,item.owner.slices.indexOf(item));
+    paintSummary(item);
     observer.observe(line);
-    items.set(item.id,item);
   }
   function fold(story){
     const folded=(query?searchClosed:closed).has(story.id);
@@ -225,6 +250,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     fold(story);
   }
   function detach(row){
+    approaching.unobserve(row.line);
     observer.unobserve(row.line);
     visible.delete(row);
     pending.delete(row);
@@ -343,7 +369,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     if(query!==value)searchClosed.clear();
     query=value;
     if($('stories').hidden)return;
-    let shown=0;
+    let shown=0,remaining=24;
     const words=value.toLowerCase().trim().split(/\s+/);
     for(const story of groups){
       const name=story.title.toLowerCase();
@@ -368,6 +394,11 @@ function storyView({request,rows,open,active,visit,showList,home}){
         story.filtered=!all;
       }
       fold(story);
+      if(!story.body.hidden&&remaining>0){
+        const rows=matches||story.slices;
+        for(let i=0;i<Math.min(remaining,rows.length);i++)showDetails(rows[i]);
+        remaining-=rows.length;
+      }
     }
     text($('total'),value?shown+' / '+groups.length:String(groups.length));
     $('storyEmpty').hidden=!!shown&&!failed;
