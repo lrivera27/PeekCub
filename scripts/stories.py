@@ -398,9 +398,14 @@ class StoryStore:
             self.apply_edit(db, action, item, value, comparison)
             if not owner:
                 return
-            title = db.execute("SELECT title FROM stories WHERE id=?", (owner,)).fetchone()["title"]
-            rows = db.execute("SELECT * FROM slices WHERE story=? ORDER BY position", (owner,))
-            slices = [public_slice(row, json.loads(row["source"])) for row in rows]
+            if action in ("rename", "review") or (action == "edit-slice" and "position" not in value):
+                row = db.execute("SELECT * FROM slices WHERE id=?", (item,)).fetchone()
+                update = dict(slice=public_slice(row, json.loads(row["source"])))
+            else:
+                title = db.execute("SELECT title FROM stories WHERE id=?", (owner,)).fetchone()["title"]
+                rows = db.execute("SELECT * FROM slices WHERE story=? ORDER BY position", (owner,))
+                slices = [public_slice(row, json.loads(row["source"])) for row in rows]
+                update = dict(story=dict(id=owner, title=title, slices=slices))
             stamp = revision(db)
 
         # Publish the new token only after the write commits. If a different
@@ -411,7 +416,7 @@ class StoryStore:
             self.version = secrets.token_hex(16)
             self.revision = stamp
             self.targets = None
-            return dict(story=dict(id=owner, title=title, slices=slices), version=self.version)
+            return dict(update, version=self.version)
 
     def apply_edit(self, db, action, item, value, comparison):
         if action == "rename-story":
