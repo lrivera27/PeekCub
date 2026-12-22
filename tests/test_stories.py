@@ -127,6 +127,32 @@ class StoryTests(DashboardCase):
         self.edit_range(item, None, "HEAD~2")
         self.assertEqual(self.view(item, after["version"])["model"]["labels"][0], "Empty tree")
 
+    def test_picked_commit_ids_require_real_commits_and_current_config(self):
+        self.app.list_trees(compact=True)
+        start = self.git("rev-parse", "HEAD^").decode().strip()
+        tree = self.git("rev-parse", "HEAD^{tree}").decode().strip()
+        pin = self.add(commit=self.head, base=start)
+        self.assertEqual(self.stories.list()[0]["slices"][0]["title"], "Change")
+        self.assertEqual(self.stories.commits(pin)[0]["oid"], self.head)
+        original = self.stories.list()
+        missing = "f" * len(self.head)
+        for base, end in [(start, tree), (tree, self.head), (missing, self.head), (start, missing)]:
+            with self.subTest(base=base, end=end), self.assertRaises(ReviewError):
+                self.edit_range(pin, base, end)
+            self.assertEqual(self.stories.list(), original)
+
+        self.git("tag", "-a", "initial", "-m", "First checkpoint", start)
+        tag = self.git("rev-parse", "initial").decode().strip()
+        self.edit_range(pin, self.head, tag)
+        ref, _ = self.stories.get(pin)
+        self.assertEqual((ref["baseline"], ref["tip"]), (self.head, start))
+        self.git("config", "filter.local.clean", "unsupported")
+        with self.assertRaises(ReviewError):
+            self.stories.commits(pin)
+        with self.assertRaises(ReviewError):
+            self.edit_range(pin, start, self.head)
+        self.assertEqual(self.stories.get(pin)[0], ref)
+
     def test_invalid_duplicate_and_stale_edits_leave_the_whole_slice_unchanged(self):
         self.add(commit="HEAD~1")
         item = self.add(commit="HEAD")

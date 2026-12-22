@@ -13,7 +13,7 @@ from live_git import Checkout, LiveRepo, pinned, scan
 from local_watch import ChangeHint
 from local_git import MAX_INPUT, ReviewError, local_directory
 from snapshot import require
-from worktrees import digest, project_id
+from worktrees import digest, project_id, worktree_id
 
 LIST_COUNTS = 24
 ORDERED_SLICES = """SELECT slices.* FROM slices JOIN stories ON stories.id=slices.story
@@ -60,10 +60,17 @@ def checkout_at(folder):
     raise ReviewError("Run in a local checkout or use --worktree with its path.")
 
 
-def recent_commits(checkout, tip=None):
-    repo = LiveRepo(checkout)
+def full_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value)
+
+
+def recent_commits(checkout, tip=None, *, memo=None):
+    repo = LiveRepo(checkout, memo=memo)
     # Pinned slices can belong to a branch without a remaining worktree.
-    revisions = ["HEAD", "--branches", repo.resolve_commit(tip)] if tip else ["HEAD"]
+    revisions = ["HEAD"]
+    if tip:
+        pinned = tip + "^{commit}" if full_id(tip) else repo.resolve_commit(tip)
+        revisions.extend(("--branches", pinned))
     raw = repo.read("log", "-30", "--first-parent", "--no-show-signature", "--no-notes",
                     "-z", "--format=%H%x00%s", *revisions, "--")
     parts = raw.split(b"\0")
@@ -114,20 +121,38 @@ def matching_slice(db, story, ref, key, exclude=""):
         return match(alias, target_key(alias, automatic=automatic))
 
 
-def reference(checkout, commit=None, base=None, displayed=None):
-    """Resolve moving names once. Live slices retain their starting point across commits."""
-    repo = LiveRepo(checkout)
-    folder = checkout.common.parent
-    branch = repo.branch()
+def endpoints(repo, base, commit):
+    # The picker sends full object IDs. Ask Git to verify their types and
+    # resolve HEAD in one process. Anything ambiguous uses the single-revision
+    # reader, including names, tags and incomplete or missing objects.
+    selected = [value for value in (base, commit) if value is not None]
+    if selected and all(map(full_id, selected)):
+        objects = [value + "^{commit}" for value in selected]
+        raw = repo.read("rev-parse", "--revs-only", "--end-of-options", "HEAD^{commit}", *objects)
+        resolved = raw.decode("ascii").splitlines()
+        if resolved[1:] == selected and full_id(resolved[0]):
+            return resolved[0], base, commit
+
     head = repo.head()
     start = repo.resolve_commit(base) if base is not None else None
+    end = repo.resolve_commit(commit) if commit is not None else None
+    return head, start, end
+
+
+def reference(checkout, commit=None, base=None, displayed=None, *, memo=None, need_title=True):
+    """Resolve moving names once. Live slices retain their starting point across commits."""
+    repo = LiveRepo(checkout, memo=memo)
+    folder = checkout.common.parent
+    branch = repo.branch()
+    head, start, end = endpoints(repo, base, commit)
     initial = False
-    if commit is not None:
-        end = repo.resolve_commit(commit)
+    if end is not None:
         if not start:
             start, initial = repo.comparison_base(end)
-        subject = repo.read("log", "-1", "--no-notes", "--no-show-signature", "--format=%s", end, "--")
-        default = subject.decode("utf8", "replace").strip() or end[:10]
+        default = end[:10]
+        if need_title:
+            subject = repo.read("log", "-1", "--no-notes", "--no-show-signature", "--format=%s", end, "--")
+            default = subject.decode("utf8", "replace").strip() or default
         # A pinned comparison survives removal of a temporary linked worktree.
         checkout = Checkout.locate(folder)
         require(start != end, "Choose different commits for the start and end.")
@@ -150,7 +175,8 @@ def reference(checkout, commit=None, base=None, displayed=None):
                 repo.read("merge-base", "--is-ancestor", start, head)
             except ReviewError as exc:
                 raise ReviewError("A live slice must start at HEAD or one of its ancestors.") from exc
-    require(repo.head() == head and repo.branch() == branch, "Worktree changed while saving. Try again.")
+    if not repo.same_head(branch, head):
+        require(repo.head() == head and repo.branch() == branch, "Worktree changed while saving. Try again.")
     identity = checkout.identity()
     item = dict(root=str(checkout.root), store=str(checkout.store), identity=identity, branch=branch,
                 baseline=start, tip=end, initial=initial, project=folder.name, group=project_id(checkout.common))
@@ -160,8 +186,9 @@ def reference(checkout, commit=None, base=None, displayed=None):
 class StoryStore:
     """One atomic transaction per edit. Separate CLI and app processes can safely share the file."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, config=None):
         self.path = path
+        self.config = config
         self.lock = Lock()
         self.db = None
         self.revision = None
@@ -267,11 +294,18 @@ class StoryStore:
             rows = db.execute(f"SELECT id, source FROM slices WHERE id IN ({params})", items)
             return {row["id"]: json.loads(row["source"]) for row in rows}
 
+    def config_hint(self, checkout):
+        # LiveRepo checks the current configuration bytes before using
+        # discovery's copy of the validation flags.
+        if self.config:
+            return self.config(worktree_id(checkout.root, checkout.identity()))
+
     def commits(self, item):
         row = self.get(item)
         require(row, "This slice no longer exists.")
         ref, _ = row
-        return recent_commits(saved_checkout(ref), ref["tip"])
+        checkout = saved_checkout(ref)
+        return recent_commits(checkout, ref["tip"], memo=self.config_hint(checkout))
 
     def add(self, checkout, *, title=None, story=None, name=None, commit=None, base=None, displayed=None):
         require(all(v is None or isinstance(v, str) for v in (title, story, name, commit, base)),
@@ -279,7 +313,8 @@ class StoryStore:
         require(bool(title) != bool(story), "Select a story or enter a new story name.")
         if title:
             title = label(title)
-        ref, key, default = reference(checkout, commit, base, displayed)
+        ref, key, default = reference(checkout, commit, base, displayed, memo=self.config_hint(checkout),
+                                      need_title=not name)
         name = label(name or default)
         with self.transaction(True) as db:
             if title:
@@ -313,7 +348,8 @@ class StoryStore:
         else:
             require(commit is None and isinstance(base, str), "Choose a starting commit for this live slice.")
         checkout = saved_checkout(previous)
-        updated, key, _ = reference(checkout, commit, base, displayed={"branch": previous["branch"]})
+        updated, key, _ = reference(checkout, commit, base, displayed={"branch": previous["branch"]},
+                                    memo=self.config_hint(checkout), need_title=False)
         if updated["identity"] != previous["identity"]:
             require(checkout.alternate_identity(updated["identity"]) == previous["identity"],
                     "The original checkout has been replaced.")
