@@ -69,6 +69,34 @@ In a separate profile the previous eight-live path launched Git 56 times after t
 
 With eight live slices, the clickable list itself appeared in 25.6 and 31.4 ms after the worktrees were ready. On direct startup it appeared in 253.4 and 79.4 ms. A new checkout, a different starting commit, pending changes, expired notifications or a reviewed live slice can require additional checks. Direct startup still needs Git to inspect files. The browser frame interval matters when comparing times near 20 ms.
 
+## Story edits, live saves and frame timing
+
+Run `interactions.py` on Windows with Git, Playwright and a local Chromium browser. Both inputs accept a checkout or a portable archive with editable Story commit points. Each pair uses a clean copy of the same disposable Story database. The order alternates, and motion stays enabled.
+
+~~~powershell
+$browser = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+python -B benchmarks/interactions.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --runs 7 > interactions.json
+~~~
+
+The default creates 2,001 real commits and 100 Stories of 20 consecutive comparisons. The first trial in each browser process can include extra rendering setup. Compare medians across pairs and inspect the ranges and individual samples in the JSON. Server startup and fixture creation are outside the timers.
+
+| Measurement | What is timed |
+| --- | --- |
+| `stories_ms`, `back_ms` | Selecting Stories or returning from the diff through the first animation frame with the correct first eight visible file and line counts |
+| `picker_ms`, `base_picker_ms` | Opening the ending or starting commit control until the dialog includes repository history |
+| `rename_ms`, `repin_ms` | Saving a title or moving the starting commit back one revision until the updated text and correct counts are visible |
+| `open_ms`, `next_ms` | Opening the repinned slice or stepping to the next one through the first frame with the expected file content |
+| `*_max_frame_ms` | Longest gap between browser callbacks during the action and its entrance animation |
+| `rename_bytes`, `repin_bytes` | Response body sizes for the two edits |
+
+The remaining checks use fresh viewer pages with no session to isolate browser work from Git, network and polling. They use the same viewer code as the interactive checks.
+
+* `render_ms` measures initial Story rendering. `render_edit_ms` and `clear_ms` are the median of five title updates from full public snapshots and five clears of an empty-result search. Timers include synchronous layout. Offscreen content can render later.
+* `scroll_p95_frame_ms` and `resize_p95_frame_ms` measure the 95th percentile interval over 64 frames of scrolling and 64 divider width changes in a wrapped split diff with 60,000 tab-indented lines. Both readers must stay aligned. `match_p95_frame_ms` measures 24 next-match steps. `match_ms` measures the median browser work per step including layout.
+* `other_file_ms` and `selected_file_ms` measure the mean time to apply 30 individual file updates in a review with 20,000 changed files. The viewer must preserve focus, update the totals, clear the right viewed mark and show the new text in both files.
+
+Use `--slices`, `--per-story`, `--lines` and `--files` to vary the workloads. Try `--per-story 2000` to put every comparison in one Story. Browser work, network response size and frame intervals are separate measurements. Frame intervals depend on the display or headless browser scheduler and do not measure physical display output.
+
 ## Live saves and discovery
 
 Run `live.py` from the updated checkout and change `--source` to compare two versions of PeekCub. The script creates temporary repositories, commits one distinct line per file and edits the requested number of files. It starts a private loopback server for those repositories only. Fixture setup, Git commits and cleanup are outside the timings.
