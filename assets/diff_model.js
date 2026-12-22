@@ -10,21 +10,22 @@ function testPath(path){
     /(?:Tests?|Specs?)\.(?:cs|vb|java|kt)$/.test(file);
 }
 
-function mergeDiff(snapshot,prior){
-  // An in-place save can replace a few entries in the exact previous
-  // inventory. Never treat that subset as the complete file list.
-  if(snapshot.partial){
-    if(!prior)throw Error('Missing inventory');
-    const updates=new Map(snapshot.diff.map(file=>[file.path,file]));
-    const diff=prior.diff.map(old=>{
-      const file=updates.get(old.path);
-      if(!file)return old;
-      updates.delete(old.path);
-      return mergeFile(file,old);
-    });
-    if(updates.size)throw Error('Unknown file update');
-    return {labels:snapshot.labels,diff};
+// An in-place save replaces a subset of the exact previous inventory.
+// Resolve every reference before changing the first file or its totals.
+function fileUpdates(snapshot,prior,inventory){
+  if(!prior)throw Error('Missing inventory');
+  const seen=new Set(),changes=[];
+  for(const update of snapshot.diff){
+    const slot=inventory.get(update.path);
+    if(!slot||seen.has(update.path))throw Error('Invalid file update');
+    seen.add(update.path);
+    const old=prior.diff[slot.index],file=mergeFile(update,old);
+    if(file!==old)changes.push({slot,old,file});
   }
+  return changes;
+}
+
+function mergeDiff(snapshot,prior){
   // Saves normally keep Git's path order. Only build a lookup if a path
   // moved, appeared or disappeared between snapshots.
   let files;

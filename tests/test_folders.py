@@ -62,6 +62,7 @@ class FolderTreeTests(DashboardCase):
                 expect(find("#fileName")).to_have_text("src/group49/item4999.js")
                 query.fill("")
                 find("#fileName").click()
+                focused = cursor.element_handle()
                 page.evaluate("""() => {
                   const diff=sample.diff.map(({path,version})=>({path,version,reuse:true}));
                   diff[0]={...sample.diff[0],version:'updated',added:2,
@@ -76,6 +77,7 @@ class FolderTreeTests(DashboardCase):
                               edits:[[1,1,[],['second update','extra line']]]};
                   Diff.load({labels:sample.labels,partial:true,diff:[edit]});
                 }""")
+                self.assertTrue(focused.evaluate("el=>el===document.activeElement"))
                 expect(cursor).to_be_focused()
                 expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
                 find("#fileNext").click()
@@ -98,6 +100,64 @@ class FolderTreeTests(DashboardCase):
                 expect(cursor).to_have_attribute("aria-label", "replacement.txt")
                 expect(cursor).to_be_in_viewport(ratio=1)
                 self.assertEqual(errors, [])
+            finally:
+                browser.close()
+
+    def test_partial_saves_update_filtered_files_and_reject_invalid_batches(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        with running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 720})
+                page.goto(server.origin)
+                find = page.locator
+                page.evaluate("""() => {
+                  const labels=['HEAD','Worktree'];
+                  window.file=(path,version,added=1)=>({path,version,added,kind:'A',removed:0,
+                    edits:[[1,1,[],Array.from({length:added},(_,i)=>version+' line '+i)]]});
+                  window.save=(...diff)=>Diff.load({labels,diff,partial:true});
+                  Diff.load({labels,diff:[file('tests/b.js','test'),file('src/a.js','first'),file('src/z.js','last')]});
+                }""")
+                find('[aria-label="tests/b.js"]').click()
+                find("#viewFlag").click()
+                find("#hideTests").check()
+                find("#groupFiles").click()
+                find("#fileQuery").fill("a.js")
+                find("#fileQuery").press("Enter")
+                find("#viewFlag").click()
+                find("#fileName").click()
+                selected = find('.fileItem[aria-current="true"]')
+                expect(selected).to_be_focused()
+                # Nothing from a rejected batch can leak into the inventory,
+                # including the good update preceding a bad reference.
+                invalid = page.evaluate("""() => [file('missing.js','new'),file('src/a.js','duplicate'),
+                    {path:'src/z.js',reuse:true,version:'stale'}]""")
+                for bad in invalid:
+                    rejected = page.evaluate("""bad => {
+                      try{save(file('src/a.js','wrong',10),bad)}
+                      catch{return true}
+                      return false;
+                    }""", bad)
+                    self.assertTrue(rejected)
+                page.evaluate("""() => save({path:'src/a.js',version:'first',reuse:true},
+                  file('tests/b.js','revised test',4),file('src/z.js','revised last',3))""")
+                expect(find("#overallStats .added")).to_have_text("+4")
+                expect(find("#viewCount")).to_have_text("1 of 2 viewed")
+                expect(find("#diffPanes")).to_contain_text("first line 0")
+                page.evaluate("""() => save({...file('src/a.js','revised first',2),target:'Index'})""")
+                expect(selected).to_be_focused()
+                expect(selected).to_have_attribute("aria-description", "Added, Staged, 2 additions, 0 deletions")
+                expect(selected.locator(".added")).to_have_text("+2")
+                expect(find("#viewCount")).to_have_text("0 of 2 viewed")
+                expect(find("#diffPanes")).to_contain_text("revised first line 1")
+                find("#fileQuery").fill("")
+                find("#hideTests").uncheck()
+                expect(find("#overallStats .added")).to_have_text("+9")
+                expect(find("#viewCount")).to_have_text("0 of 3 viewed")
+                find('[aria-label="tests/b.js"]').click()
+                expect(find("#diffPanes")).to_contain_text("revised test line 3")
+                find('[aria-label="src/z.js"]').click()
+                expect(find("#diffPanes")).to_contain_text("revised last line 2")
             finally:
                 browser.close()
 
