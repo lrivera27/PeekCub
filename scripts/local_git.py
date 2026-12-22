@@ -1,5 +1,7 @@
 """Read a worktree with local Git, bounded input and no checkout writes."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import filecmp
+from functools import lru_cache
 import os
 from hashlib import sha256
 from io import BytesIO
@@ -9,7 +11,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from threading import Timer
+from threading import Lock, Timer
 
 # Bound both text and line counts before expanding a patch into Python and DOM objects.
 MAX_INPUT = 32 * 1024 * 1024
@@ -76,6 +78,44 @@ def git_environment():
     return env
 
 
+_probe_lock = Lock()
+
+
+@lru_cache(maxsize=4)
+def git_exec_path(launcher):
+    raw = subprocess.check_output([launcher, "--exec-path"], cwd=launcher.parent, env=git_environment(),
+                                  stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return Path(raw.decode("utf8").strip())
+
+
+def windows_git(launcher, checkouts):
+    """Skip the extra launcher process only for a matching Git for Windows installation."""
+    home = launcher.parent.parent
+    if (launcher.name.lower() != "git.exe" or launcher.parent.name.lower() not in ("cmd", "bin") or
+            home.name.lower() != "git" or any(folder.is_relative_to(home) for folder in checkouts)):
+        return launcher
+    try:
+        with _probe_lock:
+            core = git_exec_path(launcher)
+        if not any(core == home / arch / "libexec" / "git-core" for arch in ("mingw64", "mingw32", "clangarm64")):
+            return launcher
+        # The bin copy can have hard-linked aliases. Run only the independent
+        # copy in Git's own reported directory, after comparing their bytes.
+        binary = core.parent.parent / "bin" / "git.exe"
+        candidate = core / "git.exe"
+        for path in (candidate, binary):
+            local_directory(path.parent)
+            entry = path.lstat()
+            if link(entry) or not stat.S_ISREG(entry.st_mode) or (path == candidate and entry.st_nlink != 1):
+                return launcher
+        if filecmp.cmp(candidate, binary, shallow=False):
+            return candidate
+    except (OSError, ValueError, ReviewError, subprocess.SubprocessError):
+        pass
+    return launcher
+
+
 class Repository:
     source_limit = 8_000_000
 
@@ -86,12 +126,12 @@ class Repository:
         self.lines_left = MAX_LINES
         self.metadata_left = MAX_INPUT
         self.options = []
-        self.git = shutil.which("git")
-        if not self.git or any(Path(self.git).resolve().is_relative_to(p)
-                               for p in (self.root, common.parent)):
+        installed = shutil.which("git")
+        launcher = Path(installed).resolve() if installed else None
+        checkouts = self.root, common.parent
+        if not launcher or any(launcher.is_relative_to(p) for p in checkouts):
             raise ReviewError("Use an installed Git outside the checkout.")
-        self.git = str(Path(self.git).resolve())
-        if os.name == "nt" and Path(self.git).suffix.lower() != ".exe":
+        if os.name == "nt" and launcher.suffix.lower() != ".exe":
             raise ReviewError("Use the installed Git executable.")
         for directory in {store, common}:
             for name in ("objects", "objects/info", "objects/pack", "refs", "HEAD", "config",
@@ -118,6 +158,7 @@ class Repository:
                 raise ReviewError("A checkout with Git config includes is unsupported.")
             if re.search(rb"(?im)^\s*(?:partialclone(?:filter)?|promisor)\b", config):
                 raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+        self.git = str(windows_git(launcher, checkouts) if os.name == "nt" else launcher)
         # Amortize config parsing across live refreshes. Recheck actual config bytes
         # every time and retain only validation flags, never config values or names.
         if memo is None:
@@ -168,19 +209,30 @@ class Repository:
                 if child.poll() is None:
                     child.kill()
 
+    def metadata(self, stream):
+        data = read_bounded(stream, self.metadata_left)
+        if len(data) > self.metadata_left:
+            raise ReviewError("Git returned more metadata than can be verified in one scan.")
+        self.metadata_left -= len(data)
+        return data
+
+    def read_together(self, **commands):
+        # Independent, read-only Git queries can start together. Each writes
+        # to its own bounded pipe. Drain in order against one shared budget
+        # and check every exit code before the caller sees any results.
+        with ExitStack() as stack:
+            outputs = {name: stack.enter_context(self.stream(*args)) for name, args in commands.items()}
+            return {name: self.metadata(stream) for name, stream in outputs.items()}
+
     def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False, content=False, index_file=None):
         # Filling the inline view must never consume the space needed to list
         # paths, read staged metadata, or verify HEAD at the end of a scan.
-        limit = self.remaining if content else self.metadata_left
         with self.stream(*args, stdin=stdin, objects_only=objects_only, index_file=index_file) as output:
-            data = read_bounded(output, limit)
             if not content:
-                if len(data) > limit:
-                    raise ReviewError("Git returned more metadata than can be verified in one scan.")
-                self.metadata_left -= len(data)
-                return data
+                return self.metadata(output)
+            data = read_bounded(output, self.remaining)
             lines = data.count(b"\n")
-            if len(data) > limit or lines > self.lines_left:
+            if len(data) > self.remaining or lines > self.lines_left:
                 raise ReviewLimit("This content needs a paged view.")
             self.remaining -= len(data)
             self.lines_left -= lines

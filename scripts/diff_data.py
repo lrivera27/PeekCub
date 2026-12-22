@@ -165,9 +165,10 @@ def large_counts(repo, base, args):
         _large_count.release()
 
 
-def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None):
+def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None, raw=None):
     args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
-    raw = large_counts(repo, tip, args) if memo is not None else None
+    if raw is None and memo is not None:
+        raw = large_counts(repo, tip, args)
     if raw is None:
         raw = repo.read(*args, objects_only=bool(end), index_file=index_file)
     result = numstat(raw.split(b"\0"))
@@ -229,9 +230,9 @@ def _tree_counts(repo, pairs, *options):
     return results
 
 
-def summary(repo, tip, binding, index, names, links, memo=None):
+def summary(repo, tip, binding, index, names, links, memo=None, raw=None):
     """Count changes without building a patch, decoding context or rendering source."""
-    counts = _counts(repo, tip, memo=memo)
+    counts = _counts(repo, tip, memo=memo, raw=raw)
     names = reconcile_untracked(repo, counts, index, names, count_only=True)
     counts.update((name, line_counts(change)) for name, change in links.items())
     blocked = sum(bool(change.get("blocked")) for change in links.values())
