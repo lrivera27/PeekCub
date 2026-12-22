@@ -154,7 +154,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
 .treeMeta{gap:10px;min-width:0;line-height:23px}
 .treeRepo{font:630 16px var(--ui);letter-spacing:-.2px;max-width:45%}
 .treeBranch{color:var(--sel-ink);background:var(--deep);font:13px/21px var(--mono);padding-inline:7px;border-radius:5px}
-.treeCommit{display:flex;gap:9px;align-items:center;justify-self:start;grid-area:2/1;min-width:0;min-height:31px;
+.treeCommit{display:flex;gap:9px;align-items:center;justify-self:stretch;grid-area:2/1;min-width:0;min-height:31px;
   padding:4px 8px;margin:0 var(--inset) 9px calc(var(--inset) + 48px);text-align:left;color:var(--info)}
 .treeCommit:hover,.treeCommit:focus-visible{background:var(--hover)}
 .treeCommit:hover .watchLabel,.treeCommit:focus-visible .watchLabel{color:var(--fg)}

@@ -75,7 +75,7 @@
     location.replace(address+'~'+(view||'')+'~'+(active?.graph||active?.commit?'':active?.id||''));
   });
   let folderDialog=false;
-  const stories=storyView({request,rows,open:openWorktree,active:()=>active,home,
+  const stories=storyView({request,rows,open:openWorktree,active:()=>active,visit:()=>current,home,
     showList:()=>browse('stories','open')});
   const commits=commitHistory({request,open:openWorktree,pin:(tree,commit)=>stories.add(tree,null,false,commit),
     canRead:()=>!active&&!stopped&&!document.hidden});

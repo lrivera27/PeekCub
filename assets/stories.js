@@ -2,7 +2,7 @@
 
 // One ordered list per story. The sidebar and full-file reader are shared
 // with ordinary worktrees; story navigation never copies or moves a checkout.
-function storyView({request,rows,open,active,showList,home}){
+function storyView({request,rows,open,active,visit,showList,home}){
   const list=$('storyList'),closed=new Set(),searchClosed=new Set(),items=new Map();
   const form=$('sliceForm'),dialog=$('sliceDialog'),tree=$('sliceTree'),choose=$('storySelect');
   const sourcesById=new Map();
@@ -370,9 +370,11 @@ function storyView({request,rows,open,active,showList,home}){
   }
   async function add(row=null,owner=null,newStory=false,preferred=null){
     if(!rows.size){notify('Open a local repository first');return}
+    const origin=visit(),selection=++commitLoad;
     await refresh();
+    // Opening another result or leaving the list cancels a pending picker.
+    if(visit()!==origin||selection!==commitLoad||dialog.open||active())return;
     if(failed){notify(failed);return}
-    if(dialog.open||active())return;
     if(row&&!rows.has(row.id)){notify('Worktree no longer available. Refresh the repository.');return}
     form.reset();
     pin=!!preferred;

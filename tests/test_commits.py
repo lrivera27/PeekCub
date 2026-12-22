@@ -279,6 +279,23 @@ class CommitNavigation(DashboardCase):
                 for element in ("#liveBar", "#appBar"):
                     self.assertTrue(self.find(element).evaluate("e=>e.scrollWidth<=e.clientWidth"), (width, element))
 
+    def test_long_latest_commit_keeps_worktree_actions_clickable(self):
+        self.git("commit", "-qm", "A long title for the working file " * 15)
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.find("#treesTab").click()
+        row = self.find(".worktreeEntry")
+        self.expect(row).to_be_visible()
+        for width in (320, 676, 820, 1280):
+            self.page.set_viewport_size({"width": width, "height": 800})
+            self.assertTrue(row.evaluate("e=>e.scrollWidth<=e.clientWidth"), width)
+        row.locator(".addToStory").click()
+        self.expect(self.find("#sliceDialog")).to_be_visible()
+        self.expect(self.find("#useLive")).to_have_attribute("aria-pressed", "true")
+        self.page.keyboard.press("Escape")
+        self.expect(self.find("#sliceDialog")).to_be_hidden()
+        row.locator(".treeCommit").click()
+        self.expect(self.find("#fileName")).to_contain_text("working.md")
+
     def test_unmerged_commit_keeps_its_title_and_id_when_the_picker_loads(self):
         side = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Side review").decode().strip()
         self.git("branch", "topic", side)
@@ -298,6 +315,20 @@ class CommitNavigation(DashboardCase):
         self.expect(self.find(".sliceOpen")).to_be_visible()
         self.assertEqual(self.app.stories.list()[0]["slices"][0]["tip"], side)
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.head)
+
+    def test_delayed_pin_does_not_open_over_another_view(self):
+        self.start()
+        held = []
+        self.page.route("**/api/stories", held.append, times=1)
+        with self.page.expect_request("**/api/stories"):
+            self.find(".pinCommit").first.click()
+        self.find("#treesTab").click()
+        with self.page.expect_response("**/api/stories") as response:
+            held[0].continue_()
+        response.value.finished()
+        self.find(".treeCommit").click()
+        self.expect(self.find("#sliceDialog")).to_be_hidden()
+        self.expect(self.find("#liveBranch")).to_contain_text("Change")
 
     def test_late_search_cannot_replace_results_and_refresh_picks_up_new_commits(self):
         requests = []
