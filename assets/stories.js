@@ -345,12 +345,12 @@ function storyView({request,rows,open,active,showList,home}){
     $('sliceLabel').placeholder=pin?'Use the commit title':row.label;
     text($('saveSlice'),choose.value?'Add slice':'Create story');
   }
-  async function commits(reset=false){
+  async function commits(reset=false,preferred=null){
     const id=tree.value,visit=++commitLoad,row=sourcesById.get(id);
     const end=$('commitSelect'),base=$('baseSelect');
     const automatic=pin?'First parent of the commit':'Current HEAD · '+row.oid.slice(0,8);
     function populate(history,reset){
-      revisions(end,history,reset?row.oid||'HEAD':end.value);
+      revisions(end,history,reset?preferred||row.oid||'HEAD':end.value);
       revisions(base,history,reset?'':base.value,automatic);
       source();
     }
@@ -364,13 +364,13 @@ function storyView({request,rows,open,active,showList,home}){
       populate(history,false);
     }catch{/* A typed local revision is still available. */}
   }
-  async function add(row=null,owner=null,newStory=false){
+  async function add(row=null,owner=null,newStory=false,preferred=null){
     if(!rows.size){notify('Open a local repository first');return}
     await refresh();
     if(failed){notify(failed);return}
     if(dialog.open||active())return;
     form.reset();
-    pin=false;
+    pin=!!preferred;
     $('baseChoice').open=false;
     $('sliceError').textContent='';
     const allowed=groups.length&&!newStory;
@@ -396,7 +396,7 @@ function storyView({request,rows,open,active,showList,home}){
     const selected=row||sameProject.find(r=>r.binding===last.branch)||sameProject[0];
     if(selected&&sourcesById.has(selected.id))tree.value=selected.id;
     text($('sliceDialogTitle'),allowed?'Add to story':'New story');
-    commits(true);
+    commits(true,preferred);
     dialog.showModal();
     (choose.value?row?choose:tree:$('storyName')).focus();
   }

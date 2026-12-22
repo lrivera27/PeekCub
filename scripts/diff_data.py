@@ -190,14 +190,24 @@ def commit_summaries(repo, records):
     """Compare explicit parents in one Git invocation, including empty comparisons."""
     # diff-tree --stdin remembers a substituted parent on the commit object.
     # Read roots before a backward range can assign them a temporary parent.
-    pairs = sorted(records.items(), key=lambda item: not item[1]["initial"])
+    ordered = sorted(records.items(), key=lambda item: not item[1]["initial"])
+    pairs = [(key, ref["tip"], None if ref["initial"] else ref["baseline"]) for key, ref in ordered]
+    return _tree_counts(repo, pairs)
+
+
+def first_parent_counts(repo, tips):
+    # Without an explicit merge mode diff-tree silently skips merge diffs.
+    return _tree_counts(repo, [(tip, tip, None) for tip in tips], "--diff-merges=first-parent")
+
+
+def _tree_counts(repo, pairs, *options):
     with tempfile.TemporaryFile() as requests:
-        for _, ref in pairs:
+        for _, tip, base in pairs:
             # A root has no parent commit. --root compares it to the empty tree.
-            parent = "" if ref["initial"] else " " + ref["baseline"]
-            requests.write((ref["tip"] + parent + "\n").encode("ascii"))
+            parent = " " + base if base else ""
+            requests.write((tip + parent + "\n").encode("ascii"))
         requests.seek(0)
-        raw = repo.read("diff-tree", "--stdin", "--always", "--root", "-r", *repo.diff_options(),
+        raw = repo.read("diff-tree", "--stdin", "--always", "--root", "-r", *options, *repo.diff_options(),
                         "--ignore-submodules=none", "--numstat", "-z", "--", objects_only=True, stdin=requests)
 
     # Every header is the requested commit ID followed by NUL. A file entry
@@ -205,8 +215,8 @@ def commit_summaries(repo, records):
     fields = raw.split(b"\0")
     results = {}
     pos = 0
-    for key, ref in pairs:
-        if pos >= len(fields) or fields[pos] != ref["tip"].encode("ascii"):
+    for key, tip, _ in pairs:
+        if pos >= len(fields) or fields[pos] != tip.encode("ascii"):
             raise ReviewError("Unexpected commit order in Git summary.")
         pos += 1
         start = pos

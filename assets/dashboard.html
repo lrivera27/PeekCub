@@ -27,6 +27,11 @@
     </select>
   </div>
   <div class="utilities">
+    <div id="resultSteps" hidden>
+      <button class="tool" id="previousResult" aria-label="Previous result" title="Previous result (Shift+↑)"><i data-icon="up"></i></button>
+      <span id="resultPosition"></span>
+      <button class="tool" id="nextResult" aria-label="Next result" title="Next result (Shift+↓)"><i data-icon="down"></i></button>
+    </div>
     <span id="status" role="status" data-state="checking">Connecting</span>
     <button id="updateBtn" class="tool" aria-label="PeekCub updates" aria-haspopup="dialog" title="PeekCub updates" hidden><i data-icon="update"></i><span>Update available</span></button>
     <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
@@ -60,6 +65,10 @@
           <span id="repoSummary" hidden></span>
         </div>
       </div>
+      <div id="repoViews" role="group" aria-label="Repository view" hidden>
+        <button id="commitsTab" aria-pressed="true"><i data-icon="commit"></i>Commits</button>
+        <button id="treesTab" aria-pressed="false"><i data-icon="branch"></i>Worktrees</button>
+      </div>
       <div class="treeControls">
         <label id="searchBox">
           <i data-icon="search"></i>
@@ -92,6 +101,10 @@
       </div>
     </section>
     <div id="repoList" aria-label="Repositories" hidden></div>
+    <div id="liveHeading" class="sectionHeading" hidden>
+      <h2>Uncommitted changes <span class="sectionCount" id="liveCount"></span></h2>
+      <span id="liveStatus" role="status"></span>
+    </div>
     <div class="watchTable" id="watchTable">
       <div id="tableHead" class="treeColumns"><span>Worktree &amp; latest commit</span><span>Changes</span><span id="dateCaption">Created</span><span>Actions</span></div>
       <div id="watchList"></div>
@@ -111,6 +124,20 @@
       <span><i data-icon="branch"></i><span id="legendText">Saved changes against HEAD</span></span>
       <span id="checked"></span>
     </div>
+    <section id="commits" aria-labelledby="commitHeading" hidden>
+      <div class="sectionHeading">
+        <h2 id="commitHeading">Recent commits <span class="sectionCount" id="commitCount"></span></h2>
+        <label class="sort commitFilter"><i data-icon="branch"></i>
+          <select id="commitBranch" aria-label="Commit history branch"><option value="">All branches</option></select>
+          <i data-icon="down"></i>
+        </label>
+      </div>
+      <div id="commitList"></div>
+      <div id="historyFooter">
+        <span id="commitStatus" role="status"></span>
+        <button id="moreCommits" type="button" hidden>Load older commits</button>
+      </div>
+    </section>
   </div>
 </main>
 <section id="graph" hidden aria-label="Git graph">
@@ -322,6 +349,7 @@
       <h3>Git graph &amp; stories</h3>
       <div><span>Resize focused divider</span><kbd>↑</kbd><kbd>↓</kbd></div>
       <div><span>Previous / next graph row</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
+      <div><span>Previous / next result in Commits</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
       <div><span>Previous / next slice</span><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></div>
     </section>
     <section>
