@@ -245,6 +245,8 @@ class StoryLoadTests(DashboardCase):
     def test_first_history_read_keeps_fresh_linked_counts_until_a_source_or_ref_write(self):
         (self.repo / "src" / "module").mkdir(parents=True)
         self.file("src/module/model.py", "initial\n")
+        (self.repo / "src" / "other").mkdir()
+        self.file("src/other/quiet.py", "untouched in the new checkout\n")
         self.commit("Nested file")
         other = self.home.parent / "draft"
         self.git("worktree", "add", "-q", "-b", "draft", str(other))
@@ -347,6 +349,39 @@ class StoryLoadTests(DashboardCase):
                         result = self.app.story_reader.view(key)
                         reuse.assert_called_once()
                     self.assertEqual(result, dict(scan(ref, detail=True), reviewed=False))
+
+    def test_direct_story_open_reuses_inventory_but_checks_new_index_and_live_paths(self):
+        key = self.add()
+        self.file("math.py", "direct save\n")
+        ref, _ = self.stories.get(key)
+        summary = self.app.story_summaries.read(key)
+        self.assertEqual(summary["count"], 1)
+        reader = self.app.story_reader
+        start = Repository.stream
+        calls = []
+
+        @contextmanager
+        def observe(repo, *args, **options):
+            calls.append(args)
+            with start(repo, *args, **options) as stream:
+                yield stream
+
+        with patch.object(Repository, "stream", observe):
+            first = reader.view(key)
+        self.assertEqual(first, dict(scan(ref, detail=True), reviewed=False))
+        self.assertFalse(any(cmd[0] == "ls-tree" or "--cached" in cmd for cmd in calls))
+        reader.close()
+        self.file("new.py", "added in the index\n")
+        self.git("add", "new.py")
+        self.file("new.py", "revised after staging\n")
+        with patch.object(ChangeHint, "unchanged", return_value=True):
+            updated = reader.view(key)
+        self.assertEqual(updated["staged"], 1)
+        self.assertEqual(updated, dict(scan(ref, detail=True), reviewed=False))
+        reader.close()
+        os.link(self.repo / "math.py", self.home.parent / "hardlink")
+        with self.assertRaisesRegex(ReviewError, "linked or unsafe"):
+            reader.view(key)
 
     def test_large_scan_preserves_git_order_and_retries_partial_or_overlapping_results(self):
         paths = []
