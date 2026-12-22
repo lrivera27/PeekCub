@@ -109,6 +109,8 @@ def standard_excludes(repo):
 
 
 class LiveRepo(Repository):
+    untracked_args = ("ls-files", "--others", "--exclude-standard", "-z")
+
     def __init__(self, checkout, memo=None):
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
         self.common = checkout.common
@@ -128,8 +130,9 @@ class LiveRepo(Repository):
         stamp = base, index_stamp
         cached = memo.get("paths")
         if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
-            tracked = self.read("ls-files", "--cached", "--stage", "-z")
-            prior = self.read("ls-tree", "-r", "-z", "--full-tree", "--name-only", base)
+            raw = self.read_together(tracked=("ls-files", "--cached", "--stage", "-z"),
+                                     prior=("ls-tree", "-r", "-z", "--full-tree", "--name-only", base))
+            tracked, prior = raw["tracked"], raw["prior"]
             require(tracked.count(b"\0")+prior.count(b"\0") <= 400_000, "Checkout is too large.")
             paths = set()
             gitlinks = {}
@@ -246,34 +249,45 @@ class LiveRepo(Repository):
             return self.head() == tip
         return b"\n" + tip.encode("ascii") + suffix in b"\n" + data
 
-    def index_changes(self, base):
+    def index_changes(self, base, raw=None):
         # Compare Git objects only. Read gitlinks without entering submodule worktrees.
-        args = self.diff_args(base, "--raw", "-z", staged=True)
-        raw = self.read(*args)
+        if raw is None:
+            raw = self.read(*self.diff_args(base, "--raw", "-z", staged=True))
         fields = raw.split(b"\0")
         return {name.decode("utf-8"): header[1:].decode("ascii").split()
                 for header, name in zip(fields[::2], fields[1::2])}
 
-    def index_status(self, base, index_stamp, memo):
+    def inventory(self, base, index_stamp, memo, scope, count_only):
+        # Only start worktree reads after guard_paths has checked every
+        # tracked parent. Large counts use their own bounded path groups.
         stamp = (base, index_stamp)
         require(self.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
         cached = memo.get("index")
-        if cached and cached[0] == stamp and time.monotonic() < cached[1]:
-            return cached[2]
-        table = self.index_changes(base)
-        memo["index"] = stamp, time.monotonic() + 60, table
-        return table
+        queries = {}
+        if scope != "staged":
+            queries["names"] = self.untracked_args
+        if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
+            queries["index"] = self.diff_args(base, "--raw", "-z", staged=True)
+        if count_only and self.recent_writes < diff_data.MIN_PARALLEL_PATHS:
+            queries["counts"] = self.diff_args(base, "-z", "--numstat")
+        raw = self.read_together(**queries)
+        names = self.untracked(raw["names"]) if "names" in raw else []
+        require(self.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
+        if "index" in raw:
+            table = self.index_changes(base, raw["index"])
+            memo["index"] = stamp, time.monotonic() + 60, table
+        return names, memo["index"][2], raw.get("counts")
 
-    def untracked(self):
-        args = ("ls-files", "--others", "--exclude-standard", "-z")
-        raw = self.read(*args)
+    def untracked(self, raw=None):
+        if raw is None:
+            raw = self.read(*self.untracked_args)
         if not raw:
             return []
         excludes = standard_excludes(self)
         if excludes is None:
             return None
         if excludes != os.devnull:
-            raw = self.read("-c", "core.excludesFile=" + excludes, *args)
+            raw = self.read("-c", "core.excludesFile=" + excludes, *self.untracked_args)
         return [value.decode("utf8") for value in raw.split(b"\0") if value]
 
     def module_head(self, root, indexed):
@@ -485,14 +499,14 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
                 raise ReviewError("History changed. Choose a different base or remove this slice and add it again.") from exc
             memo["ancestor"] = (base, tip)
     index_stamp = repo.guard_paths(base, memo)
-    names = [] if scope == "staged" else repo.untracked()
+    count_only = scope == "saved" and not detail and not verify and page is None
+    names, index, counts = repo.inventory(base, index_stamp, memo, scope, count_only)
     if names is None:
         return dict(state="unavailable", skipped=True,
                     reason="Cannot verify Git ignore rules for new files. Check custom excludes and config includes.")
-    index = repo.index_status(base, index_stamp, memo)
     links = {} if scope == "staged" else repo.module_changes(index if scope == "saved" else {})
-    if scope == "saved" and not detail and not verify and page is None:
-        result = diff_data.summary(repo, base, binding, index, names, links, memo)
+    if count_only:
+        result = diff_data.summary(repo, base, binding, index, names, links, memo, counts)
         result["head"] = tip
         require(repo.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
         return result
