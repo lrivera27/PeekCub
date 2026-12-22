@@ -14,8 +14,8 @@
    header and matching rows so scrolling and keyboard focus stay stable. */
 .storyCard{--row-size:77px;--heading-size:60px;content-visibility:auto;
   contain-intrinsic-block-size:auto calc(var(--heading-size) + var(--slices,0) * var(--row-size))}
-.storyCard:has(.storyRows[hidden]){contain-intrinsic-block-size:var(--heading-size)}
-.storyRows:has(>.sliceLine:nth-child(25))>.sliceLine{content-visibility:auto;contain-intrinsic-block-size:auto var(--row-size)}
+.storyCard.folded{contain-intrinsic-block-size:var(--heading-size)}
+.storyRows.manySlices>.sliceLine{content-visibility:auto;contain-intrinsic-block-size:auto var(--row-size)}
 .storyHeading{gap:14px;padding:13px 16px 13px 18px;background:color-mix(in srgb,var(--bg) 44%,var(--panel))}
 .storyTitle{gap:9px;min-width:0;flex:0 1 auto;font-size:17px;letter-spacing:-.32px;font-weight:620;text-align:left;min-height:32px}
 .storyTitle i{color:var(--muted)}

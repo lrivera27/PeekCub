@@ -543,10 +543,17 @@ class StoryTests(DashboardCase):
             self.assertNotEqual(first["version"], moved["version"])
             self.assertIsNone(app.story_index(moved["version"])["stories"])
 
+            action = dict(action="edit-slice", id=pin, value=dict(title="Checkpoint"))
+            status, changed = post(app, action, version=moved["version"])
+            self.assertEqual(status, 200)
+            self.assertEqual(set(changed), {"slice", "version", "result"})
+            self.assertEqual(changed["slice"], dict(moved["story"]["slices"][0], title="Checkpoint"))
+            self.assertIsNone(app.story_index(changed["version"])["stories"])
+
             # A CLI edit to another story must survive the browser's next save.
             self.cli("rename", other, "Changed externally")
             action = dict(action="edit-slice", id=live, value=dict(title="Current"))
-            status, merged = post(app, action, version=moved["version"])
+            status, merged = post(app, action, version=changed["version"])
             self.assertEqual(status, 200)
             self.assertEqual(merged["stories"], self.stories.list())
             self.assertEqual(merged["stories"][0]["slices"][0]["title"], "Changed externally")
@@ -683,9 +690,9 @@ class StoryTests(DashboardCase):
 
     def test_story_changes_preserve_focus_and_filtering_across_reorders(self):
         expect, sync_playwright, binary = self.browser_tools()
-        self.add(name="Latest", commit="HEAD")
+        latest = self.add(name="Latest", commit="HEAD")
         self.add(name="Root", commit="HEAD^")
-        self.add(name="Current")
+        current = self.add(name="Current")
         self.app.preferences.values["landing"] = "stories"
         with running(self.app) as app, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
@@ -723,6 +730,19 @@ class StoryTests(DashboardCase):
             expect(find(".sliceOpen:visible")).to_have_text("Latest")
             search.press("Escape")
             expect(rows.first).to_be_hidden()
+            # Two moves between polls swap the outer rows but leave the
+            # middle slice at the same index in the final snapshot.
+            find(".storyTitle").click()
+            find(".editStory").click()
+            self.cli("move", latest, "1")
+            self.cli("move", current, "2")
+            page.keyboard.press("Escape")
+            find("#refresh").click()
+            expect(rows).to_have_text(["Latest", "Current", "Root"])
+            expect(find(".sliceNumber")).to_have_text(["01", "02", "03"])
+            self.assertTrue(original.evaluate("button=>button.isConnected"))
+            rows.nth(1).click()
+            expect(find("#storyJump option")).to_have_text(["1. Latest", "2. Current", "3. Root"])
             browser.close()
 
     def test_browser_cli_and_worktree_review_round_trip(self):

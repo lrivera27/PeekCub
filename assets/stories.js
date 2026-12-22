@@ -27,6 +27,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
   }
   // Only request counts for visible slices. Opening a diff never waits on this queue.
   const visible=new Set(),pending=new Map(),counting=new Set();
+  const firstScreen=24;
   let reading=false;
   // Keep every title and its tab stop in document order. Build the extra
   // controls just ahead of scrolling, or synchronously on keyboard focus.
@@ -220,6 +221,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const folded=(query?searchClosed:closed).has(story.id);
     if(story.body.hidden===folded&&story.toggle.hasAttribute('aria-expanded'))return;
     story.body.hidden=folded;
+    story.node.classList.toggle('folded',folded);
     story.toggle.setAttribute('aria-expanded',String(!folded));
     setIcon(story.toggle.firstChild,folded?'right':'down');
   }
@@ -268,9 +270,13 @@ function storyView({request,rows,open,active,visit,showList,home}){
   }
   function updateStory(group,data){
     const body=group.body;
+    // Decide once per story. A :has() check on every row makes a long
+    // story rescan its siblings on every style change.
+    body.classList.toggle('manySlices',data.length>firstScreen);
     const ids=new Set(data.map(row=>row.id));
     for(const row of group.slices)if(!ids.has(row.id))detach(row);
     if(body.firstElementChild?.classList.contains('emptyStory'))body.firstChild.remove();
+    let previous=null;
     group.slices=data.map((meta,index)=>{
       const prior=items.get(meta.id);
       // A changed comparison invalidates both the open diff and any pending
@@ -281,13 +287,19 @@ function storyView({request,rows,open,active,visit,showList,home}){
       const moved=group.slices[index]?.id!==meta.id;
       const renamed=prior?.title!==meta.title;
       if(moved||renamed)jumpDirty=true;
-      if(same&&!moved&&!renamed&&prior.reviewed===meta.reviewed&&prior.owner===group)return prior;
-      const search=[meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
-      const row=Object.assign(same?prior:{},meta,{slice:true,owner:group,search,
-        label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
-      if(!same)sliceRow(row);
-      describeSlice(row,index);
-      if(body.children[index]!==row.line)body.insertBefore(row.line,body.children[index]||null);
+      const row=same?prior:{};
+      if(!same||moved||renamed||prior.reviewed!==meta.reviewed||prior.owner!==group){
+        const search=[meta.title,meta.project,meta.branch,meta.tip,meta.baseline].join(' ').toLowerCase();
+        Object.assign(row,meta,{slice:true,owner:group,record:meta,search,
+          label:meta.tip?meta.tip.slice(0,10):meta.branch||'Detached HEAD',location:meta.project});
+        if(!same)sliceRow(row);
+        describeSlice(row,index);
+      }
+      // Several external moves can leave an unchanged index between two
+      // moved rows. Compare actual neighbours even when its label is valid.
+      const next=previous?previous.nextElementSibling:body.firstElementChild;
+      if(next!==row.line)body.insertBefore(row.line,next);
+      previous=row.line;
       return row;
     });
     if(!group.slices.length)body.append(el('p','emptyStory','Add a slice to start this review.'));
@@ -296,11 +308,19 @@ function storyView({request,rows,open,active,visit,showList,home}){
   function apply(data){
     const focus=document.activeElement,focused=focus?.closest('[data-key]')?.dataset.key;
     const prior=new Map(groups.map(g=>[g.id,g]));
+    const keep=new Set(data.map(g=>g.id));
+    for(const group of groups){
+      if(keep.has(group.id))continue;
+      group.node.remove();
+      for(const row of group.slices)detach(row);
+      closed.delete(group.id);
+      searchClosed.delete(group.id);
+      jumpDirty=true;
+    }
     let changed=!!failed||groups.length!==data.length;
     failed='';
     groups=data.map((record,index)=>{
       let group=prior.get(record.id);
-      prior.delete(record.id);
       if(record===group)return group;
       const version=JSON.stringify(record);
       if(group?.stamp!==version){
@@ -320,13 +340,6 @@ function storyView({request,rows,open,active,visit,showList,home}){
       }
       return group;
     });
-    for(const group of prior.values()){
-      group.node.remove();
-      for(const row of group.slices)detach(row);
-      closed.delete(group.id);
-      searchClosed.delete(group.id);
-      jumpDirty=true;
-    }
     if(!changed)return;
     const key=readKey();
     if(key&&!items.has(key))home('This slice was removed.');
@@ -363,13 +376,16 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const response=await request('stories','POST',base,false,data);
     ++generation;
     closeOnSave?.close();
-    if(response.story){
-      const group=groups.find(g=>g.id===response.story.id);
+    if(response.story||response.slice){
+      const item=response.slice&&items.get(response.slice.id);
+      const group=response.story?groups.find(g=>g.id===response.story.id):item?.owner;
       if(!group||indexVersion!==base){
         await refresh(true);
         return response.result;
       }
-      apply(groups.map(g=>g===group?response.story:g));
+      const updated=response.story||{id:group.id,title:group.title,
+        slices:group.slices.map(row=>row===item?response.slice:row.record)};
+      apply(groups.map(g=>g===group?updated:g));
     }else apply(response.stories);
     indexVersion=response.version||'';
     return response.result;
@@ -378,7 +394,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     if(query!==value)searchClosed.clear();
     query=value;
     if($('stories').hidden)return;
-    let shown=0,remaining=24;
+    let shown=0,remaining=firstScreen;
     const words=value.toLowerCase().trim().split(/\s+/);
     for(const story of groups){
       const name=story.title.toLowerCase();
@@ -679,7 +695,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
       paintSummary(row);
     }
     if('reviewed' in summary&&row.reviewed!==!!summary.reviewed){
-      row.reviewed=!!summary.reviewed;
+      row.reviewed=row.record.reviewed=!!summary.reviewed;
       row.owner.stamp=null;
       describeSlice(row,row.owner.slices.indexOf(row));
       progress(row.owner);
