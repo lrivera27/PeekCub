@@ -20,16 +20,15 @@ Find your work
   and checkouts in .codex\worktrees under your user folder. It also discovers
   their linked Git worktrees.
 
-  Choose a card in Repositories to see only that project's worktrees. Each
+  Choose a card in Repositories to browse its Commits and Worktrees. Each
   card shows its location, latest commit and how many worktrees have edits.
-  Repositories opens first when there are multiple projects. A single project
-  opens directly to its worktrees. Choose All worktrees to see every project
-  together. PeekCub remembers the last tab you choose.
+  A single project opens directly to Commits by default. All worktrees shows
+  every project together. PeekCub remembers the last top-level tab you choose.
   Once all checks succeed, each changed card shows total lines added and
   removed across its worktrees. In All worktrees the repository and branch
   appear above the commit. Press / to search. Enter opens the first match.
   Press Down to focus the results, then use the arrow keys to move between
-  them. Tab moves to the actions beside each worktree.
+  them. Tab moves to the actions beside each result.
 
   Open Menu in the upper right for themes and keyboard shortcuts. A review
   also has commands such as Find in file and Copy relative path. PeekCub
@@ -43,9 +42,19 @@ Find your work
   Python includes the Windows folder dialog. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
   title, branch, short hash, project and path. Hide clean starts enabled
-  for worktrees. Clean repositories remain available in Repositories.
+  for worktrees. Click a branch to see saved edits or click its latest commit
+  to review that revision. Clean repositories remain available in Repositories.
 
 Browse commits
+  Commits shows up to three changed worktrees above recent commits. Choose
+  Show all for the rest. Select a branch to follow its history. Search by
+  message, author, branch, tag, hash (four or more characters) or changed
+  filename. Matching commits appear first. Load or search older commits at
+  the bottom. File and line totals load as you scroll. Press R to refresh.
+  Click a commit to open its first-parent diff. Use the result arrows or
+  Shift+Up and Shift+Down to step through the loaded results. Add to story
+  beside a commit selects that exact revision in the Story picker.
+
   Select Git graph at the top and choose a repository, or click Git graph
   beside a worktree in All worktrees. Click a commit for its first-parent
   diff or a working tree for live edits. Shift+Up and Shift+Down move between

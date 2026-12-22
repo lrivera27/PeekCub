@@ -103,7 +103,9 @@
     <div id="repoList" aria-label="Repositories" hidden></div>
     <div id="liveHeading" class="sectionHeading" hidden>
       <h2>Uncommitted changes <span class="sectionCount" id="liveCount"></span></h2>
-      <span id="liveStatus" role="status"></span>
+      <span class="liveTools"><span id="liveStatus" role="status"></span>
+        <button id="expandLive" aria-controls="watchList" aria-expanded="false" hidden>Show all</button>
+      </span>
     </div>
     <div class="watchTable" id="watchTable">
       <div id="tableHead" class="treeColumns"><span>Worktree &amp; latest commit</span><span>Changes</span><span id="dateCaption">Created</span><span>Actions</span></div>
@@ -136,6 +138,7 @@
       <div id="historyFooter">
         <span id="commitStatus" role="status"></span>
         <button id="moreCommits" type="button" hidden>Load older commits</button>
+        <button id="clearCommitSearch" type="button" hidden>Clear search</button>
       </div>
     </section>
   </div>

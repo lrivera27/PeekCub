@@ -109,7 +109,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.session_lock = threading.Lock()
         self.window_id = None
         self.close_at = None
-        self.lanes = [threading.Lock() for _ in range(8)]
+        # Use the full first byte of the worktree ID. A busy checkout should
+        # rarely hold up a different one or prevent sharing its Story count.
+        self.lanes = [threading.Lock() for _ in range(256)]
         self.clients = threading.BoundedSemaphore(12)
         self.readers = threading.BoundedSemaphore(self.reader_limit)
         self.waiters = threading.BoundedSemaphore(3)
@@ -144,6 +146,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.notifications.shutdown(wait=True)
         self.checks.close()
 
+    def worktree_lock(self, key):
+        return self.lanes[int(key[:2], 16)]
+
     def watch(self, key, record):
         if key not in self.watches:
             self.watches[key] = self.notifications.submit(ChangeHint, record).result()
@@ -154,7 +159,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         # Never block the list on a diff that is still being calculated.
         row["stale"] = True
         key = row["id"]
-        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
             return False
         try:
@@ -189,7 +194,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         items = self.trees.public()
         existing = {item["id"] for item in items}
         for identity in set(self.watches) - existing:
-            with self.lanes[int(identity[:2], 16) % len(self.lanes)]:
+            with self.worktree_lock(identity):
                 if self.trees.get(identity) is None:
                     watch = self.watches.pop(identity, None)
                     if watch:
@@ -225,7 +230,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             # An earlier worktree count must not undo this manual refresh.
             self.cache.pop(key, None)
             return {}
-        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        lane = self.worktree_lock(key)
         if not ref["tip"] and lane.acquire(blocking=False):
             try:
                 memo = self.hints.get(key)
@@ -246,7 +251,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         if not self.cache:
             return None
         key = self.trees.story_key(ref)
-        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
             return None
         try:
@@ -264,7 +269,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             lane.release()
 
     def watch_token(self, key):
-        lane = self.lanes[int(key[:2], 16) % len(self.lanes)]
+        lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
             return None
         try:
@@ -460,7 +465,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self.waiters.release()
 
     def current(self, identity, detail, known=None, *, force=False, scope="saved", partial=False):
-        with self.lanes[int(identity[:2], 16) % len(self.lanes)]:
+        with self.worktree_lock(identity):
             record = self.trees.get(identity)
             if not record:
                 return None

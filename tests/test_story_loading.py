@@ -13,6 +13,7 @@ from test_portable import fetch, running
 from test_stories import post
 from dashboard import Dashboard
 import diff_data
+import graph
 from live_git import Checkout, pinned_counts, scan
 from local_git import Repository, ReviewError
 from local_watch import ChangeHint
@@ -223,6 +224,30 @@ class StoryLoadTests(DashboardCase):
         self.assertEqual(self.app.story_index()["counts"], {})
 
     @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_first_history_read_keeps_fresh_linked_counts_until_a_source_or_ref_write(self):
+        (self.repo / "src" / "module").mkdir(parents=True)
+        self.file("src/module/model.py", "initial\n")
+        self.commit("Nested file")
+        other = self.home.parent / "draft"
+        self.git("worktree", "add", "-q", "-b", "draft", str(other))
+        source = other / "src" / "module" / "model.py"
+        source.write_bytes(b"first\n")
+        key = self.stories.add(Checkout.locate(other), title="Changes")["id"]
+        rows = self.app.list_trees(compact=True)
+        tree = next(row["id"] for row in rows if row["binding"] == "draft")
+        if not self.app.watches[tree].handles:
+            self.skipTest("Directory notifications unavailable")
+        self.assertEqual(self.app.current(tree, False)["added"], 1)
+        graph.history(self.tree, {"overview": True})
+        self.assertEqual(self.app.story_index()["counts"][key]["added"], 1)
+        source.write_bytes(b"second\nanother line\n")
+        self.assertEqual(self.app.story_index()["counts"], {})
+        self.assertEqual(self.app.current(tree, False)["added"], 2)
+        self.assertEqual(self.app.story_index()["counts"][key]["added"], 2)
+        self.git("branch", "other-name")
+        self.assertEqual(self.app.story_index()["counts"], {})
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
     def test_checking_story_counts_never_consumes_worktree_saves(self):
         key = self.add()
         row, = self.app.list_trees(compact=True)
@@ -241,6 +266,19 @@ class StoryLoadTests(DashboardCase):
         self.assertEqual(self.app.current(tree, False)["count"], 0)
         self.assertEqual(self.app.story_index()["counts"], {})
         self.assertEqual(self.app.story_summaries.read(key)["count"], 1)
+
+    def test_busy_neighbor_does_not_hide_a_ready_worktree_count(self):
+        key = self.add()
+        row, = self.app.list_trees(compact=True)
+        tree = row["id"]
+        self.app.current(tree, False)
+        # These two IDs used to share a lock even though their first bytes differ.
+        other = f"{int(tree[:2], 16) ^ 128:02x}" + tree[2:]
+        with patch.object(ChangeHint, "unchanged", return_value=True):
+            with self.app.worktree_lock(other):
+                self.assertEqual(self.app.story_index()["counts"][key]["state"], "clean")
+            with self.app.worktree_lock(tree):
+                self.assertEqual(self.app.story_index()["counts"], {})
 
     def test_unrelated_slices_can_finish_while_one_scan_is_busy(self):
         first = self.add()

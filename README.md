@@ -1,6 +1,6 @@
 # PeekCub
 
-PeekCub is a local, read-only Git diff viewer. Choose a repository, select a worktree, then scroll through the full changed files in inline or split view. **All worktrees** shows projects together. Saved edits refresh automatically. **Stories** keeps a review in order across worktrees and commits.
+PeekCub is a local, read-only Git diff viewer. Open a repository to browse commits and uncommitted changes. Select a change to read the full files in inline or split view. Saved edits refresh automatically. **Stories** keeps a review in order across worktrees and commits.
 
 ## Open on Windows
 
@@ -20,7 +20,13 @@ Pass one or more checkout folders to limit discovery to those projects and their
 
 ## Find your way around
 
-Repository cards show how many worktrees changed. Once all checks finish successfully, the green and red totals count added and removed lines across those worktrees. In **All worktrees**, the repository and branch appear above the latest commit, so you can tell apart checkouts at the same commit.
+Repository cards show how many worktrees changed. Once all checks finish successfully, the green and red totals count added and removed lines across those worktrees.
+
+**Commits** opens first inside a repository. Up to three worktrees with uncommitted changes appear above recent commits. **Show all** reveals the rest. Click a branch for the live diff or a commit for its changes against its first parent. A first commit starts from the empty tree. While reading a diff, use the result arrows or **Shift+↑** and **Shift+↓** to step through the loaded results.
+
+Choose a branch to follow its history, including branches without an open checkout. Search matches messages, authors, branch and tag labels, hashes of at least four characters and changed file paths. Matching commits appear first during search. Use **Load older commits** or **Search older commits** to continue. File and line totals load as rows come into view. Press **R** to refresh history and counts.
+
+**Worktrees** shows the checkouts of the current repository. **All worktrees** brings every open project together. Click a worktree to review saved changes or click its latest commit to read that revision. Clear **Hide clean** to see checkouts with no edits. Switching between Commits and Worktrees keeps their searches separate within the open window.
 
 Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results and **Tab** to reach actions such as **Git graph** and **Add to story**.
 
@@ -62,7 +68,7 @@ To compare two snapshots, select the starting commit, click **Compare from**, th
 
 ## Follow a story
 
-Choose **Add to story** on a worktree row, or **Stories → New story**. Give the story a name and choose its first slice. A slice opens in the same full-file diff viewer as a worktree.
+Choose **Add to story** beside a commit to pin that exact revision, including a commit from another branch. For a live slice, choose **Add to story** beside a worktree. You can also start from **Stories → New story**. Give the story a name and choose its first slice. A slice opens in the same full-file diff viewer as a worktree.
 
 | Choose | When to use it | What you see |
 | --- | --- | --- |

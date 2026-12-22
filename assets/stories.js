@@ -345,12 +345,16 @@ function storyView({request,rows,open,active,showList,home}){
     $('sliceLabel').placeholder=pin?'Use the commit title':row.label;
     text($('saveSlice'),choose.value?'Add slice':'Create story');
   }
-  async function commits(reset=false,preferred=null){
+  async function commits(reset=false){
     const id=tree.value,visit=++commitLoad,row=sourcesById.get(id);
     const end=$('commitSelect'),base=$('baseSelect');
     const automatic=pin?'First parent of the commit':'Current HEAD · '+row.oid.slice(0,8);
     function populate(history,reset){
-      revisions(end,history,reset?preferred||row.oid||'HEAD':end.value);
+      // An older commit or an unmerged branch may be absent from HEAD's
+      // recent history. Keep its title and exact ID in the picker.
+      const chosen=row.preferred;
+      const choices=chosen&&!history.some(c=>c.oid===chosen.oid)?[chosen,...history]:history;
+      revisions(end,choices,reset?chosen?.oid||row.oid||'HEAD':end.value);
       revisions(base,history,reset?'':base.value,automatic);
       source();
     }
@@ -369,6 +373,7 @@ function storyView({request,rows,open,active,showList,home}){
     await refresh();
     if(failed){notify(failed);return}
     if(dialog.open||active())return;
+    if(row&&!rows.has(row.id)){notify('Worktree no longer available. Refresh the repository.');return}
     form.reset();
     pin=!!preferred;
     $('baseChoice').open=false;
@@ -394,9 +399,12 @@ function storyView({request,rows,open,active,showList,home}){
     const last=groups.find(g=>g.id===owner)?.slices.at(-1);
     const sameProject=last?sources.filter(r=>r.group===last.group):[];
     const selected=row||sameProject.find(r=>r.binding===last.branch)||sameProject[0];
-    if(selected&&sourcesById.has(selected.id))tree.value=selected.id;
+    if(selected&&sourcesById.has(selected.id)){
+      tree.value=selected.id;
+      sourcesById.get(selected.id).preferred=preferred;
+    }
     text($('sliceDialogTitle'),allowed?'Add to story':'New story');
-    commits(true,preferred);
+    commits(true);
     dialog.showModal();
     (choose.value?row?choose:tree:$('storyName')).focus();
   }

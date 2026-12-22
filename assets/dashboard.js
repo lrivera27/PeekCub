@@ -8,11 +8,13 @@
   history.replaceState({peekcub:token,managed}, '', '/');
   const windowID=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
   const rows=new Map(),lists=new Map(),visits=new Map();
-  const repoModes=new Map();
+  const repoModes=new Map(),expandedLive=new Set();
+  // Leave recent commits within reach even in a busy repository.
+  const livePreview=3;
   let current=resume||{};
   const repos=repositoryIndex(id=>browse(id));
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
-  let view=null,landing=null,pendingOpen=null,requestAgain=false;
+  let view=null,landing=null,pendingOpen=null,requestAgain=false,refreshAgain=false;
   let preparedStories=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, listing=false, disconnected=false, selection=0;
@@ -75,7 +77,7 @@
   let folderDialog=false;
   const stories=storyView({request,rows,open:openWorktree,active:()=>active,home,
     showList:()=>browse('stories','open')});
-  const commits=commitHistory({request,open:openWorktree,pin:(tree,tip)=>stories.add(tree,null,false,tip),
+  const commits=commitHistory({request,open:openWorktree,pin:(tree,commit)=>stories.add(tree,null,false,commit),
     canRead:()=>!active&&!stopped&&!document.hidden});
   const showingCommits=()=>!!repos.get(view)&&repoModes.get(view)!=='trees';
   const listKey=()=>showingCommits()?view+'-commits':view;
@@ -205,7 +207,7 @@
     searchBox.setAttribute('aria-label',searchBox.placeholder);
   }
 
-  function filterRows(refreshHistory=false){
+  function filterRows(){
     if(!view||stopped)return;
     const query=searchBox.value.toLowerCase().trim(),terms=query.split(/\s+/);
     if(view==='stories'){
@@ -216,12 +218,13 @@
     }
     const index=view==='repos';
     const history=showingCommits();
-    if(history)commits.show(repos.get(view),searchBox.value.trim(),refreshHistory);
+    if(history)commits.show(repos.get(view),searchBox.value.trim());
+    const preview=history&&!query&&!expandedLive.has(view);
     let size=0,shown=0,checking=0,matched=0;
     if(index){
       size=repos.size;
       ({shown,checking}=repos.filter(terms));
-    }else for(const row of rows.values()){
+    }else for(const row of orderedRows){
       const included=view==='all'||row.group===view;
       if(included)size++;
       const matches=included&&terms.every(word=>row.search.includes(word));
@@ -230,14 +233,15 @@
       const s=row.summary;
       const clean=s.state==='clean'&&!s.skipped;
       const pending=s.state==='checking'||(clean&&!row.lastCheck);
-      const hidden=!row.matches||(history||hideClean.checked)&&(pending||clean);
+      const visible=row.matches&&!((history||hideClean.checked)&&(pending||clean));
+      if(visible)shown++;
+      const hidden=!visible||preview&&shown>livePreview;
       if(row.matches){
         matched++;
         if(pending)checking++;
       }
       if(hidden&&row.entry.contains(document.activeElement))searchBox.focus({preventScroll:true});
       if(row.entry.hidden!==hidden)row.entry.hidden=row.node.hidden=hidden;
-      if(!hidden)shown++;
     }
     const total=$('total');
     text(total,query||(!index&&(history||hideClean.checked))?shown+' / '+size:String(size));
@@ -247,6 +251,10 @@
     $('liveHeading').hidden=!history||hideLive;
     text($('liveCount'),String(shown));
     text($('liveStatus'),checking?'Checking '+checking+'…':'');
+    const expand=$('expandLive');
+    expand.hidden=!history||!!query||shown<=livePreview;
+    expand.setAttribute('aria-expanded',String(expandedLive.has(view)));
+    text(expand,preview?'Show all '+shown:'Show fewer');
     $('watchTable').hidden=hideLive||index&&!!shown;
     $('discovering').hidden=true;
     $('noTrees').hidden=!!rows.size;
@@ -361,6 +369,11 @@
   }
   $('commitsTab').onclick=()=>chooseMode('commits');
   $('treesTab').onclick=()=>chooseMode('trees');
+  $('expandLive').onclick=()=>{
+    if(expandedLive.has(view))expandedLive.delete(view);
+    else expandedLive.add(view);
+    filterRows();
+  };
 
   function setFilter(){
     savePreference('hideClean',hideClean.checked?'1':'0');
@@ -739,7 +752,11 @@
     route(false,resume?.parent);
   }
   async function poll(force=false){
-    if(listing||stopped||document.hidden)return;
+    if(stopped||document.hidden)return;
+    if(listing){
+      if(force)refreshAgain=true;
+      return;
+    }
     listing=true;
     try{
       const items=await request('worktrees','GET','',force);
@@ -795,7 +812,7 @@
         text($('watchNotice'),'Repository no longer available.');
       }else if(!active&&(inventoryChanged||summaryChanged||force)){
         if(inventoryChanged)presentList();
-        filterRows(force);
+        filterRows();
       }
       if(pendingOpen&&!active&&!requestAgain){
         const id=pendingOpen;
@@ -833,9 +850,10 @@
       }
     }finally{
       listing=false;
-      if(requestAgain){
-        requestAgain=false;
-        if(!active&&!stopped)poll();
+      if(requestAgain||refreshAgain){
+        const refresh=refreshAgain;
+        requestAgain=refreshAgain=false;
+        if(!active&&!stopped)poll(refresh);
       }
     }
   }
@@ -961,7 +979,15 @@
   $('refresh').onclick=async()=>{
     const button=$('refresh');
     button.disabled=true;button.classList.add('busy');
-    try{if(active?.graph){await graph.refresh();return}if(view==='stories')await stories.refresh(true);await (active?details(active,true):poll(true))}
+    try{
+      if(active?.graph){await graph.refresh();return}
+      if(view==='stories')await stories.refresh(true);
+      if(active){await details(active,true);return}
+      if(showingCommits()){
+        commits.show(repos.get(view),searchBox.value.trim(),true);
+        await Promise.all([commits.ready(),poll(true)]);
+      }else await poll(true);
+    }
     finally{button.disabled=false;button.classList.remove('busy')}
   };
   $('theme').onclick=()=>{

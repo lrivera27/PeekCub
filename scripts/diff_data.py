@@ -195,9 +195,10 @@ def commit_summaries(repo, records):
     return _tree_counts(repo, pairs)
 
 
-def first_parent_counts(repo, tips):
+def first_parent_counts(repo, bases):
     # Without an explicit merge mode diff-tree silently skips merge diffs.
-    return _tree_counts(repo, [(tip, tip, None) for tip in tips], "--diff-merges=first-parent")
+    pairs = [(tip, tip, base) for tip, base in bases.items()]
+    return _tree_counts(repo, pairs, "--diff-merges=first-parent")
 
 
 def _tree_counts(repo, pairs, *options):

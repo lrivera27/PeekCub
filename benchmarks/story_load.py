@@ -1,6 +1,6 @@
 """Time a real click through the first frame with complete Story counts in a temporary checkout."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import http.client
 import json
 import os
@@ -73,7 +73,9 @@ def server(source, folder, root, landing):
     app = folder / "state" / "PeekCub"
     app.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(folder / "seed.sqlite3", app / "stories.sqlite3")
-    (app / "preferences.json").write_text(json.dumps(dict(landing=landing)), encoding="utf-8")
+    # With one repository and no saved tab, the dashboard opens the project.
+    preferences = {} if landing == "repository" else dict(landing=landing)
+    (app / "preferences.json").write_text(json.dumps(preferences), encoding="utf-8")
     env = dict(os.environ, LOCALAPPDATA=str(app.parent), HOME=str(app.parent), XDG_CONFIG_HOME=str(app.parent))
     entry = source / "scripts" / "server.py" if source.is_dir() else source
     with subprocess.Popen([sys.executable, "-I", "-S", "-B", str(entry), "--no-browser", "--no-update-check",
@@ -170,8 +172,10 @@ def run_browser(browser, url, expected, args, landing):
         if landing == "early":
             page.wait_for_function("()=>!document.querySelector('#browseNav').hidden")
             page.locator("#browseStories").click()
-        elif landing == "all":
+        elif landing in ("all", "repository"):
             page.wait_for_function("()=>loadTimes.worktrees_ms||loadTimes.error")
+            if landing == "repository":
+                page.wait_for_selector("#projectPath")
             page.locator("#browseStories").click()
         page.wait_for_function("()=>loadTimes.all_ms!=null||loadTimes.error", timeout=60000)
         results = page.evaluate("()=>loadTimes")
@@ -206,10 +210,15 @@ def run_browser(browser, url, expected, args, landing):
                     window.diffTime=performance.now()-diffStart;return true
                 }""", arg=[key, marker, count])
                 results["open_ms" if not i else "switch_ms"] = page.evaluate("()=>diffTime")
-        if args.revisit and landing == "all":
+        if args.revisit and landing in ("all", "repository"):
             if args.diffs:
                 page.locator("#backHome").click()
-            page.locator("#browseAll").click()
+            if landing == "repository":
+                page.wait_for_selector("#browseStories")
+                page.go_back()
+                page.wait_for_selector("#projectPath")
+            else:
+                page.locator("#browseAll").click()
             page.evaluate(PROBE, config)
             page.locator("#browseStories").click()
             page.wait_for_function("()=>loadTimes.all_ms!=null||loadTimes.error")
@@ -224,6 +233,15 @@ def run_browser(browser, url, expected, args, landing):
         page.close()
 
 
+def measure(browser, source, args, mode, folder, seed):
+    session = tempfile.TemporaryDirectory() if seed is None else nullcontext(folder)
+    with session as directory:
+        trial = Path(directory)
+        root, expected = seed or make_story(trial, args)
+        with server(source, trial, root, "all" if mode == "early" else mode) as url:
+            return run_browser(browser, url, expected, args, mode)
+
+
 def main():
     from playwright.sync_api import sync_playwright
 
@@ -236,7 +254,9 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--live", type=int, default=8)
     parser.add_argument("--pins", type=int, default=0)
-    parser.add_argument("--landing", choices=["all", "early", "stories", "both"], default="both")
+    parser.add_argument("--landing", choices=["all", "repository", "early", "stories", "both"], default="both")
+    parser.add_argument("--fresh-checkouts", action="store_true",
+                        help="Recreate the checkout for each side to include first-access directory events")
     parser.add_argument("--diffs", action="store_true")
     parser.add_argument("--revisit", action="store_true")
     args = parser.parse_args()
@@ -250,16 +270,16 @@ def main():
     trials = {mode: {name: [] for name in builds} for mode in modes}
     with tempfile.TemporaryDirectory() as directory, sync_playwright() as pw:
         folder = Path(directory)
-        root, expected = make_story(folder, args)
+        seed = None if args.fresh_checkouts else make_story(folder, args)
         browser = pw.chromium.launch(executable_path=args.browser)
         version = browser.version
         for n in range(args.runs):
             for mode in modes:
-                for name, source in builds.items():
-                    with server(source, folder, root, "all" if mode == "early" else mode) as url:
-                        sample = run_browser(browser, url, expected, args, mode)
-                        print(mode, name, n+1, sample, file=sys.stderr, flush=True)
-                        trials[mode][name].append(sample)
+                order = reversed(builds) if n % 2 else builds
+                for name in order:
+                    sample = measure(browser, builds[name], args, mode, folder, seed)
+                    print(mode, name, n+1, sample, file=sys.stderr, flush=True)
+                    trials[mode][name].append(sample)
         browser.close()
     summary = {}
     for mode, runs in trials.items():
@@ -271,7 +291,8 @@ def main():
             before, after = summary[mode]["before"], summary[mode]["after"]
             summary[mode]["all_speedup"] = round(before["all_ms"][1] / after["all_ms"][1], 2)
     print(json.dumps(dict(browser=version, live=args.live, pins=args.pins, files=args.files,
-                          changed=args.changed, runs=args.runs, summary=summary, samples=trials), indent=2))
+                          changed=args.changed, runs=args.runs, fresh_checkouts=args.fresh_checkouts,
+                          summary=summary, samples=trials), indent=2))
 
 
 if __name__ == "__main__":

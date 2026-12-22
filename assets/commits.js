@@ -4,11 +4,15 @@
 // fetches only history and the totals for rows that actually become visible.
 function commitHistory({request,open,pin,canRead}){
   const panel=$('commits'),list=$('commitList'),branch=$('commitBranch'),more=$('moreCommits');
-  const status=$('commitStatus'),total=$('commitCount');
+  const status=$('commitStatus'),total=$('commitCount'),clear=$('clearCommitSearch');
   const date=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'});
   const olderDate=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
   const year=new Date().getFullYear();
   const visible=new Set(),saved=new Map(),filters=new Map();
+  // Retain at most three screens of history in this window. Searching and
+  // switching branches can then return to the exact rows and totals.
+  let recent=[];
+  const maxSavedRows=180;
   let page=null,timer=0,counting=false;
   const observer=new IntersectionObserver(entries=>{
     for(const entry of entries){
@@ -19,6 +23,7 @@ function commitHistory({request,open,pin,canRead}){
     }
     countVisible();
   });
+  document.addEventListener('visibilitychange',countVisible);
   function paint(row,counts){
     const box=row.tally;
     box.replaceChildren();
@@ -81,7 +86,7 @@ function commitHistory({request,open,pin,canRead}){
     add.setAttribute('aria-label','Add commit '+hash+' to story');
     add.setAttribute('aria-haspopup','dialog');
     add.append(icon('addStory'));
-    add.onclick=()=>pin(tree,commit.oid);
+    add.onclick=()=>pin(tree,commit);
     const entry=el('div','commitEntry');
     entry.append(node,add);
     row.entry=entry;
@@ -91,6 +96,15 @@ function commitHistory({request,open,pin,canRead}){
     branch.replaceChildren(new Option('All branches',''));
     for(const b of data.branches)branch.add(new Option(b.name,b.ref,false,b.ref===page.ref));
     branch.disabled=!data.branches.length;
+  }
+  function footer(){
+    const moreAvailable=page.next!==null;
+    text(total,String(page.items.size)+(moreAvailable?'+':''));
+    const empty=page.query?(moreAvailable?'No matches yet.':'No matching commits.'):'No commits yet.';
+    text(status,page.items.size?'':empty);
+    text(more,page.query?'Search older commits':'Load older commits');
+    more.hidden=!moreAvailable;
+    clear.hidden=!page.query||!!page.items.size;
   }
   async function read(older=false){
     const current=page;
@@ -105,7 +119,11 @@ function commitHistory({request,open,pin,canRead}){
         offset:current.next,stamp:current.stamp,query:current.query,overview:true});
       if(current!==page)return;
       if(!data)throw Error('History unavailable. Refresh the repository.');
-      if(!older)populateBranches(data);
+      if(!older){
+        current.branches=data.branches;
+        populateBranches(current);
+        recent=recent.filter(p=>p.repo!==current.repo||p.stamp===data.stamp);
+      }
       current.stamp=data.stamp;
       current.next=data.next;
       const batch=document.createDocumentFragment();
@@ -119,13 +137,11 @@ function commitHistory({request,open,pin,canRead}){
         observer.observe(row.node);
       }
       list.append(batch);
-      text(total,String(current.items.size)+(data.next===null?'':'+'));
-      text(status,current.items.size?'':current.query?(data.next===null?'No matching commits.':'No matches yet.'):'No commits yet.');
-      text(more,current.query?'Search older commits':'Load older commits');
-      more.hidden=data.next===null;
+      footer();
       if(paging&&!panel.hidden&&canRead())(first||(!more.hidden?more:branch)).focus();
     }catch(error){
       if(current!==page)return;
+      recent=recent.filter(p=>p.repo!==current.repo);
       if(current.ref)branch.disabled=false;
       current.error=true;
       text(status,error.message);
@@ -146,6 +162,19 @@ function commitHistory({request,open,pin,canRead}){
     if(!current.items.size)await current.loading;
     return current===page&&!panel.hidden&&!current.error;
   }
+  function previous(repo,signature,ref,query,force){
+    if(page?.stamp&&!page.busy&&!page.error)recent.unshift(page);
+    recent=recent.filter(p=>p.repo!==repo||!force&&p.signature===signature);
+    const index=recent.findIndex(p=>p.repo===repo&&p.ref===ref&&p.query===query);
+    const hit=index<0?null:recent.splice(index,1)[0];
+    let remaining=maxSavedRows;
+    recent=recent.filter(p=>{
+      if(p.items.size>remaining)return false;
+      remaining-=p.items.size;
+      return true;
+    }).slice(0,3);
+    return hit;
+  }
   function show(repo,query='',force=false){
     panel.hidden=!repo;
     if(!repo){
@@ -155,8 +184,8 @@ function commitHistory({request,open,pin,canRead}){
     }
     const tree=repo.members.find(row=>row.primary)||repo.members[0];
     const ref=filters.get(repo.id)||'';
-    const signature=repo.members.map(r=>r.id+':'+r.oid+':'+r.binding).join('|');
-    const same=page?.repo.id===repo.id;
+    const signature=repo.signature;
+    const same=page?.repo===repo;
     if(!force&&same&&page.signature===signature&&page.query===query&&page.ref===ref){
       if(!timer&&!page.loading)load();
       countVisible();
@@ -168,9 +197,22 @@ function commitHistory({request,open,pin,canRead}){
     text($('commitCaption'),query?'Matching commits':'Recent commits');
     const typing=same&&page.query!==query&&query&&!force;
     clearTimeout(timer);
+    timer=0;
     observer.disconnect();visible.clear();
-    list.replaceChildren();more.hidden=true;
+    list.replaceChildren();more.hidden=clear.hidden=true;
     text(total,'');
+    page=previous(repo,signature,ref,query,force);
+    if(page){
+      populateBranches(page);
+      const batch=document.createDocumentFragment();
+      for(const row of page.items.values()){
+        batch.append(row.entry);
+        if(!row.counted)observer.observe(row.node);
+      }
+      list.append(batch);
+      footer();
+      return;
+    }
     if(!same){
       branch.replaceChildren(new Option('All branches',''));
       if(ref)branch.add(new Option(ref.replace(/^refs\/(heads|remotes)\//,''),ref,false,true));
@@ -190,6 +232,7 @@ function commitHistory({request,open,pin,canRead}){
     if(page.error)show(page.repo,page.query,true);
     else load(true);
   };
+  clear.onclick=()=>$('clearSearch').click();
   function prepare(row){
     // A commit can occur on several branches and on several pages. The
     // same repository and tip should always return to the same file.

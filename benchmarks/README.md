@@ -1,5 +1,25 @@
 # PeekCub performance benchmarks
 
+## Opening a repository and searching commits
+
+Use `history.py` with Playwright and an installed Chromium browser. Both builds must include the Commits view. Omit `--before` for a single build.
+
+~~~powershell
+$browser = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+python -B benchmarks/history.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --commits 2000 --runs 7
+~~~
+
+Each pair uses the same temporary repository, a fresh app process and a new browser page at 1440 × 1000. The order alternates between pairs. Every commit changes one to four files. One file changes in every fourth commit. The test waits for the repository card to finish checking its worktree before starting the timer.
+
+| Measurement | Time until the first browser frame showing |
+| --- | --- |
+| `titles_ms` | The expected recent commit titles after selecting the repository |
+| `open_ms` | The same rows with correct file counts, additions and deletions |
+| `search_ms` | Correct titles and totals after entering the filename, including the typing delay |
+| `clear_ms` | Correct unfiltered titles and totals after clearing the search |
+
+Each check requires at least five fully visible rows and verifies every fully visible row. The report includes individual samples, minimum, median and maximum times, plus history and count requests for the round trip. Discovery, process startup and opening a diff are outside these timings.
+
 ## Opening Stories
 
 Use `story_load.py` from the updated checkout with Playwright, Git and an installed Chromium browser. Both inputs accept a checkout folder or a portable Python archive. The benchmark creates one temporary repository, separate worktrees for live slices and a private Stories database. It alternates the two builds with the same inputs, a fresh server process, a fresh browser page, updates disabled and reduced motion.
@@ -7,17 +27,20 @@ Use `story_load.py` from the updated checkout with Playwright, Git and an instal
 ~~~powershell
 $browser = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 7 --diffs --revisit
+python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --landing repository --fresh-checkouts --live 8 --pins 0 --runs 7 --diffs --revisit
 python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 4 --pins 4 --runs 7 --diffs --revisit
 python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 5 --landing early --diffs
 python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 8 --pins 0 --runs 5 --files 2000 --changed 100 --revisit
 python -B benchmarks/story_load.py --browser $browser --before ../before/PeekCub.pyzw --source ../after/PeekCub.pyzw --live 1 --pins 0 --runs 5 --files 10000 --changed 10000 --diffs --revisit
 ~~~
 
-The default runs two entry paths. In `all`, wait for All worktrees counts, then measure from clicking Stories. In `stories`, measure from page navigation directly into Stories. Use `--landing all` or `--landing stories` to run one path. A third option, `--landing early`, clicks as soon as navigation appears and rejects a run if the worktree list is already counted. All timings exclude server and browser process launches. The summary gives minimum, median and maximum milliseconds, followed by individual samples.
+The default runs two entry paths. In `all`, wait for All worktrees counts, then measure from clicking Stories. In `stories`, measure from page navigation directly into Stories. Use `--landing all` or `--landing stories` to run one path. Use `--landing repository` to open a single project with no saved tab and click Stories after every worktree has been counted, including rows folded under **Show all**. The `--landing early` option clicks as soon as navigation appears and rejects a run if the worktree list is already counted. All timings exclude server and browser process launches. The summary gives minimum, median and maximum milliseconds, followed by individual samples.
 
 * `list_ms` measures time until each slice has a visible open button. `first_ms` and `all_ms` end on the first animation frame with one or all expected slice counts visible. Each row must have the right slice ID, file count, added lines and removed lines. The run fails on incorrect data, page errors or failed HTTP responses.
 * `worktrees_ms` measures the preceding worktree list. `preview_requests` counts Stories requests begun before the click. `requests` counts those begun during loading. The updated app can prepare one repository's pins from the first 12 entries in the newest story while loading the list. It uses only a listed repository with working Windows notifications.
-* `--diffs` checks the selected slice, total path count and actual edited text on first open and the next slice. `--revisit` times returning to an already displayed list through All worktrees.
+* `--diffs` checks the selected slice, total path count and actual edited text on first open and the next slice. `--revisit` times returning to an already displayed list through All worktrees or the single repository.
+
+Use `--fresh-checkouts` to create independent copies of the same workload for each trial and build. This tests first access to new directories on Windows, where a directory read can trigger a write notification. Checkout creation stays outside the timer. PeekCub opens directory metadata for Git branch heads and a bounded set of top-level folders before starting the watch. Once the watch starts, a new notification still invalidates the count.
 
 The viewer can check four live slices and one batch of pinned commits at a time. Within a single checkout, at least 1,024 files newer than the index can trigger a Git path inventory. If Git also reports enough changes, PeekCub can split the line count into four reads. Only one checkout can use these extra processes at a time. Timestamps only guide scheduling. The ordinary count remains the fallback for long arguments, failed reads and any difference in Git's path sequence.
 
