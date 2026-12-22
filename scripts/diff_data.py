@@ -1,9 +1,13 @@
 """Diff-only transport. The browser holds source; the server retains identities only."""
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from hashlib import sha256
+import tempfile
+from threading import Lock
 from typing import NamedTuple
 
 from file_content import fingerprint, new_file
-from local_git import ReviewError, ReviewLimit
+from local_git import ReviewError, ReviewLimit, safe_path
 from snapshot import parse_inventory, parse_patch
 
 
@@ -83,16 +87,90 @@ def reconcile_untracked(repo, files, index, names, *, count_only=False):
     return [name for name in names if name not in restored]
 
 
-def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None):
-    # Same diff options as Repository.patch. With -z a filename is always literal,
-    # and --no-renames gives exactly one NUL-delimited record per path.
-    args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
-    raw = repo.read(*args, objects_only=bool(end), index_file=index_file)
+def numstat(entries):
+    # With -z a filename is always literal, and --no-renames gives exactly
+    # one NUL-delimited record per path.
     result = {}
-    for entry in raw.split(b"\0"):
+    for entry in entries:
         if entry:
             plus, minus, name = entry.split(b"\t", 2)
             result[name.decode("utf8")] = (0, 0) if plus == b"-" else (int(plus), int(minus))
+    return result
+
+
+# The extra inventory read pays off only for many edits. Allow one large
+# worktree at a time to use extra Git processes across all dashboard readers.
+MIN_PARALLEL_PATHS = 1024
+COUNT_JOBS = 4
+_large_count = Lock()
+
+
+def count_groups(paths):
+    """Keep Git order and use a directory only when it fits in one group."""
+    width = (len(paths) + COUNT_JOBS - 1) // COUNT_JOBS
+    groups = []
+    for start in range(0, len(paths), width):
+        stop = start + width
+        before = paths[start-1] if start else b""
+        after = paths[stop] if stop < len(paths) else b""
+        filters = {}
+        for path in paths[start:stop]:
+            folder = path.rpartition(b"/")[0]
+            if folder and not before.startswith(folder+b"/") and not after.startswith(folder+b"/"):
+                path = folder
+            filters[path] = None
+        # Leave room for Git's own options and quoting on Windows.
+        if sum(len(name)+3 for name in filters) > 12_000:
+            return []
+        names = [name.decode("utf8") for name in filters]
+        for name in names:
+            safe_path(name)
+        groups.append(names)
+    return groups
+
+
+def large_counts(repo, base, args):
+    if repo.recent_writes < MIN_PARALLEL_PATHS or not _large_count.acquire(blocking=False):
+        return None
+    try:
+        # Split the metadata budget between the path list and the workers.
+        # Charge the parent only for the verified result, as in a single read.
+        probe = copy(repo)
+        probe.metadata_left //= 2
+        raw = probe.read(*repo.diff_args(base, "--name-only", "-z"))
+        paths = raw.split(b"\0")
+        if paths.pop() or len(paths) < MIN_PARALLEL_PATHS:
+            return None
+        groups = count_groups(paths)
+        if not groups:
+            return None
+
+        def count(names):
+            reader = copy(repo)
+            reader.metadata_left //= 2 * len(groups)
+            return reader.read(*args, *names)
+
+        with ThreadPoolExecutor(max_workers=len(groups), thread_name_prefix="peekcub-count") as pool:
+            raw = b"".join(pool.map(count, groups))
+        # A save, timestamp noise, overlapping pathspecs or a missing record
+        # must never produce a partial count or seed an incorrect patch.
+        entries = raw.split(b"\0")
+        if entries.pop() or [entry.split(b"\t", 2)[-1] for entry in entries] != paths:
+            return None
+        repo.metadata_left -= len(raw)
+        return raw
+    except (OSError, ReviewError, ValueError):
+        return None
+    finally:
+        _large_count.release()
+
+
+def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None):
+    args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
+    raw = large_counts(repo, tip, args) if memo is not None else None
+    if raw is None:
+        raw = repo.read(*args, objects_only=bool(end), index_file=index_file)
+    result = numstat(raw.split(b"\0"))
     if (memo is not None and result and all(plus or minus for plus, minus in result.values())
             and sum(plus + minus for plus, minus in result.values()) < repo.lines_left):
         memo["numstat"] = tip, raw
@@ -106,6 +184,38 @@ def totals(counts):
 
 def commit_summary(repo, base, end):
     return totals(_counts(repo, base, end=end))
+
+
+def commit_summaries(repo, records):
+    """Compare explicit parents in one Git invocation, including empty comparisons."""
+    # diff-tree --stdin remembers a substituted parent on the commit object.
+    # Read roots before a backward range can assign them a temporary parent.
+    pairs = sorted(records.items(), key=lambda item: not item[1]["initial"])
+    with tempfile.TemporaryFile() as requests:
+        for _, ref in pairs:
+            # A root has no parent commit. --root compares it to the empty tree.
+            parent = "" if ref["initial"] else " " + ref["baseline"]
+            requests.write((ref["tip"] + parent + "\n").encode("ascii"))
+        requests.seek(0)
+        raw = repo.read("diff-tree", "--stdin", "--always", "--root", "-r", *repo.diff_options(),
+                        "--ignore-submodules=none", "--numstat", "-z", "--", objects_only=True, stdin=requests)
+
+    # Every header is the requested commit ID followed by NUL. A file entry
+    # always has tabs. Require the entire ordered sequence before using any count.
+    fields = raw.split(b"\0")
+    results = {}
+    pos = 0
+    for key, ref in pairs:
+        if pos >= len(fields) or fields[pos] != ref["tip"].encode("ascii"):
+            raise ReviewError("Unexpected commit order in Git summary.")
+        pos += 1
+        start = pos
+        while pos < len(fields) and b"\t" in fields[pos]:
+            pos += 1
+        results[key] = totals(numstat(fields[start:pos]))
+    if pos != len(fields) - 1 or fields[pos]:
+        raise ReviewError("Incomplete Git summary.")
+    return results
 
 
 def summary(repo, tip, binding, index, names, links, memo=None):

@@ -12,6 +12,7 @@
   const repos=repositoryIndex(id=>browse(id));
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
   let view=null,landing=null,pendingOpen=null,requestAgain=false;
+  let preparedStories=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, listing=false, disconnected=false, selection=0;
   const menu=applicationMenu();
@@ -35,7 +36,7 @@
     if(path.startsWith('window/'))headers['X-PeekCub-Window']=windowID;
     if(version)headers['X-PeekCub-Version']=version;
     if(path.endsWith('/view'))headers['X-PeekCub-Delta']='2';
-    else if(path.startsWith('worktrees'))headers['X-PeekCub-Delta']='1';
+    else if(path.startsWith('worktrees')||path==='stories'&&method==='GET'&&!active&&!force)headers['X-PeekCub-Delta']='1';
     if(force)headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
     if(path.endsWith('/view')||path.includes('/page/'))headers['X-PeekCub-Scope']=active.scope;
@@ -353,7 +354,8 @@
   function liveTitle(row){
     text($('liveName'),row.project);
     $('liveName').title=row.location;
-    if($('liveBranch').textContent!==row.label){
+    // Two ranges can end at the same commit. Bind the button to this slice.
+    if(row.slice||$('liveBranch').textContent!==row.label){
       const label=el('span');
       label.append(stories.revision(1,row.label));
       $('liveBranch').replaceChildren(icon(row.tip?'commit':'branch'),label);
@@ -624,6 +626,14 @@
     }finally{row.busy=false}
   }
 
+  function restoreLanding(){
+    presentList();
+    filterRows();
+    const row=view==='stories'?stories.get(resume?.tree):rows.get(resume?.tree);
+    if(repos.get(resume?.graph))graph.start(repos.get(resume.graph),false);
+    else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
+    route(false,resume?.parent);
+  }
   async function poll(force=false){
     if(listing||stopped||document.hidden)return;
     listing=true;
@@ -675,12 +685,7 @@
         view=preferred==='all'||preferred==='repos'||preferred==='stories'||repos.get(preferred)?preferred:
           landing||(repos.size===1?orderedRows[0].group:'repos');
         if(view==='stories')await stories.refresh();
-        presentList();
-        filterRows();
-        const row=view==='stories'?stories.get(resume?.tree):rows.get(resume?.tree);
-        if(repos.get(resume?.graph))graph.start(repos.get(resume.graph),false);
-        else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
-        route(false,resume?.parent);
+        restoreLanding();
       }else if(view!=='stories'&&view!=='repos'&&view!=='all'&&!repos.get(view)){
         browse('repos','replace');
         text($('watchNotice'),'Repository no longer available.');
@@ -698,6 +703,11 @@
       const now=Date.now();
       const queue=orderedRows.filter(row=>row.matches&&(force||!row.lastCheck||now-row.lastCheck>2300));
       if(!queue.length)return;
+      if(!preparedStories&&!active&&view!=='stories'){
+        preparedStories=true;
+        const visible=queue.filter(row=>row.primary).slice(0,24).map(row=>row.id);
+        if(visible.length)request('stories/prepare','POST','',false,visible).catch(()=>{});
+      }
       queue.sort((a,b)=>(a.lastCheck||0)-(b.lastCheck||0));
       let cursor=0;
       async function worker(){
@@ -914,6 +924,15 @@
     }catch{preferenceWarning()}
     if(stopped)return;
     hideClean.disabled=$('treeSort').disabled=false;
+    // The story database already identifies its checkouts. Only the add
+    // dialog and graph need discovery of unrelated repositories.
+    if((resume?.view||landing)==='stories'&&!resume?.graph){
+      view='stories';
+      await stories.refresh();
+      restoreLanding();
+      lastList=lastInventory=Date.now();
+      poll();
+    }
     tick();
     setInterval(tick,650);
     document.addEventListener('visibilitychange',()=>{lastList=0;tick()});

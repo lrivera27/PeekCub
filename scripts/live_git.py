@@ -13,6 +13,7 @@ import diff_data
 
 from file_content import new_file, read_page
 from local_git import Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
+from local_watch import directory_ids
 from snapshot import require
 
 
@@ -38,6 +39,22 @@ class Checkout:
             require(entry.st_ino, "The filesystem must provide stable directory identities.")
             result.append([entry.st_dev, entry.st_ino])
         return result
+
+    def alternate_identity(self, known):
+        """Accept another Python's ID format only if all three directories agree."""
+        if os.name != "nt":
+            return None
+        pairs = [directory_ids(path) for path in (self.root, self.store, self.common)]
+        if all(pairs):
+            legacy, extended = map(list, zip(*pairs))
+            if known == legacy:
+                return extended
+            if known == extended:
+                return legacy
+
+    def matches(self, identity):
+        current = self.identity()
+        return current == identity or (bool(identity) and self.alternate_identity(current) == identity)
 
     @classmethod
     def locate(cls, root):
@@ -96,6 +113,7 @@ class LiveRepo(Repository):
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
         self.common = checkout.common
         self.gitlinks = {}
+        self.recent_writes = 0
 
     def index_stamp(self):
         try:
@@ -106,7 +124,8 @@ class LiveRepo(Repository):
 
     def guard_paths(self, base, memo):
         """Git for Windows can follow a junction during diff. Inspect parents first."""
-        stamp = base, self.index_stamp()
+        index_stamp = self.index_stamp()
+        stamp = base, index_stamp
         cached = memo.get("paths")
         if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
             tracked = self.read("ls-files", "--cached", "--stage", "-z")
@@ -137,13 +156,15 @@ class LiveRepo(Repository):
             cached = stamp, time.monotonic()+60, sorted(paths | (directories - {""})), gitlinks
             memo["paths"] = cached
         self.gitlinks = cached[3]
-        self.check_paths(cached[2])
-        return stamp[1]
+        index_time = index_stamp[1] if index_stamp else None
+        self.recent_writes = self.check_paths(cached[2], index_time)
+        return index_stamp
 
-    def check_paths(self, paths):
+    def check_paths(self, paths, index_time=None):
         # Paths are validated and sorted so a linked parent is rejected
         # before inspecting anything below it. Recheck on every read.
         prefix = str(self.root) + os.sep
+        recent = 0
         for name in paths:
             try:
                 entry = os.lstat(prefix + name)
@@ -152,6 +173,10 @@ class LiveRepo(Repository):
             require(not link(entry) and (stat.S_ISDIR(entry.st_mode) or
                     stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1),
                     "A tracked or selected path is linked or unsafe. Live review paused.")
+            # A scheduling hint only. Git still determines every changed path.
+            if index_time and entry.st_mtime_ns > index_time and stat.S_ISREG(entry.st_mode):
+                recent += 1
+        return recent
 
     def guard_selection(self, paths):
         selected = set(paths)
@@ -307,13 +332,18 @@ class LiveRepo(Repository):
 def open_repo(root, identity, memo):
     checkout = Checkout.locate(root)
     if identity is not None:
-        require(checkout.identity() == identity, "Checkout replaced. Refresh the worktree list.")
+        require(checkout.matches(identity), "Checkout replaced. Refresh the worktree list.")
     return LiveRepo(checkout, memo=memo)
 
 
-def target(root, *, identity=None, memo=None):
+def target(root, *, identity=None, memo=None, expected=None):
     repo = open_repo(root, identity, memo)
-    return repo, repo.branch(), repo.head()
+    binding = repo.branch()
+    # A saved starting commit was already resolved by Git. Confirm it against
+    # the current ref; let Git resolve HEAD whenever it has moved.
+    if expected and repo.same_head(binding, expected):
+        return repo, binding, expected
+    return repo, binding, repo.head()
 
 
 class LiveChecks:
@@ -437,13 +467,16 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
         updated = refresh_files(record, memo, known, scope, changes)
         if updated is not None:
             return updated
-    repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo)
-    require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
-    counted, numstat = memo.pop("numstat", (None, None))
-    base = record.get("baseline", tip)
+    base = record.get("baseline")
     if "baseline" in record:
         require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
                 "Invalid starting commit.")
+    repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo, expected=base)
+    require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
+    counted, numstat = memo.pop("numstat", (None, None))
+    if base is None:
+        base = tip
+    else:
         require(binding == record["branch"], "This worktree switched branches. Switch back to resume this slice.")
         if base != tip and memo.get("ancestor") != (base, tip):
             try:
@@ -494,7 +527,8 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
                                   included=len(names), send=detail, page=page)
     if page is None:
         result["head"] = tip
-    require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
+    if not repo.same_head(binding, tip):
+        require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
     if "model" in result:
         remember(memo, result, retained, repo, index_stamp, files)
@@ -557,15 +591,35 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
     return result, retained
 
 
+def validate_commit_pair(record):
+    require(all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", record[key]) for key in ("baseline", "tip")),
+            "Invalid commit ID.")
+
+
+def pinned_counts(records, memo):
+    if not records:
+        return {}
+    first = next(iter(records.values()))
+    checkout = Checkout.locate(Path(first["root"]))
+    require(checkout.matches(first["identity"]) and str(checkout.store) == first["store"],
+            "The original repository has been replaced.")
+    for record in records.values():
+        require(record["root"] == first["root"] and record["store"] == first["store"]
+                and (record["identity"] == first["identity"] or checkout.matches(record["identity"])),
+                "Choose comparisons in one repository.")
+        validate_commit_pair(record)
+    repo = LiveRepo(checkout, memo=memo)
+    return diff_data.commit_summaries(repo, records)
+
+
 def pinned(record, memo, known=None, *, detail=True, page=None):
     """Read two immutable trees. Never combine a commit with current working files."""
     root = Path(record["root"])
     checkout = Checkout.locate(root)
-    require(checkout.identity() == record["identity"], "The original repository has been replaced.")
+    require(checkout.matches(record["identity"]), "The original repository has been replaced.")
     repo = LiveRepo(checkout, memo=memo)
     base, tip = record["baseline"], record["tip"]
-    require(all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value) for value in (base, tip)),
-            "Invalid commit ID.")
+    validate_commit_pair(record)
     if not detail:
         return diff_data.commit_summary(repo, base, tip)
     files = diff_data.tracked(repo, base, end=tip)

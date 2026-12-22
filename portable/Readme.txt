@@ -90,6 +90,8 @@ Follow a story
   in the list or diff to change the start of a live slice or either end of
   a pinned slice. Pick a recent commit or use Other local revision to enter
   a hash, branch, tag or HEAD~1. Save updates the slice in place.
+  You can open a slice while counts load. Press R in Stories to recount
+  the visible slices. Counts shared with the worktree list stay in memory.
   Use the pencil to edit, reorder or remove a slice. Git stays intact.
   Use Base to index and Unstaged for a live slice. Return to All changes
   to mark the slice reviewed. The mark clears when the comparison changes.

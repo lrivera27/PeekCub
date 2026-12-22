@@ -16,13 +16,13 @@ from local_git import ReviewError
 from stories import StoryStore, checkout_at, recent_commits
 
 
-def post(app, data, *, origin=None, content_type="application/json"):
+def post(app, data, *, origin=None, content_type="application/json", path="/api/stories"):
     client = http.client.HTTPConnection(*app.server_address, timeout=12)
     headers = {"Authorization": "Bearer " + app.token, "Origin": origin or app.origin,
                "Content-Type": content_type}
     try:
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
-        client.request("POST", "/api/stories", body, headers)
+        client.request("POST", path, body, headers)
         response = client.getresponse()
         return response.status, json.loads(response.read())
     finally:
@@ -436,6 +436,31 @@ class StoryTests(DashboardCase):
             self.assertEqual(errors, [])
             browser.close()
 
+    def test_header_edits_the_selected_range_when_two_slices_share_a_tip(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.file("math.py", "third revision\n")
+        self.commit("Third")
+        first = self.add(name="One commit", commit="HEAD")
+        second = self.add(name="Two commits", base="HEAD~2", commit="HEAD")
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find("#browseStories").click()
+            find(".sliceOpen").first.click()
+            expect(find("#storyJump")).to_have_value(first)
+            find("#nextSlice").click()
+            expect(find("#storyJump")).to_have_value(second)
+            find("#liveBranch .endCommit").click()
+            expect(find("#editStoryTitle")).to_have_value("Two commits")
+            find("#editCommit").select_option(self.head)
+            find("#saveStoryEdit").click()
+            expect(find("#meta .endCommit")).to_have_text(self.head[:10])
+            self.assertEqual(self.stories.get(second)[0]["tip"], self.head)
+            self.assertNotEqual(self.stories.get(first)[0]["tip"], self.head)
+            browser.close()
+
     def test_browser_cli_and_worktree_review_round_trip(self):
         expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "a live edit\n")
@@ -459,6 +484,7 @@ class StoryTests(DashboardCase):
             self.cli("add", "Another story", "--commit", "HEAD~1")
             expect(find(".storyCard")).to_have_count(2, timeout=9500)
             find("#searchReviews").fill("live draft")
+            expect(find(".sliceLine:visible")).to_have_count(1)
             find("#searchReviews").press("Enter")
             expect(find(".reader")).to_contain_text("a live edit")
             find("#reviewSlice").click()

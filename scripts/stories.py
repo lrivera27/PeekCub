@@ -11,7 +11,7 @@ import unicodedata
 
 from live_git import Checkout, LiveRepo, pinned, scan
 from local_watch import ChangeHint
-from local_git import ReviewError, local_directory
+from local_git import MAX_INPUT, ReviewError, local_directory
 from snapshot import require
 from worktrees import digest, project_id
 
@@ -47,7 +47,7 @@ def recent_commits(checkout, tip=None):
 
 def saved_checkout(ref):
     checkout = Checkout.locate(Path(ref["root"]))
-    require(checkout.identity() == ref["identity"] and str(checkout.store) == ref["store"],
+    require(checkout.matches(ref["identity"]) and str(checkout.store) == ref["store"],
             "The original checkout has been replaced.")
     return checkout
 
@@ -67,13 +67,25 @@ def matching_slice(db, story, ref, key, exclude=""):
         return db.execute("SELECT id, source FROM slices WHERE story=? AND target_key=? AND id<>?",
                           (story, target, exclude)).fetchone()
 
-    match = find(key)
-    if match or ref["tip"]:
-        return match
-    automatic = target_key(ref, automatic=True)
-    other = find(automatic if key != automatic else target_key(ref))
-    if other and json.loads(other["source"])["baseline"] == ref["baseline"]:
-        return other
+    def match(source, target):
+        exact = find(target)
+        if exact or source["tip"]:
+            return exact
+        automatic = target_key(source, automatic=True)
+        other = find(automatic if target != automatic else target_key(source))
+        if other and json.loads(other["source"])["baseline"] == source["baseline"]:
+            return other
+
+    existing = match(ref, key)
+    if existing or os.name != "nt":
+        return existing
+    # A different local Python may have added the same slice to this story.
+    checkout = Checkout.locate(Path(ref["root"]))
+    alternate = checkout.alternate_identity(ref["identity"])
+    if alternate and alternate != ref["identity"]:
+        alias = dict(ref, identity=alternate)
+        automatic = key == target_key(ref, automatic=True)
+        return match(alias, target_key(alias, automatic=automatic))
 
 
 def reference(checkout, commit=None, base=None, displayed=None):
@@ -170,23 +182,52 @@ class StoryStore:
                 self.db = None
 
     def list(self):
+        return self.index()[0]
+
+    def index(self):
+        """Read public rows and their private targets in one consistent snapshot."""
         if self.path is not None and not self.path.exists() and self.db is None:
-            return []
+            return [], {}
+        targets = {}
         with self.transaction() as db:
             groups = {row["id"]: dict(id=row["id"], title=row["title"], slices=[])
                       for row in db.execute("SELECT * FROM stories ORDER BY rowid DESC")}
-            for row in db.execute("SELECT * FROM slices ORDER BY position"):
+            for row in db.execute("""SELECT slices.* FROM slices JOIN stories ON stories.id=slices.story
+                                     ORDER BY stories.rowid DESC, slices.position"""):
                 ref = json.loads(row["source"])
                 public = {key: ref[key] for key in ("project", "group", "branch", "baseline", "tip", "initial")}
                 groups[row["story"]]["slices"].append(dict(public, id=row["id"], title=row["title"],
                                                           reviewed=bool(row["reviewed"])))
-            return list(groups.values())
+                if ref["tip"] or not row["reviewed"]:
+                    targets[row["id"]] = ref
+            return list(groups.values()), targets
+
+    def first_pins(self):
+        """Consider only the first screen of the newest story for read-ahead."""
+        if self.db is None and (self.path is None or not self.path.exists()):
+            return {}
+        with self.transaction() as db:
+            rows = db.execute("""SELECT id, source FROM slices
+                                 WHERE story=(SELECT id FROM stories ORDER BY rowid DESC LIMIT 1)
+                                 ORDER BY position LIMIT 12""")
+            refs = {row["id"]: json.loads(row["source"]) for row in rows}
+        return {key: ref for key, ref in refs.items() if ref["tip"]}
 
     def get(self, item):
         with self.transaction() as db:
             row = db.execute("SELECT source, reviewed FROM slices WHERE id=?", (item,)).fetchone()
             if row is not None:
                 return json.loads(row["source"]), row["reviewed"]
+
+    def selected(self, items):
+        """Resolve only the visible slice IDs. No client-supplied paths or revisions."""
+        require(isinstance(items, list) and 1 <= len(items) <= 24 and
+                all(isinstance(key, str) and re.fullmatch("[a-f0-9]{16}", key) for key in items),
+                "Choose up to 24 slices.")
+        params = ",".join("?" for _ in items)
+        with self.transaction() as db:
+            rows = db.execute(f"SELECT id, source FROM slices WHERE id IN ({params})", items)
+            return {row["id"]: json.loads(row["source"]) for row in rows}
 
     def commits(self, item):
         row = self.get(item)
@@ -235,7 +276,12 @@ class StoryStore:
             require(commit is None and isinstance(base, str), "Choose a starting commit for this live slice.")
         checkout = saved_checkout(previous)
         updated, key, _ = reference(checkout, commit, base, displayed={"branch": previous["branch"]})
-        require(updated["identity"] == previous["identity"], "The original checkout has been replaced.")
+        if updated["identity"] != previous["identity"]:
+            require(checkout.alternate_identity(updated["identity"]) == previous["identity"],
+                    "The original checkout has been replaced.")
+            # Keep the stored ID format and automatic tracking key across Python upgrades.
+            updated["identity"] = previous["identity"]
+            key = target_key(updated)
         # The branch recorded when pinning may be different from the main checkout's branch.
         updated["branch"] = previous["branch"]
         return previous, updated, key
@@ -308,10 +354,11 @@ class StoryStore:
 
 class StoryReader:
     """Only keep invalidation hints for the currently open slice, never source."""
-    def __init__(self, store, notifications, checks):
+    def __init__(self, store, notifications, checks, hints):
         self.store = store
         self.notifications = notifications
         self.checks = checks
+        self.hints = hints
         self.lock = Lock()
         self.item = self.source = self.watch = self.summary = None
         self.memo = {}
@@ -334,6 +381,7 @@ class StoryReader:
                 self.close()
                 if not ref["tip"]:
                     self.watch = self.notifications.submit(ChangeHint, ref).result()
+                self.memo = self.hints(item, ref)
                 self.item = item
                 self.source = ref
             cached = self.summary
@@ -347,10 +395,14 @@ class StoryReader:
             else:
                 self.summary = None
                 try:
-                    incremental = partial and not force and cached and cached["version"] == known
+                    delta = changes if partial and cached and cached["version"] == known else None
+                    # The new watch has no previous reading. The list's own
+                    # quiet watch vouched for these counts before we copied them.
+                    if not changes and "numstat" in self.memo:
+                        delta = set()
                     result = pinned(ref, self.memo, known) if ref["tip"] else scan(
                         ref, detail=True, memo=self.memo, known=known, scope=scope,
-                        changes=changes if incremental else None)
+                        changes=None if force else delta)
                 except OSError as exc:
                     raise ReviewError("The original checkout is unavailable. Restore the folder or remove this slice.") from exc
                 if result["state"] == "unavailable":
@@ -366,51 +418,95 @@ class StoryReader:
 
 class StorySummaries:
     """Read list counts independently of the open diff. Keep only a screenful of watches."""
+    capacity = 24
 
-    def __init__(self, store, notifications):
+    def __init__(self, store, notifications, hints, live_count):
         self.store = store
         self.notifications = notifications
+        self.hints = hints
+        self.live_count = live_count
         self.lock = Lock()
         self.recent = OrderedDict()
 
     def close(self):
         with self.lock:
-            for watch, _, _ in self.recent.values():
+            for watch, _, _, _ in self.recent.values():
                 watch.close()
             self.recent.clear()
 
-    def read(self, item, force=False):
+    def open_hints(self, item, ref):
+        """Reuse counts from either list. The patch reader checks every path and hunk."""
+        hints = self.hints(ref, opening=True)
+        if ref["tip"] or "numstat" in hints:
+            return hints
         with self.lock:
-            row = self.store.get(item)
-            if not row:
+            entry = self.recent.get(item)
+            if not entry:
+                return hints
+            watch, _, _, counts = entry
+            if counts and counts[0] == ref["baseline"] and watch.unchanged():
+                hints["numstat"] = counts
+        return hints
+
+    def cached(self, item, ref):
+        """Return a verified unreviewed count on the next list poll without another request."""
+        with self.lock:
+            entry = self.recent.get(item)
+            if not entry:
                 return None
-            ref, reviewed = row
-            if ref["tip"]:
-                return pinned(ref, {}, detail=False)
+            watch, saved, summary, _ = entry
+            if not summary or saved != (ref["baseline"], None) or not watch.unchanged():
+                return None
+        saved_checkout(ref)
+        return summary
+
+    def read(self, item, force=False):
+        row = self.store.get(item)
+        if not row:
+            return None
+        ref, reviewed = row
+        if ref["tip"]:
+            return pinned(ref, self.hints(ref), detail=False)
+        # When Stories opened during discovery, the worktree may have
+        # finished its count while this row waited for a reader.
+        if not force and not reviewed:
+            ready = self.live_count(ref)
+            if ready:
+                return dict(ready, reviewed=False)
+        with self.lock:
             if item not in self.recent:
-                if len(self.recent) >= 24:
-                    _, (old, _, _) = self.recent.popitem(last=False)
+                if len(self.recent) >= self.capacity:
+                    _, (old, _, _, _) = self.recent.popitem(last=False)
                     old.close()
                 fresh = self.notifications.submit(ChangeHint, ref).result()
-                self.recent[item] = fresh, None, None
+                self.recent[item] = fresh, None, None, None
             self.recent.move_to_end(item)
-            watch, saved, summary = self.recent[item]
+            watch, saved, summary, _ = self.recent[item]
             dirty = self.notifications.submit(watch.changed).result()
             if not force and not dirty and summary and saved == (ref["baseline"], reviewed):
                 return summary
-            # An edit can change the content without changing line counts. Check
-            # the patch fingerprint only for reviewed slices, never read the base
-            # file contents or send source to the list.
-            self.recent[item] = watch, None, None
-            data = scan(ref, verify=bool(reviewed))
-            if data["state"] == "unavailable":
-                if reviewed:
-                    self.store.clear_stale_review(item, reviewed)
-                return dict(data, reviewed=False)
-            if reviewed and (data["skipped"] or data["version"] != reviewed):
+            # Only publish if a newer read or eviction hasn't replaced this entry.
+            reading = watch, None, None, None
+            self.recent[item] = reading
+
+        # Git runs outside the watch lock. A reviewed slice still needs its
+        # patch fingerprint because an edit can preserve all the line counts.
+        memo = self.hints(ref, force=force)
+        data = scan(ref, verify=bool(reviewed), memo=memo)
+        if data["state"] == "unavailable":
+            if reviewed:
                 self.store.clear_stale_review(item, reviewed)
-                reviewed = None
-            summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped", "blocked")}
-            summary["reviewed"] = bool(reviewed)
-            self.recent[item] = watch, (ref["baseline"], reviewed), summary
-            return summary
+            return dict(data, reviewed=False)
+        if reviewed and (data["skipped"] or data["version"] != reviewed):
+            self.store.clear_stale_review(item, reviewed)
+            reviewed = None
+        summary = {key: data[key] for key in ("state", "count", "added", "removed", "skipped", "blocked")}
+        summary["reviewed"] = bool(reviewed)
+        # Bound the combined per-path counts to one input budget. No source or patches.
+        counts = memo.get("numstat")
+        if counts and len(counts[1]) > MAX_INPUT // self.capacity:
+            counts = None
+        with self.lock:
+            if self.recent.get(item) is reading:
+                self.recent[item] = watch, (ref["baseline"], reviewed), summary, counts
+        return summary
