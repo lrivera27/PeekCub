@@ -1,11 +1,11 @@
 /* The two views use the same live worktrees. Keep saved changes separate
    from the immutable history, even when several branches share one tip. */
 #repoViews,#repoViews button,.sectionHeading,.sectionHeading h2,#resultSteps,
-.commitMeta,.commitTally,#historyFooter,.commitEntry,.commitTitleLine{display:flex;align-items:center}
+.commitMeta,.commitTally,#historyFooter,.commitEntry{display:flex;align-items:center}
 #dashboard[data-view=repo] .watchHeading{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px}
 #dashboard[data-view=repo] .treeControls{grid-column:1/-1}
 #dashboard[data-view=repo] #searchBox{flex:1;min-width:0}
-#repoViews{padding:3px;gap:2px;background:var(--top);border:1px solid var(--line);border-radius:11px}
+#repoViews{align-self:center;padding:3px;gap:2px;background:var(--top);border:1px solid var(--line);border-radius:11px}
 #repoViews button{padding:0 15px;min-height:36px;gap:7px;font-size:13.5px;color:var(--sub);font-weight:550;justify-content:center}
 #repoViews button:hover{background:var(--hover);color:var(--fg)}
 #repoViews button[aria-pressed=true]{color:var(--sel-ink);background:var(--deep);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 30%,transparent)}
@@ -19,7 +19,7 @@
 #dashboard[data-mode=commits] .worktreeEntry:first-child{border-top:0}
 #dashboard[data-mode=commits] .worktreeEntry .tool{align-self:center;margin:0;width:36px;padding:0;justify-content:center}
 #dashboard[data-mode=commits] .worktreeEntry .tool span,
-#dashboard[data-mode=commits] :is(.treeCommit,.treeDate,.barStats){display:none}
+#dashboard[data-mode=commits] :is(.treeCommit,.treeDate,.barStats,.pathPrefix){display:none}
 #dashboard[data-mode=commits] .watchRow{grid-template-columns:minmax(0,1fr) auto 16px;grid-area:1/1;min-height:62px;padding:11px 15px}
 #dashboard[data-mode=commits] .watchIcon{width:33px;height:33px;border-radius:10px}
 #dashboard[data-mode=commits] .watchOpen{gap:12px}
@@ -35,6 +35,7 @@
 #dashboard[data-mode=commits] #emptyReason{font-size:13.5px;letter-spacing:0;font-weight:450;color:var(--sub)}
 #dashboard[data-mode=commits] #noResults button{font-size:13px}
 #commits{margin-top:22px}
+#commits:has(+ #liveHeading){margin:0 0 22px}
 .commitFilter{height:33px;min-width:0;max-width:48%}
 .commitFilter select{min-width:0;max-width:100%;text-overflow:ellipsis;font-size:13px}
 #commitList:not(:empty){background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:var(--surface-shadow)}
@@ -54,20 +55,25 @@
 .commitInfo{font-size:12px;margin-top:3px;color:var(--muted)}
 .commitMeta,.commitTally{gap:12px;font-size:12.5px;color:var(--sub);white-space:nowrap}
 .commitHash{color:var(--info);font:12.5px var(--mono)}
-.commitDate{text-align:right;width:60px;color:var(--muted)}
+.commitDate{text-align:right;min-width:72px;color:var(--muted)}
 .commitTally,.commitTally .numstat{justify-content:flex-end}
 .commitTally .numstat{min-width:88px}
 .pinCommit{margin:0 12px 0 4px;color:var(--accent)}
 #historyFooter{color:var(--muted);margin:14px 0 0;font-size:13px;gap:10px;justify-content:center}
 #moreCommits{font-size:13px;font-weight:560;color:var(--accent);padding:8px 12px;background:var(--deep)}
 #resultSteps{gap:4px;white-space:nowrap;font-size:12.5px;color:var(--sub)}
+#liveBar[data-commit] #liveName{flex-shrink:0;max-width:14vw}
+@media(max-width:1040px){
+  #liveBar[data-commit] #liveName{display:none}
+  #liveBar[data-commit] #liveBranch:not(:empty){display:flex}
+}
 @media(max-width:900px){
   .commitRow{grid-template-columns:32px minmax(0,1fr) auto 16px;gap:4px 12px}
   .commitRow>i:first-child{grid-area:1/1/3/2}
   .commitRow>i:last-child{grid-area:1/4/3/5}
   .commitText{grid-area:1/2}.commitMeta{grid-area:2/2}
   .commitTally{grid-area:1/3/3/4;flex-direction:column;align-items:flex-end;gap:3px}
-  .commitDate{width:auto}
+  .commitDate{min-width:0}
   #dashboard[data-mode=commits] .watchTarget{display:block}
   #dashboard[data-mode=commits] .treeMeta{max-width:none}
   #dashboard[data-mode=commits] .watchStats{flex-direction:column;align-items:flex-end}
@@ -75,6 +81,7 @@
 @media(max-width:675px){
   #dashboard[data-view=repo] .watchHeading{display:flex;gap:14px}
   #dashboard[data-view=repo] #searchBox{flex-basis:45%}
+  #repoViews{align-self:stretch}
   #repoViews button{flex:1}
   .sectionHeading h2{font-size:14.5px}
   #dashboard[data-mode=commits] .worktreeEntry{padding:0;grid-template-columns:minmax(0,1fr) 34px 40px}
@@ -92,4 +99,13 @@
   .commitTally .numstat{min-width:0}
   .pinCommit{margin:0 6px 0 0}
   #resultSteps{gap:0}
+}
+@media(max-width:520px){
+  /* Put the comparison on its own line so the scope picker, Back and
+     result buttons still work together at phone widths. */
+  body:not([data-mode=home]) #appBar:has(#resultSteps:not([hidden]),#liveBar[data-commit]){
+    flex-wrap:wrap;height:auto;row-gap:2px;padding-block:6px 8px}
+  #appBar:has(#resultSteps:not([hidden]),#liveBar[data-commit]) #liveBar{order:2;flex-basis:100%;height:32px}
+  #appBar:has(#resultSteps:not([hidden])) #liveBranch:not(:empty){display:flex}
+  #appBar:has(#resultSteps:not([hidden])) #status{display:none}
 }

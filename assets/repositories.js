@@ -29,6 +29,27 @@ function repositoryIndex(open){
     return {id,node,title,path,last,subject,date,count,notice,status,delta};
   }
 
+  // The compact list only needs the shortest unique folder suffix. Keep
+  // the full path for Worktrees, the accessible label and the tooltip.
+  function locationHints(members){
+    const counts=new Map();
+    const paths=members.map(row=>{
+      const parts=row.location.split(/(?<=[\\/])/);
+      const suffixes=[];
+      for(const part of parts.reverse()){
+        const path=part+(suffixes.at(-1)||'');
+        suffixes.push(path);
+        counts.set(path,(counts.get(path)||0)+1);
+      }
+      return suffixes;
+    });
+    members.forEach((row,i)=>{
+      const name=paths[i].find(path=>counts.get(path)===1)||row.location;
+      const prefix=row.location.slice(0,row.location.length-name.length);
+      row.hint.replaceChildren(el('span','pathPrefix',prefix),name);
+    });
+  }
+
   function sync(rows){
     const groups=new Map();
     for(const row of rows){
@@ -45,6 +66,7 @@ function repositoryIndex(open){
       const primary=members.find(item=>item.primary)||members[0];
       const latest=members.reduce((a,b)=>(a.committed??0)>=(b.committed??0)?a:b,primary);
       repo.members=members;
+      locationHints(members);
       repo.name=primary.project;
       repo.location=primary.location;
       repo.search=[repo.name,...members.map(r=>r.location)].join(' ').toLowerCase();

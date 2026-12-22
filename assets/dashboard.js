@@ -110,14 +110,16 @@
   function describe(row){
     const branch=row.label;
     row.search=[row.project,branch,row.location,row.subject,row.oid].join(' ').toLowerCase();
-    text(row.heading,row.subject||'No commit message');
+    text(row.heading,row.subject||'(no subject)');
     text(row.projectName,row.project);
     text(row.branchName,branch);
     text(row.hash,row.oid.slice(0,8));
-    text(row.hint,row.location);
+    row.latest.hidden=!row.oid;
+    row.latest.title=['Open latest commit',row.subject,row.oid].join('\n');
+    row.latest.setAttribute('aria-label','Open latest commit on '+branch+' · '+row.hash.textContent+' · '+row.heading.textContent);
     row.add.setAttribute('aria-label','Add '+row.project+' · '+branch+' to story');
-    row.node.title=[row.subject,row.oid,row.location].filter(Boolean).join('\n');
-    row.node.setAttribute('aria-label',[row.project,branch,row.subject,row.location,row.count.textContent,
+    row.node.title='Open worktree\n'+row.location;
+    row.node.setAttribute('aria-label',['Open worktree',row.project,branch,row.location,row.count.textContent,
       row.delta.hidden?'':row.summary.added+' additions, '+row.summary.removed+' deletions',
       row.issue.textContent].filter(Boolean).join(' · '));
   }
@@ -150,6 +152,7 @@
   }
   function rememberList(origin){
     const list={query:searchBox.value,scroll:dashboard.scrollTop};
+    if(showingCommits())list.ref=commits.filters.get(view)||'';
     lists.set(listKey(),list);
     const slice=origin?.closest('.sliceLine')?.dataset.key;
     visits.set(current.key,{list,origin:slice?null:origin,slice,sort:$('treeSort').value,hideClean:hideClean.checked});
@@ -287,6 +290,7 @@
         orderRows();
       }
     }
+    if(saved?.ref!=null)commits.filters.set(view,saved.ref);
     searchBox.value=saved?.query||'';
     $('watchNotice').textContent='';
     presentList();
@@ -298,6 +302,17 @@
     const fallback=$('searchBox').hidden||deviceKeyboard?$('listTitle'):searchBox;
     const focus=origin?.isConnected&&origin.getClientRects().length?origin:fallback;
     focus.focus({preventScroll:true});
+    if(visit?.stepped&&focus===origin)focus.scrollIntoView({block:'nearest'});
+    if(showingCommits()&&saved&&(!origin?.isConnected||dashboard.scrollTop<saved.scroll)){
+      const entry=current;
+      commits.ready().then(ready=>{
+        if(!ready||current!==entry||active||document.activeElement!==focus)return;
+        dashboard.scrollTop=saved.scroll;
+        const result=commits.get(origin?.dataset.oid)?.node;
+        result?.focus({preventScroll:true});
+        if(visit?.stepped)result?.scrollIntoView({block:'nearest'});
+      });
+    }
   }
 
   function restore(target){
@@ -390,6 +405,7 @@
   }
 
   function liveTitle(row){
+    $('liveBar').toggleAttribute('data-commit',!!row.commit);
     text($('liveName'),row.project);
     $('liveName').title=row.location;
     // Two ranges can end at the same commit. Bind the button to this slice.
@@ -412,9 +428,10 @@
     glyph.append(icon('branch'));
     const meta=el('span','treeMeta');
     meta.append(row.projectName,row.branchName);
-    const latest=el('span','treeCommit');
-    latest.append(row.hash,row.heading);
-    target.append(meta,latest,row.hint);
+    row.latest=el('button','treeCommit');
+    row.latest.append(icon('commit'),row.hash,row.heading);
+    row.latest.onclick=()=>openWorktree(commits.comparison(row,row.oid,row.subject,row.latest));
+    target.append(meta,row.hint);
     row.when.append(row.date,row.hour);
     open.append(glyph,target);
     const numbers=el('span','watchStats');
@@ -432,7 +449,7 @@
     historyButton.setAttribute('aria-label','Git graph for '+row.project+' · '+row.location);
     historyButton.append(icon('graph'),el('span','','Git graph'));
     historyButton.onclick=()=>graph.start(repos.get(row.group),true,historyButton);
-    row.entry.append(row.node,historyButton,row.add);
+    row.entry.append(row.node,historyButton,row.add,row.latest);
     $('watchList').append(row.entry);
     rows.set(item.id,row);
     paintRow(row,{state:'checking'});
@@ -440,6 +457,21 @@
   }
 
   let sequence=[];
+  function commitResults(){
+    const live=orderedRows.filter(item=>!item.node.hidden);
+    const history=commits.items();
+    return searchBox.value.trim()?[...history,...live]:[...live,...history];
+  }
+  function collectResults(row){
+    sequence=commitResults();
+    // Forward may refer to a row from an earlier render of this page.
+    if(row.commit){
+      const index=sequence.findIndex(r=>r.commit&&r.tip===row.tip);
+      if(index>=0)sequence[index]=row;
+    }
+    if(!sequence.includes(row))sequence=[];
+    showSteps(row);
+  }
   function showSteps(row){
     const index=sequence.indexOf(row);
     $('resultSteps').hidden=index<0||sequence.length<2;
@@ -461,11 +493,18 @@
     if(switching){
       if(Diff.hasData())active.savedViews.set(active.scope,Diff.memory());
       Diff.reset();
+      const list=visits.get(current.key-1);
+      if(list&&sequence.includes(row)){
+        list.origin=row.commit?commits.get(row.tip)?.node:row.node;
+        list.stepped=true;
+      }
     }else{
       if(push)rememberList(row.node);
       if(showingCommits()&&!row.graph){
-        sequence=[...orderedRows.filter(item=>!item.node.hidden),...commits.items()];
-        if(!sequence.includes(row))sequence=[];
+        collectResults(row);
+        commits.ready().then(ready=>{
+          if(ready&&active===row)collectResults(row);
+        });
       }
     }
     if(row.commit)commits.prepare(row);
@@ -818,6 +857,7 @@
     }
   }
   function search(){
+    if(showingCommits())dashboard.scrollTop=0;
     filterRows();
     clearTimeout(searchTimer);
     searchTimer=setTimeout(checkVisible,150);
@@ -855,7 +895,7 @@
   function results(){
     if(view==='stories')return stories.results();
     if(view==='repos')return repos.results();
-    if(showingCommits())return [...$('watchList').querySelectorAll('.watchRow:not([hidden])'),...commits.results()];
+    if(showingCommits())return commitResults().map(row=>row.node);
     return $('watchList').querySelectorAll('.watchRow:not([hidden])');
   }
   function moveResult(e){
@@ -871,7 +911,7 @@
     const target=next[e.key]<0?searchBox:items[next[e.key]];
     target?.focus();
   }
-  document.addEventListener('keydown',e=>{
+  document.addEventListener('keydown',async e=>{
     if(stopped||e.defaultPrevented||hasModal()||!menu.hidden)return;
     if(active?.graph&&graph.key(e))return;
     if(active&&sequence.length&&e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&
@@ -910,6 +950,9 @@
     }
     if(e.key==='Enter'||e.key==='ArrowDown'){
       e.preventDefault();
+      if(showingCommits()&&searchBox.value.trim()){
+        if(!await commits.ready()||active||stopped||document.activeElement!==searchBox)return;
+      }
       const first=results()[0];
       if(e.key==='Enter')first?.click();else first?.focus();
     }

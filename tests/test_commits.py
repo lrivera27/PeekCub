@@ -1,4 +1,5 @@
 """Exercise repository history separately from the live worktree and Git graph."""
+from contextlib import ExitStack
 from unittest.mock import patch
 
 from test_dashboard import DashboardCase
@@ -102,3 +103,146 @@ class CommitTests(DashboardCase):
             self.git("config", "filter.new.clean", "must-not-run")
             self.assertIn("filters", post(server, request, path=path)[1]["error"])
             self.assertEqual(server.stories.list(), [])
+
+
+class CommitNavigation(DashboardCase):
+    def setUp(self):
+        super().setUp()
+        self.expect, playwright, binary = self.browser_tools()
+        self.file("working.md", "a staged change\n")
+        self.git("add", "working.md")
+        self.file("draft.md", "only in my checkout\n")
+        self.head, self.parent = self.git("rev-list", "HEAD").decode().splitlines()
+        self.git("branch", "earlier", self.parent)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.app = stack.enter_context(running(Dashboard(0, [self.repo], self.home)))
+        pw = stack.enter_context(playwright())
+        browser = pw.chromium.launch(executable_path=binary)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page(viewport={"width": 1280, "height": 800})
+        self.page.set_default_timeout(6000)
+        self.errors = []
+        self.page.on("pageerror", lambda exc: self.errors.append(str(exc)))
+        self.find = self.page.locator
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def start(self):
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.expect(self.find("#commitsTab")).to_have_attribute("aria-pressed", "true")
+        self.expect(self.find(".watchRow")).to_be_visible()
+        self.expect(self.find(".commitFiles").first).to_have_text("3 files")
+
+    def test_immediate_search_and_result_steps_restore_the_selected_comparison(self):
+        self.start()
+        search = self.find("#searchReviews")
+        rows = self.find(".commitRow")
+        # The live worktree has the same latest subject. Enter while the
+        # search is still loading should open the matching commit.
+        search.fill("Change")
+        search.press("Enter")
+        self.expect(self.find("#liveBranch")).to_contain_text(self.head[:8])
+        self.expect(self.find(".fileItem")).to_have_count(3)
+        self.expect(self.find("#compare")).to_be_hidden()
+        self.page.keyboard.press("Escape")
+        self.expect(search).to_have_value("Change")
+        self.expect(rows.first).to_be_focused()
+        self.page.keyboard.press("Escape")
+        self.expect(rows).to_have_count(2)
+        search.press("ArrowDown")
+        self.expect(self.find(".watchRow")).to_be_focused()
+        self.page.keyboard.press("ArrowDown")
+        self.expect(rows.first).to_be_focused()
+        self.page.keyboard.press("Enter")
+        self.expect(self.find("#resultPosition")).to_have_text("2 / 3")
+        self.find('.fileItem[aria-label="math.py"]').click()
+        self.page.keyboard.press("Shift+ArrowDown")
+        self.expect(self.find("#meta")).to_contain_text("Empty tree")
+        self.expect(self.find("#nextResult")).to_be_disabled()
+        self.find("#previousResult").click()
+        self.expect(self.find("#fileName")).to_contain_text("math.py")
+        self.page.keyboard.press("Shift+ArrowUp")
+        self.expect(self.find("#compare")).to_be_visible()
+        self.expect(self.find(".fileItem")).to_have_count(2)
+        self.find("#nextResult").click()
+        self.find("#nextResult").click()
+        self.expect(self.find("#liveBranch")).to_contain_text(self.parent[:8])
+        self.expect(self.find("#meta")).to_contain_text("Empty tree")
+        self.page.go_back()
+        self.expect(rows.last).to_be_focused()
+        self.page.go_forward()
+        self.expect(self.find("#meta")).to_contain_text("Empty tree")
+        self.expect(self.find("#resultPosition")).to_have_text("3 / 3")
+        route = str(self.page.evaluate("history.state.route"))
+        for private in (self.head, self.parent, str(self.repo), "Change"):
+            self.assertNotIn(private, route)
+        self.assertEqual(self.page.url, self.app.origin + "/")
+
+    @patch.object(graph, "PAGE", 1)
+    def test_page_filter_and_pin_the_exact_older_commit(self):
+        self.start()
+        rows = self.find(".commitRow")
+        self.expect(rows).to_have_count(1)
+        self.find("#moreCommits").press("Enter")
+        self.expect(rows.last).to_be_focused()
+        self.expect(rows).to_have_count(2)
+        self.find("#commitBranch").select_option(label="earlier")
+        self.expect(rows).to_have_count(1)
+        self.expect(rows).to_contain_text("Base")
+        search = self.find("#searchReviews")
+        search.fill("gone.txt")
+        self.expect(rows).to_contain_text("gone.txt")
+        self.expect(self.find("#watchTable")).to_be_hidden()
+        self.find("#treesTab").click()
+        self.expect(search).to_have_value("")
+        search.fill("Change")
+        self.find("#commitsTab").click()
+        self.expect(search).to_have_value("gone.txt")
+        self.expect(self.find("#commitBranch")).to_have_value("refs/heads/earlier")
+        self.find(".pinCommit").click()
+        self.expect(self.find("#useCommit")).to_have_attribute("aria-pressed", "true")
+        self.expect(self.find("#commitSelect")).to_have_value(self.parent)
+        self.find("#storyName").fill("Review the beginning")
+        self.find("#saveSlice").click()
+        self.expect(self.find(".sliceOpen")).to_be_visible()
+        self.assertEqual(self.app.stories.list()[0]["slices"][0]["tip"], self.parent)
+        self.page.go_back()
+        self.expect(self.find(".pinCommit")).to_be_focused()
+        self.expect(search).to_have_value("gone.txt")
+        self.find("#treesTab").click()
+        self.expect(search).to_have_value("Change")
+
+    def test_worktree_and_latest_commit_are_independent_even_on_narrow_screens(self):
+        self.start()
+        self.find("#updateBtn").evaluate("e=>{e.hidden=false;e.classList.add('available')}")
+        for origin in ("#treesTab", "#browseAll"):
+            self.find(origin).click()
+            latest = self.find(".treeCommit")
+            self.expect(latest).to_contain_text(self.head[:8])
+            latest.click()
+            self.expect(self.find("#liveBranch")).to_contain_text("Change")
+            self.expect(self.find(".fileItem")).to_have_count(3)
+            self.expect(self.find("#resultSteps")).to_be_hidden()
+            self.find("#backHome").click()
+            self.expect(latest).to_be_focused()
+            self.find(".watchRow").click()
+            self.expect(self.find(".fileItem")).to_have_count(2)
+            self.expect(self.find("#compare")).to_be_visible()
+            self.page.keyboard.press("Escape")
+            self.expect(self.find(".watchRow")).to_be_focused()
+        self.page.go_back()
+        self.find("#commitsTab").click()
+        self.find(".watchRow").click()
+        self.expect(self.find("#compare")).to_be_visible()
+        for target in ("#compare", "#liveBranch"):
+            if target == "#liveBranch":
+                self.find("#nextResult").click()
+                self.expect(self.find("#liveBranch")).to_contain_text("Change")
+            for width in (320, 390, 520, 521, 800, 881, 1024, 1280):
+                self.page.set_viewport_size({"width": width, "height": 740})
+                self.expect(self.find(target)).to_be_in_viewport()
+                self.expect(self.find("#nextResult")).to_be_in_viewport()
+                for element in ("#liveBar", "#appBar"):
+                    self.assertTrue(self.find(element).evaluate("e=>e.scrollWidth<=e.clientWidth"), (width, element))
