@@ -121,7 +121,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
         self.checks = LiveChecks()
-        self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None)
+        self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None,
+                                  config=self.trees.config)
         self.story_summaries = StorySummaries(self.stories, self.notifications, self.story_hints,
                                               self.live_story_count)
         self.story_reader = StoryReader(self.stories, self.notifications, self.checks, self.story_summaries.open_hints)
@@ -695,7 +696,10 @@ class Request(BaseHTTPRequestHandler):
             if self.command == "GET" and commits:
                 with server.readers:
                     key = commits[1]
-                    items = server.stories.commits(key) if len(key) == 16 else recent_commits(server.selected_checkout(key))
+                    if len(key) == 16:
+                        items = server.stories.commits(key)
+                    else:
+                        items = recent_commits(server.selected_checkout(key), memo=server.trees.config(key))
                 return self.reply(200, items)
             item = re.fullmatch(r"/api/stories/([0-9a-f]{16})(/view)?", self.path)
             if self.command == "GET" and item:
