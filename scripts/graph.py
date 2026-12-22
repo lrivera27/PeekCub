@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 import re
+import tempfile
 
 from diff_data import first_parent_counts
 from live_git import LiveRepo, pinned, require
@@ -10,6 +11,9 @@ from worktrees import heads
 
 PAGE = 150
 SEARCH_BATCH = 1500
+OVERVIEW_PAGE = 60
+PATH_SEARCH_BATCH = 300
+MIN_ABBREVIATION = 4
 OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -23,20 +27,23 @@ def counts(checkout, data, *, config=None):
     tips = data.get("tips")
     require(isinstance(tips, list) and 1 <= len(tips) <= 24 and set(data) <= {"tree", "tips"},
             "Choose up to 24 commits.")
-    tips = list(dict.fromkeys(commit_id(tip) for tip in tips))
+    bases = dict.fromkeys(commit_id(tip) for tip in tips)
     repo = LiveRepo(checkout, memo=config)
     if os.path.lexists(checkout.common / "shallow"):
         # At a shallow boundary Git can label a non-root commit as a root.
         # Never show an entire tree as additions when the real parent is missing.
-        roots = repo.read("rev-list", "--no-walk", "--max-parents=0", *tips, "--", objects_only=True)
+        roots = repo.read("rev-list", "--no-walk", "--max-parents=0", *bases, "--", objects_only=True)
         for candidate in roots.decode("ascii").splitlines():
+            if candidate not in bases:
+                continue
             try:
-                _, initial = repo.comparison_base(candidate)
+                base, initial = repo.comparison_base(candidate)
             except ReviewError:
-                initial = False
-            if not initial and candidate in tips:
-                tips.remove(candidate)
-    return first_parent_counts(repo, tips) if tips else {}
+                del bases[candidate]
+                continue
+            if not initial:
+                bases[candidate] = base
+    return first_parent_counts(repo, bases) if bases else {}
 
 
 def compare(checkout, data, *, config=None):
@@ -63,22 +70,36 @@ def compare(checkout, data, *, config=None):
 
 def references(repo):
     raw = repo.read("for-each-ref", "--format=%(objectname) %(*objectname) %(refname)")
-    tips = heads(repo)
+    # Branch tips are already in the ref inventory. Only a detached checkout
+    # can contribute another start point to the history walk.
+    tips = {}
+    if os.path.lexists(repo.common / "worktrees") or not repo.branch():
+        tips = heads(repo, detached_only=True)
     stamp = sha256(raw + repr(tips).encode("utf8", "replace")).hexdigest()
-    return raw, stamp
+    return raw, tips.values(), stamp
 
 
 def log_entries(repo, revisions, offset, limit, search, paths):
+    if not revisions:
+        return
     # Prefix each header with an empty field. Git paths cannot be empty, and
     # -z keeps tabs and newlines inside names distinct from record boundaries.
     body = "%b" if search else ""
     options = ("--no-patch",)
     if paths:
-        options = ("--name-only", "--root", "--diff-merges=first-parent", *repo.diff_options(),
+        root = () if os.path.lexists(repo.common / "shallow") else ("--root",)
+        options = ("--name-only", *root, "--diff-merges=first-parent", *repo.diff_options(),
                    "--ignore-submodules=none")
-    raw = repo.read("log", "--date-order", "--no-show-signature", "--no-notes", *options,
-                    "-z", "--format=%x00%H%x00%P%x00%ct%x00%an%x00%s%x00" + body, f"--skip={offset}",
-                    f"--max-count={limit+1}", *revisions, "--", objects_only=True)
+    # Walk the IDs in this snapshot. Re-resolving --all could mix a newer
+    # branch with older labels and would require reading every ref twice.
+    # stdin also accommodates repositories with thousands of branches.
+    with tempfile.TemporaryFile() as tips:
+        for revision in revisions:
+            tips.write(commit_id(revision).encode("ascii") + b"\n")
+        tips.seek(0)
+        raw = repo.read("log", "--date-order", "--no-show-signature", "--no-notes", *options,
+                        "-z", "--format=%x00%H%x00%P%x00%ct%x00%an%x00%s%x00" + body, f"--skip={offset}",
+                        f"--max-count={limit+1}", "--stdin", "--", objects_only=True, stdin=tips)
     fields = raw.split(b"\0")
     require(not fields.pop(), "Incomplete Git history.")
     i = 0
@@ -95,16 +116,37 @@ def log_entries(repo, revisions, offset, limit, search, paths):
         yield header, names
 
 
+def matching_path(repo, names, words, oid, parents):
+    if not parents and os.path.lexists(repo.common / "shallow"):
+        # Git log cannot distinguish a shallow boundary from an initial commit.
+        # Only search files we could also show in the selected comparison.
+        try:
+            base, _ = repo.comparison_base(oid)
+        except ReviewError:
+            return None
+        args = repo.diff_args(base, "-z", "--name-only", end=oid)
+        names = repo.read(*args, objects_only=True).split(b"\0")
+    for raw in names:
+        path = raw.decode("utf8", "replace")
+        folded = path.casefold()
+        if all(word in folded for word in words):
+            return path
+    return None
+
+
 def history(checkout, data, *, config=None):
     repo = LiveRepo(checkout, memo=config)
     offset, query = data.get("offset", 0), data.get("query", "")
     require(type(offset) is int and 0 <= offset <= 2**31-1 and isinstance(query, str)
             and len(query) <= 200, "Invalid history page.")
-    raw, stamp = references(repo)
+    raw, detached, stamp = references(repo)
     require(not offset or stamp == data.get("stamp"), "History changed. Refresh the graph.")
-    branches, labels = [], {}
+    branches, labels, tips = [], {}, {}
     for line in raw.splitlines():
         oid, peeled, ref = line.decode("utf8", "replace").split(" ", 2)
+        if ref == "refs/stash" or ref.startswith("refs/notes/"):
+            continue
+        tips[oid] = None
         if ref.startswith(("refs/heads/", "refs/remotes/")):
             name = ref.removeprefix("refs/heads/").removeprefix("refs/remotes/")
             branches.append(dict(name=name, ref=ref, oid=oid))
@@ -113,6 +155,7 @@ def history(checkout, data, *, config=None):
         else:
             continue
         labels.setdefault(peeled or oid, []).append(name)
+    tips.update(dict.fromkeys(detached))
 
     branch = data.get("branch")
     tip = next((b["oid"] for b in branches if b["ref"] == branch), None)
@@ -120,9 +163,12 @@ def history(checkout, data, *, config=None):
     needle = query.strip().casefold()
     overview = data.get("overview") is True
     paths = overview and bool(needle)
-    page_size = min(PAGE, 60) if overview else PAGE
-    limit = (min(SEARCH_BATCH, 300) if paths else SEARCH_BATCH) if needle else page_size
-    revisions = [tip] if tip else ["--exclude=refs/stash", "--exclude=refs/notes/*", "--all"]
+    page_size = min(PAGE, OVERVIEW_PAGE) if overview else PAGE
+    limit = min(SEARCH_BATCH, PATH_SEARCH_BATCH) if paths else SEARCH_BATCH
+    if not needle:
+        limit = page_size
+    revisions = [tip] if tip else tips
+    words = needle.split() if overview else [needle]
     commits = []
     count = 0
     next_offset = None
@@ -133,20 +179,21 @@ def history(checkout, data, *, config=None):
         count += 1
         oid, parents, date, author, subject, message = header
         refs = labels.get(oid, [])
-        metadata = " ".join([oid, author, subject, message, *refs]).casefold()
-        words = needle.split() if overview else [needle]
-        missing = [word for word in words if word not in metadata]
         match = None
-        if missing:
-            paths_here = (s.decode("utf8", "replace") for s in names)
-            match = next((path for path in paths_here if all(w in path.casefold() for w in missing)), None)
-        if missing and not match:
-            continue
+        if needle:
+            # A short issue number in a title should not match random digits
+            # in an object ID. Use Git's minimum abbreviation for list searches.
+            metadata = " ".join([author, subject, message, *refs]).casefold()
+            missing = [w for w in words if w not in metadata and
+                       (w not in oid or overview and len(w) < MIN_ABBREVIATION)]
+            if missing:
+                match = matching_path(repo, names, missing, oid, parents) if paths else None
+                if not match:
+                    continue
         entry = dict(oid=commit_id(oid), parents=parents.split(), date=int(date),
                      author=author[:160], subject=subject[:512], refs=refs)
         if match:
             entry["match"] = match[:512]
         commits.append(entry)
-    require(references(repo)[1] == stamp, "History changed. Refresh the graph.")
     return dict(commits=commits, stamp=stamp, branches=branches if not offset else [],
                 next=next_offset)

@@ -78,13 +78,45 @@ class CommitTests(DashboardCase):
             self.assertEqual([item["subject"] for item in history["commits"]], ["Detached", "Change", "Base"])
             self.assertIn("alias", history["commits"][1]["refs"])
 
+    def test_history_walk_uses_the_same_tip_as_the_branch_labels(self):
+        # A commit made between ref discovery and log must not move a label
+        # onto an unrelated result or produce an unstable page cursor.
+        original = graph.references
+
+        def advance(repo):
+            snapshot = original(repo)
+            self.git("commit", "-q", "--allow-empty", "-m", "Advance")
+            return snapshot
+
+        with patch.object(graph, "references", advance), patch.object(graph, "PAGE", 1):
+            before = self.history()
+        self.assertEqual(before["commits"][0]["subject"], "Change")
+        self.assertEqual(before["branches"][0]["oid"], before["commits"][0]["oid"])
+        with self.assertRaisesRegex(ReviewError, "History changed"):
+            self.history(offset=before["next"], stamp=before["stamp"])
+        self.assertEqual(self.history()["commits"][0]["subject"], "Advance")
+
+    def test_empty_history_and_non_commit_tags(self):
+        self.git("tag", "a-file", "HEAD:math.py")
+        self.git("tag", "a-folder", "HEAD^{tree}")
+        self.assertEqual(len(self.history()["commits"]), 2)
+        empty = self.home.parent / "empty"
+        self.git("init", "-q", "--template=", str(empty))
+        data = graph.history(Checkout.locate(empty), {"overview": True})
+        self.assertEqual(data["commits"], [])
+        self.assertIsNone(data["next"])
+
     def test_shallow_tip_never_uses_the_whole_tree_as_a_diff(self):
         # Model a shallow checkout entirely locally, with no clone transport.
         head, parent = self.git("rev-list", "HEAD").decode().splitlines()
         (self.store / "shallow").write_text(head + "\n", encoding="ascii", newline="\n")
+        self.assertEqual(graph.counts(self.tree, {"tips": [head]})[head]["count"], 3)
+        self.assertEqual(self.history(query="util.py")["commits"], [])
+        self.assertEqual(self.history(query="gone.txt")["commits"][0]["match"], "gone.txt")
         (self.store / "objects" / parent[:2] / parent[2:]).rename(self.store / "missing-parent")
         tip, = self.history()["commits"]
         self.assertEqual(graph.counts(self.tree, {"tips": [tip["oid"]]}), {})
+        self.assertEqual(self.history(query="math.py")["commits"], [])
         with self.assertRaisesRegex(ReviewError, "shallow"):
             graph.compare(self.tree, {"tip": tip["oid"]})
 
@@ -246,3 +278,106 @@ class CommitNavigation(DashboardCase):
                 self.expect(self.find("#nextResult")).to_be_in_viewport()
                 for element in ("#liveBar", "#appBar"):
                     self.assertTrue(self.find(element).evaluate("e=>e.scrollWidth<=e.clientWidth"), (width, element))
+
+    def test_unmerged_commit_keeps_its_title_and_id_when_the_picker_loads(self):
+        side = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Side review").decode().strip()
+        self.git("branch", "topic", side)
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        search = self.find("#searchReviews")
+        search.fill("does-not-exist")
+        self.expect(self.find("#commitStatus")).to_have_text("No matching commits.")
+        self.find("#clearCommitSearch").click()
+        self.expect(search).to_be_focused()
+        self.expect(search).to_have_value("")
+        with self.page.expect_response("**/api/stories/commits/*"):
+            self.find(".commitEntry").filter(has_text="Side review").locator(".pinCommit").click()
+        self.expect(self.find("#commitSelect")).to_have_value(side)
+        self.expect(self.find("#commitSelect option:checked")).to_contain_text("Side review")
+        self.find("#storyName").fill("Review side branch")
+        self.find("#saveSlice").click()
+        self.expect(self.find(".sliceOpen")).to_be_visible()
+        self.assertEqual(self.app.stories.list()[0]["slices"][0]["tip"], side)
+        self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.head)
+
+    def test_late_search_cannot_replace_results_and_refresh_picks_up_new_commits(self):
+        requests = []
+        self.page.on("request", lambda r: requests.append(r) if r.url.endswith("/api/graph") else None)
+        self.start()
+        search = self.find("#searchReviews")
+        rows = self.find(".commitTitle")
+        delayed = []
+        self.page.route("**/api/graph", delayed.append, times=1)
+        with self.page.expect_request("**/api/graph"):
+            search.fill("math.py")
+        search.fill("Base")
+        self.expect(rows).to_have_text(["Base"])
+        with self.page.expect_response("**/api/graph"):
+            delayed[0].continue_()
+        self.expect(rows).to_have_text(["Base"])
+        search.press("Escape")
+        self.expect(rows).to_have_text(["Change", "Base"])
+        self.assertEqual(len(requests), 3)
+
+        self.git("commit", "-qm", "Publish working file")
+        self.find("#refresh").click()
+        self.expect(rows).to_have_text(["Publish working file", "Change", "Base"])
+        self.expect(self.find(".commitFiles").first).to_have_text("1 file")
+        search.fill("Base")
+        self.expect(rows).to_have_text(["Base"])
+        search.press("Escape")
+        self.expect(rows).to_have_text(["Publish working file", "Change", "Base"])
+
+    def test_busy_repository_keeps_history_accessible_and_all_worktrees_reachable(self):
+        for n in range(4):
+            root = self.home.parent / f"session-{n}" / "project"
+            self.git("worktree", "add", "-q", "-b", f"feature-{n}", str(root), "HEAD")
+            (root/"new.txt").write_text("fresh\n")
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        rows = self.find(".watchRow:visible")
+        more = self.find("#expandLive")
+        self.expect(more).to_have_text("Show all 5", timeout=10000)
+        self.expect(rows).to_have_count(3)
+        self.expect(self.find(".commitRow").first).to_be_in_viewport()
+        more.click()
+        self.expect(rows).to_have_count(5)
+        labels = self.find(".watchRow:visible .watchHint").all_inner_texts()
+        self.assertEqual(len(set(labels)), 5)
+        self.assertTrue(any("session-3" in path for path in labels))
+        self.expect(more).to_have_attribute("aria-expanded", "true")
+        rows.last.click()
+        self.expect(self.find(".fileItem").first).to_be_visible()
+        self.page.go_back()
+        self.expect(rows.last).to_be_focused()
+        more.click()
+        self.expect(rows).to_have_count(3)
+        self.find("#treesTab").click()
+        self.expect(rows).to_have_count(5)
+        self.expect(more).to_be_hidden()
+
+    def test_only_visible_rows_request_counts_and_search_can_restore_an_older_page(self):
+        for n in range(14):
+            self.git("commit", "-q", "--allow-empty", "-m", f"Step {n}")
+        batches = []
+        self.page.on("request", lambda r: batches.append(r.post_data_json["tips"])
+                     if r.url.endswith("/api/graph/counts") else None)
+        self.page.set_viewport_size({"width": 1200, "height": 650})
+        with patch.object(graph, "PAGE", 10):
+            self.page.goto(self.app.origin + "/#" + self.app.token)
+            rows = self.find(".commitRow")
+            self.expect(rows).to_have_count(10)
+            self.expect(self.find(".commitFiles").first).to_be_visible()
+            self.assertLess(sum(map(len, batches)), 10)
+            self.find("#moreCommits").click()
+            self.expect(rows).to_have_count(16)
+            rows.last.scroll_into_view_if_needed()
+            self.expect(rows.last.locator(".commitFiles")).to_have_text("3 files")
+            self.find("#searchReviews").fill("Step 13")
+            self.expect(rows).to_have_count(1)
+            self.find("#searchReviews").press("Escape")
+            self.expect(rows).to_have_count(16)
+            self.expect(rows.last.locator(".commitFiles")).to_have_text("3 files")
+            rows.last.click()
+            self.expect(self.find("#liveBranch")).to_contain_text("Base")
+            self.page.go_back()
+            self.expect(rows.last).to_be_focused()
+            self.expect(rows.last).to_be_in_viewport()

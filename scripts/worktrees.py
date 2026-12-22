@@ -44,7 +44,7 @@ def siblings(common):
         return
 
 
-def heads(repo):
+def heads(repo, *, detached_only=False):
     """Read current tips together, including detached worktrees."""
     tips = {}
     try:
@@ -53,10 +53,14 @@ def heads(repo):
             fields = entry.split(b"\0")
             if len(fields) < 2 or not fields[0].startswith(b"worktree "):
                 continue
+            if detached_only and b"detached" not in fields:
+                continue
             oid = fields[1].removeprefix(b"HEAD ")
             if re.fullmatch(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) and oid.strip(b"0"):
                 tips[Path(os.fsdecode(fields[0][9:]))] = oid.decode()
     except UNAVAILABLE:
+        if detached_only:
+            raise ReviewError("Cannot read detached worktree history.")
         pass
     return tips
 

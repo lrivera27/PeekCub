@@ -1,4 +1,5 @@
 """Local invalidation hints. Missing or ambiguous evidence always requests a full scan."""
+from itertools import islice
 import os
 from pathlib import Path
 import stat
@@ -6,7 +7,7 @@ import struct
 from threading import Lock
 import time
 
-from local_git import ReviewError, local_directory
+from local_git import ReviewError, link, local_directory
 
 _kernel = None
 if os.name == "nt":
@@ -54,15 +55,20 @@ if os.name == "nt":
 ADDED, REMOVED, MODIFIED, RENAMED_FROM, RENAMED_TO = range(1, 6)
 
 
+def metadata_handle(path):
+    """Open just the directory itself, without data access or following a reparse point."""
+    backup_semantics, open_reparse_point = 0x02000000, 0x00200000
+    handle = _kernel.CreateFileW(str(path), 0, 7, None, 3, backup_semantics | open_reparse_point, None)
+    return None if handle in (None, ctypes.c_void_p(-1).value) else handle
+
+
 def directory_ids(path):
     """Windows Python versions use two different volume and file ID formats."""
     if not _kernel:
         return None
-    # Open the directory itself, without following a reparse point. Ask both
-    # APIs about this same handle so no identifier ever needs to be truncated.
-    backup_semantics, open_reparse_point = 0x02000000, 0x00200000
-    handle = _kernel.CreateFileW(str(path), 0, 7, None, 3, backup_semantics | open_reparse_point, None)
-    if handle in (None, ctypes.c_void_p(-1).value):
+    # Ask both APIs about this same handle so no identifier ever needs to be truncated.
+    handle = metadata_handle(path)
+    if handle is None:
         return None
     try:
         info, extended = FileInformation(), FileIdInformation()
@@ -79,6 +85,35 @@ def directory_ids(path):
             return [info.volume, index], [extended.volume, file_id]
     finally:
         _kernel.CloseHandle(handle)
+
+
+def prepare_directories(root, common):
+    # On Windows a directory's first access can signal LAST_WRITE even when
+    # only its access time changed. Let that happen before the watch starts,
+    # never dismiss a notification once Git can be reading the checkout.
+    def visit(path):
+        handle = metadata_handle(path)
+        if handle is not None:
+            _kernel.CloseHandle(handle)
+
+    try:
+        heads = common / "refs" / "heads"
+        local_directory(heads)
+        visit(heads)
+    except (OSError, ReviewError):
+        pass
+    try:
+        local_directory(root)
+        # Bound the optional work even in a large flat checkout. No descent
+        # into children, and no file contents or directory names retained.
+        with os.scandir(root) as entries:
+            for entry in islice(entries, 32):
+                if entry.name == ".git" or not entry.is_dir(follow_symlinks=False):
+                    continue
+                if not link(entry.stat(follow_symlinks=False)):
+                    visit(entry.path)
+    except (OSError, ReviewError):
+        pass
 
 
 def notifications(data):
@@ -215,9 +250,10 @@ class ChangeHint:
             return
         root, store = Path(record["root"]), Path(record["store"])
         # Linked worktrees keep their index and refs outside the source directory.
-        paths = [root]
-        if store.parent.name == "worktrees":
-            paths.append(store.parent.parent)
+        linked = store.parent.name == "worktrees"
+        common = store.parent.parent if linked else store
+        prepare_directories(root, common)
+        paths = [root, common] if linked else [root]
         try:
             for directory in paths:
                 self.handles.append(DirectoryWatch(directory))

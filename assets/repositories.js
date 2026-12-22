@@ -66,6 +66,7 @@ function repositoryIndex(open){
       const primary=members.find(item=>item.primary)||members[0];
       const latest=members.reduce((a,b)=>(a.committed??0)>=(b.committed??0)?a:b,primary);
       repo.members=members;
+      repo.signature=members.map(row=>row.id+':'+row.oid+':'+row.binding).join('|');
       locationHints(members);
       repo.name=primary.project;
       repo.location=primary.location;
