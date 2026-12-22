@@ -20,6 +20,25 @@ const Diff=(()=>{
   const rowAt=y=>Math.min(layout.length-1,Math.max(0,layout.tops?upperBound(layout.tops,y)-1:Math.floor(y/height)));
   const rowHeight=n=>topOf(n+1)-topOf(n);
 
+  function lineColumns(value,tabSize){
+    let columns=0,start=0;
+    for(let tab=value.indexOf('\t');tab!==-1;tab=value.indexOf('\t',start)){
+      columns+=tab-start;
+      columns+=tabSize-columns%tabSize;
+      start=tab+1;
+    }
+    return columns+value.length-start;
+  }
+  function estimateColumns(tabSize){
+    const widths=new Uint32Array(layout.length);
+    for(let n=0;n<layout.length;n++){
+      const a=layout.numbers[0][n],b=layout.numbers[1][n];
+      const before=a?lineColumns(doc.lines[0][a-1],tabSize):0;
+      const after=b&&layout.changed[n]?lineColumns(doc.lines[1][b-1],tabSize):0;
+      widths[n]=Math.max(before,after);
+    }
+    return widths;
+  }
   // Estimate wraps with the actual font's cell width. Only rendered lines are
   // measured, so tabs, wide glyphs and fallback fonts cannot desync the panes.
   function measureLayout(){
@@ -32,6 +51,7 @@ const Diff=(()=>{
     if(cached?.width===width&&cached.split===layout.split){
       panes.classList.add('wrap');
       layout.tops=cached.tops;
+      layout.columns=cached.columns;
       for(const reader of readers)reader.firstChild.style.height=topOf(layout.length)+24+'px';
       return;
     }
@@ -45,12 +65,16 @@ const Diff=(()=>{
     const style=getComputedStyle(code);
     const room=width-gutter.offsetWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
     const columns=Math.max(1,Math.floor(room/(cell||8)));
+    const tabSize=Number(style.tabSize)||4;
     sample.remove();
+    // Divider drags often move by less than one character. Keep the
+    // measured offsets until the number of available cells changes.
+    if(layout.columns===columns)return;
+    layout.columns=columns;
+    layout.widths??=estimateColumns(tabSize);
     const tops=new Float64Array(layout.length+1);
     for(let n=0;n<layout.length;n++){
-      const a=layout.numbers[0][n],b=layout.numbers[1][n];
-      const length=Math.max(a?doc.lines[0][a-1].length:0,b?doc.lines[1][b-1].length:0);
-      tops[n+1]=tops[n]+height*Math.max(1,Math.ceil(length/columns));
+      tops[n+1]=tops[n]+height*Math.max(1,Math.ceil(layout.widths[n]/columns));
     }
     if(tops[layout.length]>24000000){
       panes.classList.remove('wrap');
@@ -70,25 +94,42 @@ const Diff=(()=>{
       const n=Number(line.dataset.line);
       lengths.set(n,Math.max(lengths.get(n)||height,line.lastElementChild.offsetHeight));
     }
-    let first=layout.length;
-    for(const [n,size] of lengths)if(rowHeight(n)!==size)first=Math.min(first,n);
-    if(first===layout.length)return;
+    let first=layout.length,last=-1;
+    const changes=new Map();
+    for(const [n,size] of lengths){
+      const delta=size-rowHeight(n);
+      if(!delta)continue;
+      changes.set(n,delta);
+      first=Math.min(first,n);
+      last=Math.max(last,n);
+      layout.railDelta=(layout.railDelta||0)+Math.abs(delta);
+    }
+    if(!changes.size)return;
     const top=readers[0].scrollTop,index=rowAt(top),offset=top-topOf(index);
     const {tops}=layout;
-    let previous=tops[first];
-    for(let n=first;n<layout.length;n++){
-      const old=tops[n+1];
-      tops[n+1]=tops[n]+(lengths.get(n)??old-previous);
-      previous=old;
+    // Only the measured window has different row heights. Everything
+    // after it moves by the same amount, often zero.
+    let shift=0;
+    for(let n=first;n<=last;n++){
+      shift+=changes.get(n)||0;
+      tops[n+1]+=shift;
     }
-    measuredWraps.set(doc.file,{width:layout.width,split:layout.split,tops});
+    if(shift)for(let i=last+2;i<tops.length;i++)tops[i]+=shift;
+    measuredWraps.set(doc.file,{width:layout.width,columns:layout.columns,split:layout.split,tops});
+    const target=topOf(index)+Math.min(offset,rowHeight(index)-1);
     for(const v of readers){
       v.firstChild.style.height=topOf(layout.length)+24+'px';
-      for(const line of v.querySelectorAll('.sourceLine'))line.style.height=rowHeight(Number(line.dataset.line))+'px';
-      v.scrollTop=topOf(index)+Math.min(offset,rowHeight(index)-1);
-      v.paintWindow();
+      for(const line of v.querySelectorAll('.sourceLine')){
+        const n=Number(line.dataset.line);
+        if(changes.has(n))line.style.height=rowHeight(n)+'px';
+      }
     }
-    drawRail();
+    for(const v of readers)v.scrollTop=target;
+    for(const v of readers)v.paintWindow();
+    // The sum of absolute corrections bounds how far any marker can
+    // move. Keep the thumb exact without repainting subpixel changes.
+    if(layout.railDelta*rail.clientHeight>=topOf(layout.length))drawRail();
+    else placeThumb();
   }
   function changeWrap(){
     if(!layout)return;
@@ -541,9 +582,10 @@ const Diff=(()=>{
     drawFile('resume');
   }
   function position(row,context,scrolls=[]){
+    const top=Math.max(0,topOf(row)-context);
+    for(const reader of readers)reader.scrollTop=top;
     for(let i=0;i<readers.length;i++){
       const reader=readers[i];
-      reader.scrollTop=Math.max(0,topOf(row)-context);
       reader.paintWindow();
       reader.scrollLeft=scrolls[i]??scrolls[0]??0;
     }
@@ -562,10 +604,12 @@ const Diff=(()=>{
       for(let n=from;n<to;n++)result.append(makeLine(n,side));
       return result;
     }
-    v.paintWindow=(force=false)=>{
-      const top=rowAt(v.scrollTop);
+    let paintedY=-1;
+    v.paintWindow=(force=false,y=v.scrollTop,viewport=v.clientHeight)=>{
+      paintedY=y;
+      const top=rowAt(y);
       const first=Math.max(0,top-margin);
-      const last=Math.min(layout.length,rowAt(v.scrollTop+v.clientHeight)+margin+2);
+      const last=Math.min(layout.length,rowAt(y+viewport)+margin+2);
       windowEl.style.top=topOf(first)+'px';
       if(!force&&first===start&&last===stop)return;
       if(force||first>=stop||last<=start)windowEl.replaceChildren(chunk(first,last));
@@ -578,19 +622,26 @@ const Diff=(()=>{
       start=first;stop=last;
       if(layout.tops&&!measureFrame)measureFrame=requestAnimationFrame(adjustWrap);
     };
+    v.repaintLine=n=>{
+      if(n>=start&&n<stop)windowEl.children[n-start].replaceWith(makeLine(n,side));
+    };
     v.onscroll=()=>{
       if(!layout||!readers.includes(v))return;
-      v.paintWindow();
-      for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-v.scrollTop)>1){
-        peer.scrollTop=v.scrollTop;peer.paintWindow();
-      }
       const y=v.scrollTop;
-      if(topOf(selected+1)<y||topOf(selected)>y+v.clientHeight){
-        const middle=rowAt(y+v.clientHeight*.4);
-        const index=Math.max(0,upperBound(changedRows,middle)-1);
-        if(index!==section)select(changedRows[index],layout.sections[index].minus?0:1);
+      const viewport=v.clientHeight;
+      const moved=y!==paintedY;
+      if(moved){
+        // Read geometry before either pane changes its rows. The mirrored
+        // scroll event has already been painted when it arrives.
+        for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-y)>1)peer.scrollTop=y;
+        for(const reader of readers)reader.paintWindow(false,y,viewport);
       }
-      placeThumb();
+      if(topOf(selected+1)<y||topOf(selected)>y+viewport){
+        const middle=rowAt(y+viewport*.4);
+        const index=Math.max(0,upperBound(changedRows,middle)-1);
+        if(index!==section)return select(changedRows[index],layout.sections[index].minus?0:1);
+      }
+      if(moved)placeThumb();
     };
     return v;
   }
@@ -629,30 +680,47 @@ const Diff=(()=>{
   function placeThumb(){
     if(!layout||!readers.length)return;
     const v=readers[0],thumb=$('windowThumb'),h=rail.clientHeight;
-    const size=Math.min(h,Math.max(14,h*v.clientHeight/Math.max(1,v.scrollHeight)));
+    const viewport=v.clientHeight,total=v.scrollHeight,y=v.scrollTop;
+    const size=Math.min(h,Math.max(14,h*viewport/Math.max(1,total)));
     thumb.style.height=size+'px';
-    thumb.style.transform='translateY('+Math.max(0,(h-size)*v.scrollTop/Math.max(1,v.scrollHeight-v.clientHeight))+'px)';
+    thumb.style.transform='translateY('+Math.max(0,(h-size)*y/Math.max(1,total-viewport))+'px)';
   }
   function drawRail(){
     if(!layout||rail.hidden||!rail.clientHeight)return;
+    layout.railDelta=0;
     const c=rail.firstElementChild,w=rail.clientWidth,h=rail.clientHeight;
     const ratio=Math.min(2,devicePixelRatio||1);
+    layout.railHeight=h;
+    layout.railWidth=w;
+    layout.ratio=ratio;
     c.width=Math.round(w*ratio);c.height=Math.round(h*ratio);
     const ctx=c.getContext('2d'),palette=getComputedStyle(document.documentElement);
     ctx.scale(ratio,ratio);
     const line=palette.getPropertyValue('--plus'),gone=palette.getPropertyValue('--minus');
     const count=topOf(layout.length);
-    for(const block of layout.sections){
-      const y=Math.min(h-3,h*topOf(block.start)/count);
-      const size=Math.max(3,h*(topOf(block.end+1)-topOf(block.start))/count);
-      const half=Math.floor(w/2);
-      if(block.minus){
-        ctx.fillStyle=gone;ctx.fillRect(2,y,block.plus?half-2:w-4,size);
+    // Thousands of changes may occupy the same canvas pixels. Combine
+    // overlapping markers of the same kind before sending them to canvas.
+    const half=Math.floor(w/2);
+    let start=0,end=0,minus=false,plus=false;
+    function stroke(){
+      if(minus){
+        ctx.fillStyle=gone;ctx.fillRect(2,start,plus?half-2:w-4,end-start);
       }
-      if(block.plus){
-        ctx.fillStyle=line;ctx.fillRect(block.minus?half:2,y,block.minus?w-half-2:w-4,size);
+      if(plus){
+        ctx.fillStyle=line;ctx.fillRect(minus?half:2,start,minus?w-half-2:w-4,end-start);
       }
     }
+    for(const block of layout.sections){
+      const top=topOf(block.start),y=Math.min(h-3,h*top/count);
+      const size=Math.max(3,h*(topOf(block.end+1)-top)/count);
+      if(y>end||minus!==!!block.minus||plus!==!!block.plus){
+        stroke();
+        start=end=y;
+        minus=!!block.minus;plus=!!block.plus;
+      }
+      end=Math.max(end,y+size);
+    }
+    stroke();
     if(search){
       ctx.fillStyle=palette.getPropertyValue('--found');
       let last=-1;
@@ -682,12 +750,24 @@ const Diff=(()=>{
   };
   rail.onpointerleave=()=>$('railTip').hidden=true;
   rail.onclick=e=>{if(layout)goChange(railIndex(e))};
-  function scrollMatch(){
+  function scrollMatch(previous){
     select(hit.row,hit.side);
+    const first=readers[0],top=first.scrollTop,viewport=first.clientHeight;
+    const inView=topOf(hit.row)>=top&&topOf(hit.row+1)<=top+viewport;
+    if(!previous||!inView){
+      const target=Math.max(0,topOf(hit.row)-viewport*.34);
+      for(const v of readers)v.scrollTop=target;
+    }
+    // A different query changes every highlight. For the same query,
+    // only the previous and next active lines need new markup.
     for(const v of readers){
-      v.scrollTop=Math.max(0,topOf(hit.row)-v.clientHeight*.34);
-      v.paintWindow(true);
-      if(layout.tops)continue;
+      v.paintWindow(!previous);
+      if(previous){
+        v.repaintLine(previous.row);
+        if(hit.row!==previous.row)v.repaintLine(hit.row);
+      }
+    }
+    if(!layout.tops)for(const v of readers){
       const mark=v.querySelector('.activeHit');
       if(mark){
         const box=mark.getBoundingClientRect(),viewport=v.getBoundingClientRect();
@@ -716,14 +796,16 @@ const Diff=(()=>{
   }
   function matchNumber(index){
     if(!search?.total)return;
+    const previous=hit;
     hit=search.occurrence((index+search.total)%search.total);
     text($('matchCount'),(hit.n+1).toLocaleString()+' / '+search.total.toLocaleString());
-    scrollMatch();
+    scrollMatch(previous);
   }
   function updateSearch(move){
     clearTimeout(searchTimer);searchTimer=null;
     if(!layout||$('findBar').hidden)return;
     const query=$('findQuery').value;
+    const painted=search?.total;
     search=findInDocument(doc,layout,query,sensitive);
     hit=null;
     $('matchBack').disabled=$('matchNext').disabled=!search?.total;
@@ -736,6 +818,7 @@ const Diff=(()=>{
         text($('matchCount'),(index+1).toLocaleString()+' / '+search.total.toLocaleString());
       }
     }else text($('matchCount'),query?'No matches':'');
+    if(!painted&&!search?.total)return;
     if(!move||!search?.total)readers.forEach(v=>v.paintWindow(true));
     drawRail();
   }
@@ -753,8 +836,9 @@ const Diff=(()=>{
     clearTimeout(searchTimer);
     if($('findBar').hidden)return;
     $('findBar').hidden=true;
+    const painted=search?.total;
     search=hit=positionsBeforeSearch=null;
-    if(layout){readers.forEach(v=>v.paintWindow(true));drawRail()}
+    if(layout&&painted){readers.forEach(v=>v.paintWindow(true));drawRail()}
     if(focus)readers[0]?.focus({preventScroll:true});
   }
   function nextMatch(direction){
@@ -947,15 +1031,21 @@ const Diff=(()=>{
     resizeFrame=requestAnimationFrame(()=>{
       if(!layout)return;
       const y=readers[0].scrollTop,first=rowAt(y),offset=y-topOf(first);
-      const width=layout.width;
+      const width=layout.width,previous=layout.tops;
       measureLayout();
-      if(wrap&&width!==layout.width){
-        for(const v of readers){
-          v.scrollTop=topOf(first)+Math.min(offset,rowHeight(first)-1);
-          v.paintWindow(true);
+      if(layout.tops!==previous){
+        const target=topOf(first)+Math.min(offset,rowHeight(first)-1);
+        for(const v of readers)v.scrollTop=target;
+        // Reuse the highlighted text and the selection while resizing.
+        for(const v of readers)for(const line of v.querySelectorAll('.sourceLine')){
+          line.style.height=layout.tops?rowHeight(Number(line.dataset.line))+'px':'';
         }
-      }else readers.forEach(v=>v.paintWindow());
-      drawRail();
+      }
+      for(const v of readers)v.paintWindow();
+      if(layout.tops&&width!==layout.width&&!measureFrame)measureFrame=requestAnimationFrame(adjustWrap);
+      if(layout.tops!==previous||layout.railHeight!==rail.clientHeight||layout.railWidth!==rail.clientWidth||
+         layout.ratio!==Math.min(2,devicePixelRatio||1))drawRail();
+      else placeThumb();
     });
   }).observe($('sheet'));
   $('sheet').onpointerdown=()=>{if(compact.matches&&listOpen)toggleList(false)};
