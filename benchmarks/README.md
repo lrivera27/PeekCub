@@ -99,6 +99,53 @@ The remaining checks use fresh viewer pages with no session to isolate browser w
 
 Use `--slices`, `--per-story`, `--lines` and `--files` to vary the workloads. Try `--per-story 2000` to put every comparison in one Story. Browser work, network response size and frame intervals are separate measurements. Frame intervals depend on the display or headless browser scheduler and do not measure physical display output.
 
+### Interaction reference run
+
+The Windows tests compared the portable app at `2631b28` (before) and `56ecbff` (after). Both builds include the first round of worktree count improvements. Chrome 159 ran seven alternating pairs and Edge 159 ran five, using Python 3.14.5 and Git 2.41.0 for Windows. Each timing is a median in milliseconds. Lower values mean less waiting.
+
+| Action with 2,000 slices across 100 Stories | Chrome before | Chrome after | Edge before | Edge after |
+| --- | ---: | ---: | ---: | ---: |
+| Open Stories through the first eight verified counts | 358.1 | 61.5 | 344.0 | 58.2 |
+| Load the ending commit picker | 268.2 | 64.8 | 274.3 | 64.5 |
+| Save a slice title | 552.6 | 10.1 | 588.1 | 13.0 |
+| Load the starting commit picker | 227.5 | 56.2 | 243.3 | 63.4 |
+| Save a new starting commit and show corrected counts | 898.4 | 88.2 | 899.0 | 86.8 |
+| Open that comparison | 194.0 | 108.2 | 198.5 | 99.1 |
+| Step to the next slice | 122.6 | 78.5 | 126.3 | 82.6 |
+| Return to Stories | 227.2 | 8.3 | 236.0 | 9.7 |
+
+In three further Chrome pairs with all 2,000 slices in one Story, the time to the first eight counts fell from 343.0 to 66.3 ms. Saving a title fell from 502.7 to 24.3 ms. The viewer keeps unrelated rows and keyboard focus in place. When the browser’s list is current, the server can reply with only the changed slice. In the 100-Story run the response shrank from 539,406 to 331 bytes. Concurrent edits from another window or the CLI can require a complete index.
+
+| Frame interval in milliseconds | Chrome before | Chrome after | Edge before | Edge after |
+| --- | ---: | ---: | ---: | ---: |
+| Largest gap during Story opening | 315.8 | 29.3 | 314.3 | 27.5 |
+| Largest gap during the ending commit picker | 259.5 | 15.0 | 266.6 | 15.9 |
+| Wrapped split diff scroll, p95 | 19.8 | 8.4 | 19.9 | 8.7 |
+| Wrapped split diff resize, p95 | 53.3 | 15.5 | 52.2 | 15.4 |
+
+The largest speedups came from avoiding repeated browser work. In Chrome, applying a title change from a full snapshot fell from 328.0 to 1.0 ms. Clearing a search with no matches fell from 235.7 to 0.5 ms. These measurements omit Git, network waits and deferred paint. Sub-millisecond ratios are sensitive to timer precision. Frame intervals improved by smaller factors.
+
+### Live counts across both rounds
+
+The `story_load.py` runs used five Chrome pairs per comparison with `--diffs --revisit`. The original build is `7164744`, when the commit picker first shipped. The previous `main` build is `2631b28`. Each column comes from a separate set of alternating pairs against `56ecbff`. Values are median milliseconds and exclude server startup.
+
+| Time through all visible counts | Original → updated | Previous main → updated |
+| --- | ---: | ---: |
+| After worktree counts, 8 live | 2,912.2 → 23.5 | 31.7 → 26.6 |
+| Direct startup, 8 live | 3,165.8 → 527.8 | 757.9 → 515.1 |
+| After worktree counts, 4 live and 4 pinned | 1,878.6 → 24.1 | 24.6 → 24.1 |
+| Direct startup, 4 live and 4 pinned | 2,112.4 → 369.1 | 471.2 → 357.6 |
+
+The 124× improvement for eight live slices measures from the click on Stories after worktrees have been counted. The preceding worktree load fell from 1,267.9 to 727.5 ms in that comparison. Direct startup through all eight counts improved by 6×.
+
+Compared with the previous `main` build, two short waits increased in the test with eight live slices. On direct startup the slice buttons appeared in 81.3 ms, up from 72.3 ms. Returning to the same list through All worktrees took 7.7 ms, up from 6.7 ms. Opening the first diff after starting directly in Stories fell from 348.0 to 149.6 ms.
+
+With four fresh worktrees, 200 tracked files and up to ten edits per checkout, the time from All worktrees to the last correct count fell from 200.0 to 22.1 ms compared with `2631b28`. Use `--landing all --live 4 --pins 0 --files 200 --changed 10 --fresh-checkouts` for this case.
+
+A separate three-pair run changed all 10,000 tracked files in one worktree. The preceding worktree load fell from 2,545.8 to 1,563.3 ms, and opening the live comparison fell from 4,451.1 to 1,916.0 ms. Use `--landing all --live 1 --files 10000 --changed 10000` to repeat this workload.
+
+On a cold scan, PeekCub can start the Git tree and index listings together. After path checks, it can also overlap the untracked inventory, staged metadata and small line counts. PeekCub limits the total metadata read across the group. The Windows run used Git's own reported executable directory after verifying a matching installed binary. Other installations can use the configured launcher and may have different startup costs.
+
 ## Live saves and discovery
 
 Run `live.py` from the updated checkout and change `--source` to compare two versions of PeekCub. The script creates temporary repositories, commits one distinct line per file and edits the requested number of files. It starts a private loopback server for those repositories only. Fixture setup, Git commits and cleanup are outside the timings.
