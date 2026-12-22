@@ -8,6 +8,8 @@ const Diff=(()=>{
   let viewed=new Map(),positions=new Map(),folders=new Set(),viewedCount=0;
   const foldFiles=$('foldFiles'),fileWindow=fileTreeWindow(list,treeButton);
   let tree=null,visible=null;
+  const inventory=new Map();
+  let additions=0,deletions=0,metaStamp=null;
   const filterFolders=new Set();
   let matches=[],selectedSide=1,listOpen=true,split=false,grouped=true,resizeFrame=0;
   let search=null,hit=null,sensitive=false,searchTimer,changedRows=[],positionsBeforeSearch=null;
@@ -175,6 +177,8 @@ const Diff=(()=>{
     $('findQuery').value=$('fileQuery').value='';
     $('findBar').hidden=true;
     fileWindow.reset();
+    inventory.clear();
+    metaStamp=null;
     tree=visible=null;
     foldFiles.onclick=null;
     panes.replaceChildren();
@@ -191,17 +195,44 @@ const Diff=(()=>{
     const samePaths=refreshFileTree(tree,files,grouped);
     if(!samePaths)tree=buildFileTree(files,grouped);
     files=tree.files;
-    viewedCount=0;
-    let added=0,removed=0;
-    for(const f of files){
+    viewedCount=additions=deletions=0;
+    for(const node of tree.leaves){
+      inventory.get(node.path).node=node;
+      const f=node.file;
       if(viewed.has(f.path))viewedCount++;
-      added+=f.added;
-      removed+=f.removed;
+      additions+=f.added;
+      deletions+=f.removed;
     }
-    stats($('overallStats'),added,removed);
+    stats($('overallStats'),additions,deletions);
     return samePaths;
   }
+  function applyUpdates(next){
+    const changes=fileUpdates(next,snapshot,inventory);
+    const current=now(),read=viewedCount;
+    const labelsChanged=snapshot.labels.some((label,i)=>label!==next.labels[i]);
+    const redraw=labelsChanged||changes.some(change=>change.old===current);
+    if(redraw)remember();
+    snapshot.labels=next.labels;
+    for(const {slot,old,file} of changes){
+      snapshot.diff[slot.index]=file;
+      const unread=old.version!==file.version&&viewed.delete(file.path);
+      // A hidden test file is still part of the complete inventory.
+      const node=slot.node;
+      if(!node)continue;
+      if(unread)viewedCount--;
+      node.file=files[node.start]=file;
+      additions+=file.added-old.added;
+      deletions+=file.removed-old.removed;
+      const row=visible.fileRows.get(file.path),button=fileWindow.buttons.get(row);
+      if(button)paintTreeButton(row,button);
+    }
+    stats($('overallStats'),additions,deletions);
+    if(!current)return;
+    if(redraw)return drawFile('resume');
+    if(read!==viewedCount)updateProgress();
+  }
   function load(next,saved){
+    if(next.partial)return applyUpdates(next);
     const first=!snapshot;
     const path=now()?.path??saved?.path,old=now();
     if(first){
@@ -214,13 +245,14 @@ const Diff=(()=>{
       $('fileQuery').value=saved?.query||'';
       for(const path of saved?.filterFolders||[])filterFolders.add(path);
     }else remember();
-    const merged=mergeDiff(next,snapshot);
-    if(viewed.size||positions.size){
-      const byPath=new Map(merged.diff.map(f=>[f.path,f.version]));
-      for(const [name,version] of viewed)if(byPath.get(name)!==version)viewed.delete(name);
-      for(const name of positions.keys())if(!byPath.has(name))positions.delete(name);
+    snapshot=mergeDiff(next,snapshot);
+    inventory.clear();
+    snapshot.diff.forEach((file,index)=>inventory.set(file.path,{index}));
+    for(const [name,version] of viewed){
+      const slot=inventory.get(name);
+      if(!slot||snapshot.diff[slot.index].version!==version)viewed.delete(name);
     }
-    snapshot=merged;
+    for(const name of positions.keys())if(!inventory.has(name))positions.delete(name);
     files=$('hideTests').checked?snapshot.diff.filter(f=>!testPath(f.path)):snapshot.diff;
     const samePaths=orderFiles();
     const found=files.findIndex(f=>f.path===path);
@@ -239,6 +271,7 @@ const Diff=(()=>{
       closeSearch();
       panes.replaceChildren();
       readers=[];doc=layout=pagePosition=null;
+      metaStamp=null;
       $('meta').textContent='No visible changes';
       $('hunkPosition').parentElement.hidden=true;
       return;
@@ -257,6 +290,14 @@ const Diff=(()=>{
     button.type='button';
     button.setAttribute('aria-label',f.path);
     button.title=f.path;
+    button.onclick=()=>{
+      goFile(index,'resume');
+      (readers[0]||$('fileName')).focus({preventScroll:true});
+    };
+    return button;
+  }
+  function fileDetails(button,f){
+    button.file=f;
     button.dataset.kind=f.kind;
     const glyph=el('span','statusGlyph',f.kind);
     glyph.title=({M:'Modified',A:'Added',D:'Deleted',T:'Type changed'})[f.kind]||'Changed';
@@ -266,12 +307,7 @@ const Diff=(()=>{
     if(!grouped&&directory(f.path))name.append(el('small','fileDir','  '+directory(f.path)));
     const num=el('span','numstat');
     stats(num,f.added,f.removed);
-    button.append(glyph,name,num);
-    button.onclick=()=>{
-      goFile(index,'resume');
-      (readers[0]||$('fileName')).focus({preventScroll:true});
-    };
-    return button;
+    button.replaceChildren(glyph,name,num);
   }
   function visibleAncestor(path){
     for(let dir=directory(path);dir;dir=directory(dir)){
@@ -314,6 +350,7 @@ const Diff=(()=>{
       return;
     }
     const read=viewed.has(node.path);
+    if(button.file!==node.file)fileDetails(button,node.file);
     button.setAttribute('aria-current',String(node.start===fileIndex));
     const {added,removed,blocked,target}=node.file;
     button.setAttribute('aria-description',[button.firstElementChild.title,blocked?'Blocked':target?'Staged':'',
@@ -330,8 +367,12 @@ const Diff=(()=>{
   function drawFiles(y=list.scrollTop,samePaths=false){
     const focused=list.contains(document.activeElement)?fileWindow.cursor?.node:null;
     const query=$('fileQuery').value.trim().toLowerCase(),collapsed=query?filterFolders:folders;
-    if(!samePaths||visible?.query!==query)visible=visibleFileTree(tree,query,collapsed);
+    const reuse=samePaths&&visible?.query===query;
+    if(!reuse)visible=visibleFileTree(tree,query,collapsed);
     matches=visible.matches;
+    const total=snapshot.diff.length;
+    text($('fileCount'),matches.length===total?String(total):matches.length+' / '+total);
+    if(reuse)return;
     list.style.setProperty('--tree-levels',Math.max(1,visible.depth));
     foldFiles.hidden=!visible.folders.length;
     foldFiles.title=visible.expanded?'Collapse all folders':'Expand all folders';
@@ -358,8 +399,6 @@ const Diff=(()=>{
     }
     $('groupFiles').setAttribute('aria-pressed',String(grouped));
     $('groupFiles').title=grouped?'Show a flat list':'Group files by folder';
-    const total=snapshot.diff.length;
-    $('fileCount').textContent=matches.length===total?total:matches.length+' / '+total;
   }
   function updateProgress(){
     const count=viewedCount;
@@ -491,16 +530,21 @@ const Diff=(()=>{
     return node;
   }
   function updateMeta(){
+    const file=now();
+    if(!file)return;
+    const [old,newer]=file.noNewline||[];
+    text($('ending'),old||newer?'No final newline '+(old&&newer?'on both sides':old?'before':'after'):'');
+    // Keep the focused commit button in place across live saves.
+    const stamp=JSON.stringify([...labels(),file.kind,file.mode]);
+    if(stamp===metaStamp)return;
+    metaStamp=stamp;
     const meta=$('meta');
     meta.replaceChildren(icon('commit'),revisionLabel(0,'code'),icon('arrow'),revisionLabel(1));
-    if(!now())return;
     const badges={M:'Modified',A:'Added',D:'Deleted',T:'Type changed'};
-    const badge=el('span','fileKind',badges[now().kind]||'Changed');
-    badge.dataset.kind=now().kind;
+    const badge=el('span','fileKind',badges[file.kind]||'Changed');
+    badge.dataset.kind=file.kind;
     meta.append(badge);
-    if(now().mode)meta.append(el('code','',now().mode));
-    const [old,newer]=now().noNewline||[];
-    text($('ending'),old||newer?'No final newline '+(old&&newer?'on both sides':old?'before':'after'):'');
+    if(file.mode)meta.append(el('code','',file.mode));
   }
   function fileHeader(){
     const f=now();
