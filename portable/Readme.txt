@@ -111,10 +111,19 @@ Follow a story
     python -I -S -B PeekCub.pyzw story --help
 
   Add --commit HEAD to pin a commit. Add --label "Name" for a custom title.
-  The command below prints an optional peekcub skill with this app's path.
-  Save the text as .codex\skills\peekcub\SKILL.md under your user folder
-  if you use Codex. Regenerate it if you move the app.
-    python -I -S -B PeekCub.pyzw story skill
+  Use story edit SLICE_ID --base REV to change a starting point in place.
+  For a pinned slice, add --commit TIP or use --first-parent --commit TIP.
+  Use story show SLICE_ID --json for current counts and paths. Add --file
+  "relative/path" for changed lines. Check both --scope staged and
+  --scope unstaged for partial staging. Open paged files in the viewer.
+  Use story rename-story STORY_ID "Title" to rename a whole Story.
+
+  To generate a local skill, run the matching command from the permanent
+  app folder. Choose --shell bash for Git Bash or --shell powershell for
+  PowerShell. These PowerShell examples preserve existing customizations.
+    python -I -S -B PeekCub.pyzw story skill --shell bash --output "$HOME/.claude/skills/peekcub/SKILL.md"
+    python -I -S -B PeekCub.pyzw story skill --shell powershell --output "$HOME/.codex/skills/peekcub/SKILL.md"
+  Omit --output to print the skill. Regenerate it if you move PeekCub.
 
 Optional terminal commands
   python -I -S -B PeekCub.pyzw

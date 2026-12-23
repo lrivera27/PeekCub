@@ -18,8 +18,8 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
-from stories import StoryStore, StoryReader, StorySummaries, recent_commits, saved_checkout
-from local_watch import ChangeHint
+from stories import StoryStore, StoryReader, StorySummaries, recent_commits, require_review, saved_checkout
+from local_watch import ChangeHint, count_current
 from worktrees import Worktrees
 from local_git import ReviewError
 import graph
@@ -172,7 +172,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             moved = cached and "head" in cached and (
                 row["oid"] != cached["head"] or row["binding"] != cached.get("binding"))
             if (changes == set() and cached and not moved and cached["state"] in ("clean", "changed")
-                    and cached.get("scope", "saved") == "saved"):
+                    and cached.get("scope", "saved") == "saved" and count_current(self.hints.get(key))):
                 del row["stale"]
                 row["summary"] = cached
                 return True
@@ -261,8 +261,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     data.get("scope", "saved") != "saved" or data.get("binding") != ref["branch"] or
                     data.get("head") != ref["baseline"]):
                 return None
-            saved_checkout(ref)
-            if not watch.unchanged():
+            checkout = saved_checkout(ref)
+            if not count_current(self.hints.get(key), checkout) or not watch.unchanged():
                 return None
             return {k: data[k] for k in ("state", "count", "added", "removed", "skipped", "blocked")}
         finally:
@@ -390,9 +390,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     raise ReviewError("Choose an existing slice.")
                 with self.readers:
                     current = self.story_reader.view(key, version, force=True)
-                if (not current or current["state"] != "changed" or current.get("skipped")
-                        or current["version"] != version):
-                    raise ReviewError("The review changed or is incomplete. Refresh the slice before marking it.")
+                require_review(current, version)
             changed = self.stories.edit(action, data.get("id"), data.get("value"), known=known)
         if changed:
             return dict(changed, result=result)
@@ -479,6 +477,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
             cached = self.cache.get(identity)
             active = known if detail and partial and not force else None
             changes = self.notifications.submit(self.checks.poll, watch, record, cached, active, scope).result()
+            if changes == set() and cached and not count_current(self.hints.get(identity)):
+                changes = None
             if not force and changes == set() and cached and cached.get("scope", "saved") == scope:
                 matches = cached["state"] == "changed" and (not detail or cached["version"] == known)
                 if cached["state"] == "clean" or matches:

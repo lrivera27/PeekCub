@@ -9,6 +9,7 @@ from typing import NamedTuple
 
 from file_content import fingerprint, new_file
 from local_git import ReviewError, ReviewLimit, safe_path
+from local_watch import CountStamp
 from snapshot import parse_inventory, parse_patch
 
 
@@ -294,6 +295,8 @@ def summary(repo, tip, binding, index, names, links, memo=None, raw=None):
             counts[path] = staged[path]
     if repo.branch() != binding:
         raise ReviewError("Branch changed during refresh. Retrying.")
+    if memo is not None and not blocked:
+        memo["count_stamp"] = CountStamp(repo.root, counts, memo.get("paths"))
     # A list fingerprint must never be mistaken for a full-source version.
     stamp = sha256(repr((tip, binding, counts, index, index_only, names)).encode()).hexdigest()
     return dict(totals(counts), tip=tip[:10], version="summary-" + stamp,

@@ -13,7 +13,7 @@ import diff_data
 
 from file_content import new_file, read_page
 from local_git import Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
-from local_watch import directory_ids
+from local_watch import CountStamp, directory_ids
 from snapshot import require
 
 
@@ -477,6 +477,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     require(scope in ("saved", "staged", "unstaged"), "Unknown diff comparison.")
     if memo is None:
         memo = {}
+    memo.pop("count_stamp", None)
     if changes and detail and known and scope != "staged" and not verify and page is None:
         updated = refresh_files(record, memo, known, scope, changes)
         if updated is not None:
@@ -578,6 +579,9 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
         removed += minus
         blocked += bool(change.get("blocked"))
     require(page is None, "File changed. Refresh the review.")
+    if scope == "saved" and not blocked:
+        # A full or incremental comparison can supply the next list count.
+        memo["count_stamp"] = CountStamp(repo.root, versions, memo.get("paths"))
     digest = hashlib.sha256(b"index" if index_only else b"source")
     for name in sorted(versions):
         digest.update(versions[name].encode())

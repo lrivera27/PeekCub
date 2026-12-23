@@ -11,7 +11,7 @@ from threading import Lock
 import unicodedata
 
 from live_git import Checkout, LiveRepo, pinned, scan
-from local_watch import ChangeHint
+from local_watch import ChangeHint, count_current
 from local_git import MAX_INPUT, ReviewError, local_directory
 from snapshot import require
 from worktrees import digest, project_id, worktree_id
@@ -63,6 +63,12 @@ def checkout_at(folder):
 
 def full_id(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value)
+
+
+def require_review(current, version):
+    require(current and current["state"] == "changed" and not current.get("skipped")
+            and current["scope"] in ("saved", "commit") and current["version"] == version,
+            "The review changed or is incomplete. Refresh the slice before marking it.")
 
 
 def recent_commits(checkout, tip=None, *, memo=None):
@@ -375,7 +381,7 @@ class StoryStore:
         db.execute("UPDATE slices SET source=?, target_key=?, reviewed=NULL WHERE id=?",
                    (json.dumps(updated), key, item))
 
-    def edit(self, action, item, value=None, *, known=""):
+    def edit(self, action, item, value=None, *, known="", reviewed_source=None):
         require(isinstance(item, str) and re.fullmatch("[a-f0-9]{16}", item), "Choose an existing story or slice.")
         # Resolve Git names outside the write transaction. Check the saved source
         # again before committing the comparison, name and order together.
@@ -386,6 +392,11 @@ class StoryStore:
             if "comparison" in value:
                 comparison = self.prepare_comparison(item, value["comparison"])
         with self.transaction(True) as db:
+            # Another window can change the endpoints while Git is checking the review.
+            if reviewed_source is not None:
+                current = db.execute("SELECT source FROM slices WHERE id=?", (item,)).fetchone()
+                require(current and json.loads(current["source"]) == reviewed_source,
+                        "This comparison changed. Reopen the slice and try again.")
             # Only a browser with this exact pre-edit index can replace just
             # one story. A concurrent edit or a changed story list needs all rows.
             owner = None
@@ -498,7 +509,7 @@ class StoryReader:
                 active = known if partial and not force else None
                 changes = self.notifications.submit(self.checks.poll, self.watch, ref, cached, active, scope).result()
             if (not force and changes == set() and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
-                    and (known == cached["version"] or cached["state"] == "clean")):
+                    and (known == cached["version"] or cached["state"] == "clean") and count_current(self.memo)):
                 result = cached
             else:
                 self.summary = None
@@ -545,7 +556,7 @@ class StorySummaries:
     def retain(self, memo):
         # Split one input budget among the live slices. Keep validated flags,
         # small path inventories and counts, never patches or file contents.
-        result = {key: memo[key] for key in ("config", "excludes", "autocrlf", "filters") if key in memo}
+        result = {key: memo[key] for key in ("config", "excludes", "autocrlf", "filters", "count_stamp") if key in memo}
         budget = MAX_INPUT // self.capacity
         counts = memo.get("numstat")
         if counts and len(counts[1]) <= budget:
@@ -586,10 +597,12 @@ class StorySummaries:
             entry = self.recent.get(item)
             if not entry:
                 return None
-            watch, saved, summary, _ = entry
+            watch, saved, summary, retained = entry
             if not summary or saved != (ref, None):
                 return None
-        saved_checkout(ref)
+        checkout = saved_checkout(ref)
+        if not count_current(retained, checkout):
+            return None
         # Checkout validation can overlap a save, eviction or another read.
         # Check the live notification and the exact entry just before reuse.
         with self.lock:
@@ -609,6 +622,14 @@ class StorySummaries:
             ready = self.live_count(ref)
             if ready:
                 return dict(ready, reviewed=False)
+        # File metadata can be slow. Only reuse the same entry we checked
+        # outside the watch lock, even if another reader finished meanwhile.
+        with self.lock:
+            candidate = None if force else self.recent.get(item)
+        if candidate:
+            _, saved, summary, retained = candidate
+            if not summary or saved != (ref, reviewed) or not count_current(retained):
+                candidate = None
         with self.lock:
             if item not in self.recent:
                 if len(self.recent) >= self.capacity:
@@ -619,7 +640,7 @@ class StorySummaries:
             self.recent.move_to_end(item)
             watch, saved, summary, retained = self.recent[item]
             dirty = self.notifications.submit(watch.changed).result()
-            if not force and not dirty and summary and saved == (ref, reviewed):
+            if not dirty and self.recent[item] is candidate:
                 return summary
             # Only publish if a newer read or eviction hasn't replaced this entry.
             reading = watch, None, None, None
