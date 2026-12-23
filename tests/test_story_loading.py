@@ -241,6 +241,46 @@ class StoryLoadTests(DashboardCase):
         self.stories.edit("edit-slice", key, dict(comparison=comparison))
         self.assertEqual(self.app.story_index()["counts"], {})
 
+    def test_a_delayed_notification_cannot_reuse_a_changed_nested_count(self):
+        (self.repo / "src").mkdir()
+        self.file("src/total.py", "base\n")
+        self.commit("Initial total")
+        self.file("src/total.py", "first\n")
+        key = self.add()
+        tree = self.app.list_trees(compact=True)[0]["id"]
+        with patch.object(ChangeHint, "unchanged", return_value=True), patch.object(
+                ChangeHint, "changes", return_value=set()):
+            self.assertEqual(self.app.current(tree, False)["added"], 1)
+            self.assertEqual(self.app.story_index()["counts"][key]["added"], 1)
+            self.file("src/total.py", "second\nanother line\n")
+            self.assertEqual(self.app.story_index()["counts"], {})
+            self.assertEqual(self.app.current(tree, False)["added"], 2)
+            self.assertEqual(self.app.story_index()["counts"][key]["added"], 2)
+            self.assertEqual(self.app.story_summaries.read(key, force=True)["added"], 2)
+            self.assertEqual(self.app.story_index()["counts"][key]["added"], 2)
+            self.file("src/total.py", "third\n")
+            self.assertEqual(self.app.story_index()["counts"], {})
+            self.assertEqual(self.app.story_summaries.read(key)["added"], 1)
+
+    def test_delayed_first_save_and_a_followup_save_after_opening_both_readers(self):
+        key = self.add()
+        tree = self.app.list_trees(compact=True)[0]["id"]
+        with patch.object(ChangeHint, "unchanged", return_value=True), patch.object(
+                ChangeHint, "changes", return_value=set()):
+            self.assertEqual(self.app.current(tree, False)["state"], "clean")
+            self.assertEqual(self.app.story_index()["counts"][key]["count"], 0)
+            self.file("math.py", "one\n")
+            self.assertEqual(self.app.story_index()["counts"], {})
+            diff = self.app.current(tree, True)
+            self.assertEqual(diff["added"], 1)
+            self.assertEqual(self.app.story_index()["counts"][key]["added"], 1)
+            story = self.app.story_reader.view(key)
+            self.assertEqual(story["added"], 1)
+            self.file("math.py", "two\nmore\n")
+            self.assertEqual(self.app.story_index()["counts"], {})
+            self.assertEqual(self.app.story_reader.view(key, story["version"])["added"], 2)
+            self.assertEqual(self.app.current(tree, True, diff["version"])["added"], 2)
+
     @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
     def test_first_history_read_keeps_fresh_linked_counts_until_a_source_or_ref_write(self):
         (self.repo / "src" / "module").mkdir(parents=True)

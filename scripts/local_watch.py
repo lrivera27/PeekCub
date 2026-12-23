@@ -1,5 +1,5 @@
 """Local invalidation hints. Missing or ambiguous evidence always requests a full scan."""
-from itertools import islice
+from itertools import chain, islice
 import os
 from pathlib import Path
 import stat
@@ -7,7 +7,7 @@ import struct
 from threading import Lock
 import time
 
-from local_git import ReviewError, link, local_directory
+from local_git import ReviewError, link, local_directory, safe_path
 
 _kernel = None
 if os.name == "nt":
@@ -53,6 +53,62 @@ if os.name == "nt":
 
 
 ADDED, REMOVED, MODIFIED, RENAMED_FROM, RENAMED_TO = range(1, 6)
+
+
+class CountStamp:
+    """A second reason to discard a count when a Windows notification is still pending."""
+
+    max_files = 32
+    max_entries = 64
+
+    def __init__(self, root, names, inventory):
+        self.root = root
+        # Keep list reuse cheap even on very large worktrees. Native watches
+        # and periodic scans still cover every file, including newly added ones.
+        # Small checkouts can also cover the first save of a clean tracked file.
+        if inventory and len(inventory[2]) <= self.max_files:
+            names = chain(names, inventory[2])
+        selected = {""}
+        for name in islice(names, self.max_files):
+            safe_path(name)
+            # Never include a descendant if its whole parent chain won't fit.
+            if len(selected) + name.count("/") + 1 > self.max_entries:
+                break
+            while name not in selected:
+                selected.add(name)
+                name = name.rpartition("/")[0]
+        self.paths = sorted(selected)
+        self.before = self.read()
+
+    def read(self, checkout=None):
+        # Check parents before descendants and never follow a newly linked
+        # directory. Keep metadata only, including absence for deletions.
+        try:
+            # Story reuse has just validated the checkout and its ancestors.
+            if checkout is None:
+                local_directory(self.root)
+            elif checkout.root != self.root:
+                return None
+            prefix = str(self.root) + os.sep
+            result = []
+            for name in self.paths:
+                try:
+                    entry = os.lstat(prefix + name if name else self.root)
+                except (FileNotFoundError, NotADirectoryError):
+                    result.append(None)
+                    continue
+                if link(entry):
+                    return None
+                result.append((entry.st_ino, entry.st_size, entry.st_mtime_ns, entry.st_mode, entry.st_nlink))
+            return result
+        except (OSError, ReviewError):
+            return None
+
+
+def count_current(memo, checkout=None):
+    """A stamp can veto reuse, never override a notification or a forced check."""
+    stamp = memo.get("count_stamp") if memo else None
+    return stamp is None or stamp.before is not None and stamp.read(checkout) == stamp.before
 
 
 def metadata_handle(path):

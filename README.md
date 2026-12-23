@@ -97,7 +97,32 @@ python -I -S -B scripts/server.py story list --json
 
 Use `--base BASE_SHA --commit TIP_SHA` for a fixed range. Omit `--worktree` to use the current checkout. Repeating an add for the same target keeps its original position and starting point. Use `story move SLICE_ID 1`, `story rename SLICE_ID "New name"` or `story remove SLICE_ID` with the IDs from `story list`.
 
-For the Windows app, substitute `PeekCub.pyzw` for `scripts/server.py`. To use the optional [peekcub command list](peekcub/SKILL.md) in Codex, run `python -I -S -B PeekCub.pyzw story skill` from the app's permanent folder. Save the printed text as `~/.codex/skills/peekcub/SKILL.md`. It includes the absolute app path. Generate it again if you move the app. The viewer works independently and makes no model calls.
+Use `story edit` to change a comparison in place. It keeps the slice ID, updates only the requested fields and clears the reviewed mark when the comparison changes. Use full commit hashes when editing a pin from another checkout. Pinned revisions resolve in the primary checkout. A live slice follows its original worktree.
+
+| Task | Arguments after `story` |
+| --- | --- |
+| List local revisions for the slice | `commits SLICE_ID --json` |
+| Change a live or pinned starting point | `edit SLICE_ID --base REV` |
+| Compare two commits | `edit SLICE_ID --base START --commit END` |
+| Show one pinned commit against its parent | `edit SLICE_ID --first-parent --commit END` |
+| Rename and reorder a slice together | `edit SLICE_ID --label "Payment tests" --position 2` |
+| Rename the whole Story | `rename-story STORY_ID "Checkout"` |
+| Remove the whole Story and its tracking entries | `delete-story STORY_ID --confirm` |
+
+`story show SLICE_ID --json` checks the current comparison and lists changed paths and totals. Add `--file "relative/path"` to include changed lines for one path. Use `--scope staged` and `--scope unstaged` to inspect a partially staged file. Open paged or binary files in the viewer. A blocked file leaves the review incomplete.
+
+To record a completed review, use `story review SLICE_ID --version VERSION` with the version from the whole comparison you reviewed. PeekCub rechecks the contents and rejects a stale mark. Use `story review SLICE_ID --clear` to reopen it. The data and edit commands accept `--json`. A failed operation returns a nonzero exit code.
+
+### Use PeekCub from Claude Code or Codex
+
+For the Windows app, substitute `PeekCub.pyzw` for `scripts/server.py`. Run the appropriate command from the app’s permanent folder. Choose `--shell bash` for Git Bash or `--shell powershell` for PowerShell.
+
+```powershell
+python -I -S -B PeekCub.pyzw story skill --shell bash --output "$HOME/.claude/skills/peekcub/SKILL.md"
+python -I -S -B PeekCub.pyzw story skill --shell powershell --output "$HOME/.codex/skills/peekcub/SKILL.md"
+```
+
+This exports the optional [PeekCub skill](peekcub/SKILL.md) with the absolute app path. If the file already has different content, the command leaves it intact. Omit `--output` to print the instructions for comparison. Regenerate them after moving the app. [Claude Code personal skills](https://code.claude.com/docs/en/skills) are local to the machine. The viewer runs independently and makes no model calls.
 
 Stories are local to your user account and span sessions and repositories, including checkouts added from the CLI. PeekCub saves names, paths, Git identifiers, order and review fingerprints in `%LOCALAPPDATA%\PeekCub\stories.sqlite3` on Windows or `$XDG_CONFIG_HOME/PeekCub/stories.sqlite3` on other systems (default `~/.config`). File contents and patches stay out of the database.
 
