@@ -87,7 +87,8 @@ function align(old,newer,budget){
   for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--){
     const k=i*width+j,weight=likeness(a[i],b[j]);
     const skip=Math.max(score[k+width],score[k+1]);
-    const match=weight+score[k+width+1];
+    // Compare at the stored precision so ties pair the earliest lines.
+    const match=Math.fround(weight+score[k+width+1]);
     if(weight>0&&match>=skip){take[k]=1;score[k]=match}
     else score[k]=skip;
   }

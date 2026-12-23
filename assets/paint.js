@@ -1,6 +1,7 @@
 'use strict';
 const reserved=new Set('abstract as async auto bool boolean break case catch char class const constructor continue decimal def default delegate do double else enum export extends false False final finally float fn for foreach from func function get if implements import in int interface internal is lambda let long module namespace new None null object operator override partial private protected public readonly record return sealed self set short static string struct switch this throw true True try type typeof undefined using var virtual void while with yield await awaitable and not or require package any keyof where params out ref async match mut pub impl trait extern use alias'.split(' '));
 const syntax=/\/\/[^\n]*|\/\*.*?(?:\*\/|$)|#[^\n]*|[$@]?"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|\x60(?:[^\x60\\]|\\.)*(?:\x60|$)|[\p{L}_$][\p{L}\p{N}_$]*|\b(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?)\b|=>|==|!=|<=|>=|&&|\|\||\?\?|\s+|./gu;
+const controlWords=new Set('break case catch continue else export finally for foreach from if import return switch throw try using while yield await'.split(' '));
 function syntaxOf(path){
   if(/\.(?:md|txt|rst|csv|tsv|log|patch|diff)$/i.test(path))return 'plain';
   if(/\.(?:py|pyw|rb|ps1|sh|yml|yaml|toml|ini)$/i.test(path))return 'hash';
@@ -11,7 +12,7 @@ function role(token,prev,next,language){
   if(token.startsWith('//')||token.startsWith('/*')||token.startsWith('#')&&language==='hash')return 'comment';
   if(/^[$@]?['"\x60]/.test(token))return next===':'?'property':'string';
   if(/^\d/.test(token)||/^(?:true|false|null|undefined|False|True|None)$/.test(token))return 'literal';
-  if(reserved.has(token))return 'keyword';
+  if(reserved.has(token))return controlWords.has(token)?'control':'keyword';
   if(!/^[\p{L}_$]/u.test(token))return '';
   if(next==='('||prev==='def'||prev==='function')return 'method';
   if(prev==='.'||next===':')return 'property';
@@ -51,7 +52,7 @@ function renderCode(code,value,language,changes,regex,selected){
         lastStyle=style;
       }
       const str=value.slice(at,to);
-      if(!style&&kind){flush();container.append(el('span',kind,str))}
+      if(!match&&kind){flush();container.append(el('span',kind,str))}
       else plain+=str;
       at=to;
     }

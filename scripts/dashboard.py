@@ -38,6 +38,7 @@ def port_number(value):
 CHOICES = {
     "sort": ("newest", "oldest", "commit", "repo"),
     "landing": ("repos", "all", "stories"),
+    "startup": ("recent", "stories"),
     "layout": ("split", "inline"),
     "theme": ("dark", "light"),
     "wrap": ("on", "off"),
@@ -597,7 +598,7 @@ class Request(BaseHTTPRequestHandler):
                 return self.reply(200, dict(error="Choose the root folder of a local Git repository or worktree."))
             finally:
                 server.picker_lock.release()
-        setting = re.fullmatch(r"/api/preferences/(sort|hideClean|theme|layout|wrap|landing)/([a-z0-9]+)", self.path)
+        setting = re.fullmatch(r"/api/preferences/(sort|hideClean|theme|layout|wrap|landing|startup)/([a-z0-9]+)", self.path)
         if setting and self.command == "POST":
             if server.preferences.update(*setting.groups()):
                 return self.reply(200, True)

@@ -129,7 +129,8 @@ function gitGraph({request,open}){
   const comparisons=new Map(),unfiltered=new Map(),commits=new Map();
   let baseEntry=null;
   let shownBranch=null,lastOffset=0;
-  let lastVisit,origin,repo,tree,entries=[],selected=null,base=null,lanes=[],generation=0,timer,stamp,next,worktrees;
+  const origin=$('menuButton');
+  let lastVisit,repo,tree,entries=[],selected=null,base=null,lanes=[],generation=0,timer,stamp,next,worktrees;
   function highlight(previous){
     if(previous&&previous!==selected){
       previous.node.tabIndex=-1;
@@ -323,9 +324,8 @@ function gitGraph({request,open}){
     show();
     picker.showModal();
   }
-  function start(project,push=true,button=$('openGraph')){
+  function start(project,push=true){
     const restore=!push&&lastVisit?.group===project.id?lastVisit:null;
-    origin=restore?.origin?.isConnected?restore.origin:button;
     repo=project;tree=repo.members[0].id;
     if(!restore){
       comparisons.clear();
@@ -344,7 +344,7 @@ function gitGraph({request,open}){
   function close(){
     generation++;clearTimeout(timer);
     // Keep the last forward destination in memory. No commit or query in browser history.
-    lastVisit={...bookmark(),group:repo.id,origin,base,folded:scroll.hidden,query:search.value,
+    lastVisit={...bookmark(),group:repo.id,base,folded:scroll.hidden,query:search.value,
       ref:branch.value,name:branch.selectedOptions[0]?.text};
     panel.hidden=true;list.replaceChildren();entries=[];selected=null;worktrees=null;
     commits.clear();baseEntry=null;

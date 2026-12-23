@@ -11,10 +11,9 @@
 <header id="appBar">
   <div class="identity"><img src="__LOGO__" alt=""><strong>PeekCub</strong></div>
   <nav id="browseNav" aria-label="Browse" hidden>
+    <button id="browseStories" aria-pressed="false"><i data-icon="layers"></i><span>Stories</span></button>
     <button id="browseRepos" aria-pressed="true"><i data-icon="repo"></i><span>Repositories</span></button>
     <button id="browseAll" aria-pressed="false"><i data-icon="branch"></i><span>All worktrees</span></button>
-    <button id="openGraph" type="button"><i data-icon="graph"></i><span>Git graph</span></button>
-    <button id="browseStories" aria-pressed="false"><i data-icon="layers"></i><span>Stories</span></button>
   </nav>
   <div id="liveBar">
     <button type="button" id="backHome" title="Worktrees (Esc)" aria-label="Back to worktrees"><i data-icon="back"></i><span>Worktrees</span></button>
@@ -39,6 +38,8 @@
       <button id="menuButton" type="button" aria-label="PeekCub menu" aria-controls="appMenu" aria-expanded="false" aria-haspopup="menu" title="PeekCub menu"><i data-icon="menu"></i><span>Menu</span></button>
       <div id="appMenu" role="menu" aria-labelledby="menuButton" hidden>
         <button id="menuOpen" role="menuitem" tabindex="-1" hidden><i data-icon="folder"></i>Open folder…<kbd>Ctrl O</kbd></button>
+        <button id="openGraph" role="menuitem" tabindex="-1" disabled hidden><i data-icon="graph"></i>Git graph</button>
+        <button id="startStories" role="menuitemcheckbox" aria-checked="false" tabindex="-1" hidden><i data-icon="layers"></i>Start in Stories<i data-icon="check"></i></button>
         <button id="menuFind" role="menuitem" tabindex="-1" hidden><i data-icon="search"></i>Find in file<kbd>Ctrl F</kbd></button>
         <button id="menuJump" role="menuitem" tabindex="-1" hidden><i data-icon="jump"></i>Go to line…<kbd>Ctrl G</kbd></button>
         <button id="menuCopy" role="menuitem" tabindex="-1" hidden><i data-icon="copy"></i>Copy relative path</button>
@@ -192,31 +193,33 @@
     </aside>
     <div id="resizeFiles" role="separator" aria-label="Resize changed files" aria-orientation="vertical" tabindex="0" aria-valuemin="196" aria-valuemax="520" aria-valuenow="294"></div>
     <section id="fileContent" aria-label="Full file diff">
-      <div id="fileBar">
-        <div class="fileActions">
-          <button id="toggleList" class="tool" title="Toggle changed files (B)" aria-label="Toggle changed files" aria-expanded="true" aria-controls="fileList"><i data-icon="sidebar"></i></button>
-          <button id="fileBack" class="tool" aria-label="Previous file" title="Previous file (←)"><i data-icon="left"></i></button>
-          <button id="fileNext" class="tool" aria-label="Next file" title="Next file (→)"><i data-icon="right"></i></button>
-        </div>
-        <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
-        <span id="fileStats" class="numstat"></span>
-        <div class="rightTools">
-          <button id="viewFlag" class="smallButton" title="Mark this file viewed (V)" aria-pressed="false"><i data-icon="check"></i><span>Viewed</span></button>
-          <div class="diffStyle" role="group" aria-label="Layout">
-            <button id="oneSide" aria-pressed="true" title="Inline diff"><i data-icon="inline"></i>Inline</button>
-            <button id="sideBySide" aria-pressed="false" title="Side by side"><i data-icon="split"></i>Split</button>
+      <div id="readerControls">
+        <div id="fileBar">
+          <div class="fileActions">
+            <button id="toggleList" class="tool" title="Toggle changed files (B)" aria-label="Toggle changed files" aria-expanded="true" aria-controls="fileList"><i data-icon="sidebar"></i></button>
+            <button id="fileBack" class="tool" aria-label="Previous file" title="Previous file (←)"><i data-icon="left"></i></button>
+            <button id="fileNext" class="tool" aria-label="Next file" title="Next file (→)"><i data-icon="right"></i></button>
           </div>
-          <button id="findBtn" class="tool" aria-label="Find text in this file" title="Find in this file (Ctrl+F)"><i data-icon="search"></i></button>
+          <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
+          <span id="fileStats" class="numstat"></span>
+          <div class="rightTools">
+            <button id="viewFlag" class="smallButton" title="Mark this file viewed (V)" aria-pressed="false"><i data-icon="check"></i><span>Viewed</span></button>
+            <div class="diffStyle" role="group" aria-label="Layout">
+              <button id="oneSide" aria-pressed="true" title="Inline diff"><i data-icon="inline"></i>Inline</button>
+              <button id="sideBySide" aria-pressed="false" title="Side by side"><i data-icon="split"></i>Split</button>
+            </div>
+            <button id="findBtn" class="tool" aria-label="Find text in this file" title="Find in this file (Ctrl+F)"><i data-icon="search"></i></button>
+          </div>
         </div>
-      </div>
-      <div id="diffTools">
-        <div id="meta"></div>
-        <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i><span>Wrap</span></button>
-        <label id="testFilter"><input type="checkbox" id="hideTests"> Hide tests</label>
-        <div class="changeButtons">
-          <button id="hunkBack" class="tool" aria-label="Previous change" title="Previous change (↑)"><i data-icon="up"></i></button>
-          <button id="hunkPosition" aria-haspopup="dialog" title="Jump to a change"></button>
-          <button id="hunkNext" class="tool" aria-label="Next change" title="Next change (↓)"><i data-icon="down"></i></button>
+        <div id="diffTools">
+          <div id="meta"></div>
+          <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i><span>Wrap</span></button>
+          <label id="testFilter"><input type="checkbox" id="hideTests"> Hide tests</label>
+          <div class="changeButtons">
+            <button id="hunkBack" class="tool" aria-label="Previous change" title="Previous change (↑)"><i data-icon="up"></i></button>
+            <button id="hunkPosition" aria-haspopup="dialog" title="Jump to a change"></button>
+            <button id="hunkNext" class="tool" aria-label="Next change" title="Next change (↓)"><i data-icon="down"></i></button>
+          </div>
         </div>
       </div>
       <div id="findBar" role="search" hidden>

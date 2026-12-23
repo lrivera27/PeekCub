@@ -103,6 +103,29 @@ class FolderTreeTests(DashboardCase):
             finally:
                 browser.close()
 
+    def test_live_save_preserves_the_visible_part_of_a_long_path(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        path = "src/checkout/payments/policies/RetryPolicy.ts"
+        (self.repo / path).parent.mkdir(parents=True)
+        self.file(path, "export const limit = 3;\n")
+        with running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 390, "height": 740})
+                page.goto(server.origin + "/#" + server.token)
+                page.locator(".watchRow").click()
+                name = page.locator("#fileName")
+                expect(name).to_have_text(path)
+                self.assertGreater(name.evaluate("node => node.scrollLeft"), 0)
+                name.evaluate("node => node.scrollLeft = 0")
+                page.locator("#viewFlag").click()
+                self.file(path, "export const limit = 5;\n")
+                expect(page.locator(".reader")).to_contain_text("limit = 5", timeout=10000)
+                expect(page.locator("#viewFlag")).to_have_attribute("aria-pressed", "false")
+                self.assertEqual(name.evaluate("node => node.scrollLeft"), 0)
+            finally:
+                browser.close()
+
     def test_partial_saves_update_filtered_files_and_reject_invalid_batches(self):
         expect, sync_playwright, binary = self.browser_tools()
         with running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:

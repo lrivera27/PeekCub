@@ -24,6 +24,8 @@ Find your work
   card shows its location, latest commit and how many worktrees have edits.
   A single project opens directly to Commits by default. All worktrees shows
   every project together. PeekCub remembers the last top-level tab you choose.
+  Turn on Menu > Start in Stories to open Stories at every launch. Turn it
+  off to go back to resuming your last tab.
   Once all checks succeed, each changed card shows total lines added and
   removed across its worktrees. In All worktrees the repository and branch
   appear above the commit. Press / to search. Enter opens the first match.
@@ -55,8 +57,8 @@ Browse commits
   Shift+Up and Shift+Down to step through the loaded results. Add to story
   beside a commit selects that exact revision in the Story picker.
 
-  Select Git graph at the top and choose a repository, or click Git graph
-  beside a worktree in All worktrees. Click a commit for its first-parent
+  Choose Menu > Git graph from a list. It opens the current repository
+  or lets you pick one if needed. Click a commit for its first-parent
   diff or a working tree for live edits. Shift+Up and Shift+Down move between
   rows. Filter by branch, search history, or press R to refresh the graph.
   For a range, select a commit, choose Compare from, then select the end.
@@ -94,6 +96,8 @@ Follow a story
   A pinned commit compares against its first parent. Choose a different base
   to cover several commits. All revisions must be available locally.
 
+  Review next opens the first unreviewed slice that matches your search.
+  It works on folded stories and skips known empty, paused or blocked slices.
   Open any slice to read the full diff. Shift+Left and Shift+Right move
   through a story. The selector jumps between stories. Click a commit hash
   in the list or diff to change the start of a live slice or either end of

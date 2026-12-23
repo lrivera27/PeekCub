@@ -77,9 +77,11 @@ function storyView({request,rows,open,active,visit,showList,home}){
   const onList=()=>!active()&&!document.hidden&&!$('stories').hidden;
   function accept(row,data){
     if(!data||!onList()||items.get(row.id)!==row)return;
+    const wasPending=needsReview(row);
     row.summary=data;
     row.checked=Date.now();
     paintSummary(row);
+    if(wasPending!==needsReview(row))nextAction(row.owner);
     if(row.reviewed&&data.reviewed===false)refresh();
   }
   async function counts(batch,force){
@@ -231,6 +233,24 @@ function storyView({request,rows,open,active,visit,showList,home}){
     story.progress.style.setProperty('--complete',n?100*done/n+'%':'0%');
     story.progress.classList.toggle('complete',!!n&&done===n);
   }
+  function needsReview(row){
+    // A slice can open before its count arrives. Once known, skip results
+    // that cannot be marked reviewed until their contents change.
+    const data=row.summary;
+    return !row.reviewed&&(!data||data.state==='changed'&&!data.skipped&&!data.blocked);
+  }
+  function nextAction(story){
+    const next=(story.matches||story.slices).find(needsReview);
+    const button=story.reviewNext;
+    const hidden=!next;
+    if(button.hidden!==hidden)button.hidden=hidden;
+    story.next=next;
+    if(!next)return;
+    const hint='Review next · '+story.title+' · '+next.title;
+    if(button.title===hint)return;
+    button.title=hint;
+    button.setAttribute('aria-label',hint);
+  }
   function card(story){
     const node=el('article','storyCard'),heading=el('div','storyHeading');
     const toggle=action('down',story.title,()=>{
@@ -242,7 +262,10 @@ function storyView({request,rows,open,active,visit,showList,home}){
     const editButton=action('edit','Edit story '+story.title,()=>editItem(story),'Edit','tool editStory');
     for(const button of [addButton,editButton])button.setAttribute('aria-haspopup','dialog');
     story.progress=el('span','storyProgress');
-    heading.append(toggle,story.progress,addButton,editButton);
+    story.reviewNext=action('arrow','Review next',()=>{
+      if(story.next)open(story.next,true,story.reviewNext);
+    },'Review next','reviewNext');
+    heading.append(toggle,story.progress,story.reviewNext,addButton,editButton);
     node.dataset.key=story.id;
     const body=el('div','storyRows');
     body.id='slices-'+story.id;
@@ -418,11 +441,13 @@ function storyView({request,rows,open,active,visit,showList,home}){
         }
         story.filtered=!all;
       }
+      story.matches=matches;
+      nextAction(story);
       fold(story);
       if(!story.body.hidden&&remaining>0){
-        const rows=matches||story.slices;
-        for(let i=0;i<Math.min(remaining,rows.length);i++)showDetails(rows[i]);
-        remaining-=rows.length;
+        const candidates=matches||story.slices;
+        for(let i=0;i<Math.min(remaining,candidates.length);i++)showDetails(candidates[i]);
+        remaining-=candidates.length;
       }
     }
     text($('total'),value?shown+' / '+groups.length:String(groups.length));

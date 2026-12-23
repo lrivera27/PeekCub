@@ -61,6 +61,8 @@ body:not([data-mode=home]) #browseNav{display:none}
 @media(max-width:980px){
   .repoCard{padding:17px 16px 0;gap:14px}
   #repoList{gap:12px}
+}
+@media(max-width:860px){
   body[data-mode=home]:has(#browseNav:not([hidden])) #appBar{height:auto;min-height:52px;flex-wrap:wrap;row-gap:0;align-content:start}
   #browseNav{order:3;flex-basis:100%;padding-left:0;height:45px;align-items:flex-start}
   #browseNav::before{display:none}

@@ -1,16 +1,16 @@
 /* Native system type, vector icons, and self-contained palettes. */
 :root{
   color-scheme:dark;
-  --bg:#0e131c;--panel:#181f2b;--top:#141b26;--float:#202938;--field:#101620;
-  --hover:#242f40;--track:#2a3546;--line:#303b4d;--line2:#48576d;--divider:#293344;
-  --fg:#f2f6fc;--sub:#c5cfdf;--muted:#a3b1c5;--dim:#94a3b9;
+  --bg:#111;--panel:#1e1e1e;--top:#191919;--float:#272727;--field:#141414;
+  --hover:#2a2a2a;--track:#383838;--line:#373737;--line2:#565656;--divider:#333;
+  --fg:#f3f3f3;--sub:#d5d5d5;--muted:#b5b5b5;--dim:#a4a4a4;
   --accent:#64e6c5;--deep:#173d3c;--accent-text:#072a25;--select:#193c40;--sel-ink:#a5f9e4;
   --plus:#73e6a5;--minus:#ff99a6;--gold:#ffd08b;--info:#a6c8ff;--purple:#c6a7ff;
-  --code-bg:#101620;--code:#e1e8f3;--gutter:#93a2ba;--code-select:#263952;
-  --str:#eec18e;--symbol:#92c3ff;--key:#c9a4ff;--function:#90deed;--literal:#edabb8;
-  --comment:#a1afc3;--type:#74d6ba;--variable:#d6e2f1;
-  --add:#133128;--add-gutter:#184235;--add-word:#216243;--add-text:#cdffe1;
-  --del:#361f29;--del-gutter:#4a2834;--del-word:#803444;--del-text:#ffe8e9;
+  --code-bg:#1e1e1e;--code:#d4d4d4;--gutter:#989898;--code-select:#264f78;
+  --str:#ce9178;--symbol:#9cdcfe;--key:#569cd6;--control:#c586c0;--function:#dcdcaa;--literal:#b5cea8;
+  --comment:#83ab69;--type:#4ec9b0;--variable:#9cdcfe;
+  --add:#373d29;--add-gutter:#262d20;--add-word:#54652e;--add-text:#f0f0f0;
+  --del:#4b1818;--del-gutter:#381f1f;--del-word:#791d1d;--del-text:#ffefeb;
   --found:#ffdb84;--found-ink:#331f01;--shadow:0 16px 52px #0006,0 3px 12px #0003;
   --danger:#ad243e;--surface-shadow:0 3px 9px #03081422;
   --mono:"Cascadia Mono","Cascadia Code",Consolas,"SFMono-Regular",monospace;
@@ -26,7 +26,7 @@
   --accent:#006d5c;--deep:#d9f5ed;--accent-text:white;--select:#dbf3ee;--sel-ink:#005244;
   --plus:#00653b;--minus:#ad233e;--gold:#83500b;--info:#1e54a8;--purple:#6d3bb5;
   --code-bg:#fff;--code:#1d2b3c;--gutter:#536782;--code-select:#e5edfa;
-  --str:#884500;--symbol:#164b9c;--key:#713ea5;--function:#005c88;--literal:#ae284e;
+  --str:#884500;--symbol:#164b9c;--key:#713ea5;--control:#713ea5;--function:#005c88;--literal:#ae284e;
   --comment:#53657a;--type:#005e50;--variable:#263e60;
   --add:#e5f8ee;--add-gutter:#cef2df;--add-word:#a0e6bc;--add-text:#023b20;
   --del:#fff0f2;--del-gutter:#ffdee1;--del-word:#ffbac4;--del-text:#631221;
@@ -81,6 +81,8 @@ button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,b
 }
 #appMenu button{width:100%;gap:12px;padding:0 12px;min-height:41px;outline-offset:-2px}
 #appMenu i{color:var(--sub)}
+#startStories i:last-child{margin-left:auto;color:var(--accent)}
+#startStories[aria-checked=false] i:last-child{visibility:hidden}
 #appMenu button:hover,#appMenu button:focus-visible{background:color-mix(in srgb,var(--fg) 7%,transparent)}
 #appMenu kbd{margin-left:auto}
 #appMenu hr{margin:5px 6px;border:0;border-top:1px solid var(--line2)}
@@ -138,8 +140,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
 .worktreeEntry .tool{width:calc(100% - 12px);font-size:13px;font-weight:540;justify-content:flex-start;padding:0 10px;gap:8px}
 .worktreeEntry .tool i{color:var(--accent)}
 .worktreeEntry .tool:hover{background:var(--deep);color:var(--sel-ink)}
-.rowGraph{align-self:end;margin-bottom:1px}
-.addToStory{align-self:start;margin-top:1px}
+.addToStory{grid-area:1/2/3/3;align-self:center}
 .watchRow:hover,.watchRow:focus-visible{background:var(--hover);outline-offset:-2px}
 .watchRow:hover .treeBranch,.watchRow:hover>i{color:var(--accent)}
 .watchRow>i{color:var(--dim)}
@@ -241,11 +242,10 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
  #searchBox kbd{display:none}
  .sort{flex:1}
  .sort select{width:100%}
- .worktreeEntry{grid-template-columns:repeat(2,minmax(0,1fr));padding-bottom:8px}
+ .worktreeEntry{grid-template-columns:minmax(0,1fr);padding-bottom:8px}
  .worktreeEntry .tool{width:calc(100% - 20px);margin:0 10px;min-height:37px;justify-content:center;font-size:13px;background:var(--field)}
- .worktreeEntry .rowGraph{margin-right:4px;width:calc(100% - 14px)}
- .worktreeEntry .addToStory{margin-left:4px;width:calc(100% - 14px)}
- .worktreeEntry .watchRow,.worktreeEntry:has(.treeCommit[hidden]) .watchRow{grid-area:1/1/2/3;grid-template-columns:minmax(0,1fr) 12px;gap:7px;padding:14px 14px 9px}
+ .worktreeEntry .addToStory{grid-area:3/1}
+ .worktreeEntry .watchRow,.worktreeEntry:has(.treeCommit[hidden]) .watchRow{grid-area:1/1;grid-template-columns:minmax(0,1fr) 12px;gap:7px;padding:14px 14px 9px}
  .watchIcon{display:none}
  .watchRow>i{grid-column:2;grid-row:1/3}
  .treeDate{display:flex;gap:10px;align-items:baseline;grid-row:3;grid-column:1;font-size:12px}
@@ -253,7 +253,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
  .watchLabel{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
  .treeBranch{font-size:12.5px}
  .treeRepo{font-size:15px}
- .treeCommit{grid-area:2/1/3/3;margin:0 8px 8px;gap:6px;padding:5px 6px;min-height:35px}
+ .treeCommit{grid-area:2/1;margin:0 8px 8px;gap:6px;padding:5px 6px;min-height:35px}
  .treeCommit .watchLabel{font-size:13px;line-height:18px}
  #watchLegend{flex-wrap:wrap}
  .watchHint{direction:rtl;text-align:left;text-overflow:ellipsis}
