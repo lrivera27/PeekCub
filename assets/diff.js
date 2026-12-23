@@ -228,7 +228,7 @@ const Diff=(()=>{
     }
     stats($('overallStats'),additions,deletions);
     if(!current)return;
-    if(redraw)return drawFile('resume');
+    if(redraw)return drawFile('resume',{partial:true});
     if(read!==viewedCount)updateProgress();
   }
   function load(next,saved){
@@ -273,6 +273,7 @@ const Diff=(()=>{
       readers=[];doc=layout=pagePosition=null;
       metaStamp=null;
       $('meta').textContent='No visible changes';
+      $('readerControls').classList.remove('editableRange');
       $('hunkPosition').parentElement.hidden=true;
       return;
     }
@@ -540,25 +541,31 @@ const Diff=(()=>{
     metaStamp=stamp;
     const meta=$('meta');
     meta.replaceChildren(icon('commit'),revisionLabel(0,'code'),icon('arrow'),revisionLabel(1));
+    $('readerControls').classList.toggle('editableRange',!!meta.querySelector('.storyCommit'));
     const badges={M:'Modified',A:'Added',D:'Deleted',T:'Type changed'};
     const badge=el('span','fileKind',badges[file.kind]||'Changed');
     badge.dataset.kind=file.kind;
     meta.append(badge);
     if(file.mode)meta.append(el('code','',file.mode));
   }
-  function fileHeader(){
-    const f=now();
-    const name=$('fileName'),dir=directory(f.path);
-    text($('reviewHeading'),'Changes to '+f.path);
-    name.title=f.path+'\nReveal current file in the sidebar';
-    name.setAttribute('aria-label','Reveal '+f.path+' in changed files');
+  function showPath(path){
+    // Keep a scrolled path in place and avoid a forced layout on every save.
+    const name=$('fileName');
+    if(name.textContent===path)return;
+    const dir=directory(path);
+    text($('reviewHeading'),'Changes to '+path);
+    name.title=path+'\nReveal current file in the sidebar';
+    name.setAttribute('aria-label','Reveal '+path+' in changed files');
     name.replaceChildren();
     if(dir)name.append(el('span','pathDir',dir+'/'));
-    name.append(basename(f.path));
+    name.append(basename(path));
     name.scrollLeft=name.scrollWidth;
+  }
+  function fileHeader(){
+    const f=now();
+    showPath(f.path);
     stats($('fileStats'),f.added,f.removed);
     updateMeta();
-    updateViewed();
     const single=!!f.note||f.kind==='A'||f.kind==='D';
     $('sideBySide').disabled=single;
     $('oneSide').disabled=single;
@@ -567,9 +574,13 @@ const Diff=(()=>{
     $('findBtn').disabled=$('wrapLines').disabled=!!f.note;
     $('wrapLines').setAttribute('aria-pressed',String(wrap));
   }
-  function drawFile(positionMode){
+  function drawFile(positionMode,{partial=false}={}){
     const f=now();
     fileHeader();
+    // A partial update already repainted the affected rows in applyUpdates.
+    // It never changes the selection, folder order or keyboard cursor.
+    if(partial)updateProgress();
+    else updateViewed();
     if(doc?.file!==f)doc=prepareDocument(f);
     panes.replaceChildren();
     $('sideNames').replaceChildren();
@@ -579,6 +590,7 @@ const Diff=(()=>{
     $('railTip').hidden=true;
     const paired=split&&f.kind==='M'&&!doc.note;
     panes.classList.toggle('paired',paired);
+    $('readerControls').classList.toggle('paired',paired);
     panes.classList.toggle('wrap',wrap);
     $('sideNames').hidden=!paired;
     if(doc.note){

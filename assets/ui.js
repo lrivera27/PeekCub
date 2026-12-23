@@ -122,11 +122,13 @@ function applicationMenu(){
     const home=document.body.dataset.mode==='home';
     const reading=!$('diff').hidden&&!$('fileBar').hidden;
     $('menuOpen').hidden=!home||$('openRepo').hidden||$('openRepo').disabled;
+    $('openGraph').hidden=!home||$('openGraph').disabled;
+    $('startStories').hidden=!home;
     $('menuCopy').hidden=!reading;
     $('menuFind').hidden=!reading||$('findBtn').disabled;
     $('menuJump').hidden=!reading||$('fileRange').disabled;
     $('menuNext').hidden=!reading||$('nextUnread').disabled;
-    $('menuDivider').hidden=$('menuOpen').hidden&&!reading;
+    $('menuDivider').hidden=!home&&!reading;
     $('stopDivider').hidden=$('stopServer').hidden=!home||$('stopServer').disabled;
     menu.hidden=false;
     trigger.setAttribute('aria-expanded','true');
@@ -166,9 +168,10 @@ function applicationMenu(){
       ordered.find(item=>item.textContent.trim().toLowerCase().startsWith(e.key.toLowerCase()))?.focus();
     }
   };
+  // Return focus before a command opens a dialog or leaves the list.
   menu.addEventListener('click',e=>{
     if(e.target.closest('button'))close(true);
-  },true);
+  },{capture:true});
   function outside(e){
     if(!trigger.parentElement.contains(e.target))close();
   }

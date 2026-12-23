@@ -35,6 +35,68 @@ class NavigationTests(DashboardCase):
     def tearDown(self):
         self.assertEqual(self.errors, [])
 
+    def open_graph(self):
+        self.find("#menuButton").click()
+        self.find("#openGraph").click()
+        self.find(".graphRepo").filter(has_text=self.repo.name).click()
+
+    def test_start_in_stories_keeps_explicit_visits_and_can_return_to_last_tab(self):
+        self.app.stories.add(Checkout.locate(self.repo), title="Draft", name="Retry policy")
+        self.expect(self.find("#browseNav button")).to_have_text(["Stories", "Repositories", "All worktrees"])
+        menu = self.find("#menuButton")
+        pin = self.find("#startStories")
+        menu.click()
+        self.expect(pin).to_have_attribute("aria-checked", "false")
+        with self.page.expect_response("**/api/preferences/startup/stories"):
+            pin.click()
+        self.expect(menu).to_be_focused()
+        with self.page.expect_response("**/api/preferences/landing/all"):
+            self.find("#browseAll").click()
+        self.page.reload()
+        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+
+        # A new window has no history to restore. Opening the menu must
+        # not change the tab or trigger a Git graph request.
+        requests = []
+        self.page.on("request", lambda r: requests.append(r) if r.url.endswith("/api/graph") else None)
+        self.page.goto("about:blank")
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.expect(self.find(".sliceTitle")).to_have_text("Retry policy")
+        menu.click()
+        self.expect(pin).to_have_attribute("aria-checked", "true")
+        with self.page.expect_response("**/api/preferences/startup/recent"):
+            pin.click()
+        self.page.goto("about:blank")
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.assertEqual(requests, [])
+
+    def test_failed_startup_preference_does_not_confirm_a_pin(self):
+        self.page.route("**/api/preferences/startup/stories", lambda route: route.fulfill(status=503))
+        self.find("#menuButton").click()
+        self.find("#startStories").click()
+        self.expect(self.find("#preferenceNotice")).to_be_visible()
+        self.expect(self.find("#toast")).to_be_hidden()
+        self.find("#menuButton").click()
+        self.expect(self.find("#startStories")).to_have_attribute("aria-checked", "false")
+
+    def test_graph_from_stories_keeps_filter_and_returns_focus_to_menu(self):
+        self.app.stories.add(Checkout.locate(self.repo), title="Gateway", name="Retry policy")
+        self.find("#browseStories").click()
+        self.find("#searchReviews").fill("Retry")
+        self.expect(self.find(".sliceTitle")).to_have_text("Retry policy")
+        self.open_graph()
+        self.expect(self.find("#graph")).to_be_visible()
+        self.expect(self.find("#backHome")).to_contain_text("Stories")
+        self.find("#menuButton").click()
+        self.expect(self.find("#openGraph")).to_be_hidden()
+        self.expect(self.find("#startStories")).to_be_hidden()
+        self.page.keyboard.press("Escape")
+        self.find("#backHome").click()
+        self.expect(self.find("#listTitle")).to_have_text("Stories")
+        self.expect(self.find("#searchReviews")).to_have_value("Retry")
+        self.expect(self.find("#menuButton")).to_be_focused()
+
     def test_menu_navigation_dismissal_and_session_guard(self):
         menu = self.find("#menuButton")
         menu.press("ArrowDown")
@@ -88,7 +150,7 @@ class NavigationTests(DashboardCase):
         self.expect(rows).to_have_count(1)
         self.expect(rows).to_be_focused()
         self.page.keyboard.press("Tab")
-        self.expect(self.find(".rowGraph:visible")).to_be_focused()
+        self.expect(self.find(".addToStory:visible")).to_be_focused()
 
     def test_menu_commands_on_a_narrow_diff_keep_the_selection(self):
         self.page.set_viewport_size({"width": 360, "height": 620})
@@ -125,7 +187,7 @@ class NavigationTests(DashboardCase):
 
     def test_setting_a_graph_base_keeps_the_current_file_and_reader(self):
         self.find("#browseAll").click()
-        self.find(".rowGraph:visible").first.click()
+        self.open_graph()
         self.expect(self.find(".reader")).to_be_visible()
         self.find("#viewFlag").click()
         original = self.find(".reader").element_handle()
@@ -170,6 +232,7 @@ class NavigationTests(DashboardCase):
         self.find("#searchReviews").fill("Change")
         self.find("#openRepo").click()
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
+        self.find("#menuButton").click()
         self.find("#openGraph").click()
         self.expect(self.find("#diff")).to_be_visible()
         self.find("#backHome").click()
@@ -237,7 +300,7 @@ class NavigationTests(DashboardCase):
 
     def test_graph_remembers_file_when_revisiting_a_commit_or_clearing_search(self):
         self.find("#browseAll").click()
-        self.find(".rowGraph:visible").first.click()
+        self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.last.click()
         self.find('.fileItem[aria-label="util.py"]').click()
@@ -253,7 +316,7 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#fileName")).to_have_text("util.py")
         self.find("#foldGraph").click()
         self.find("#backHome").click()
-        self.expect(self.find(".rowGraph:visible").first).to_be_focused()
+        self.expect(self.find("#menuButton")).to_be_focused()
         self.page.go_forward()
         self.expect(self.find("#fileName")).to_have_text("util.py")
         self.expect(self.find("#graphScroll")).to_be_hidden()
@@ -274,7 +337,7 @@ class NavigationTests(DashboardCase):
     def test_graph_branch_round_trip_restores_selection_and_comparison(self):
         self.git("branch", "topic", "HEAD~1")
         self.find("#browseAll").click()
-        self.find(".rowGraph:visible").first.click()
+        self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.last.click()
         self.find("#graphBase").click()
@@ -297,7 +360,7 @@ class NavigationTests(DashboardCase):
         for number in range(7):
             self.git("commit", "--allow-empty", "-qm", f"Revision {number}")
         self.find("#browseAll").click()
-        self.find(".rowGraph:visible").first.click()
+        self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.nth(4).click()
         self.expect(rows.nth(4)).to_have_attribute("aria-pressed", "true")
@@ -314,7 +377,7 @@ class NavigationTests(DashboardCase):
 
     def test_drag_step_and_reset_graph_divider_without_leaving_commit(self):
         self.find("#browseAll").click()
-        self.find(".rowGraph:visible").first.click()
+        self.open_graph()
         self.expect(self.find("#diff")).to_be_visible()
         grip = self.find("#resizeGraph")
 

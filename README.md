@@ -20,6 +20,8 @@ Pass one or more checkout folders to limit discovery to those projects and their
 
 ## Find your way around
 
+**Stories** is the first tab. To open it every time you start PeekCub, turn on **Menu → Start in Stories**. Turn it off to resume the last tab you chose. Reloading a page or going back keeps your current place.
+
 Repository cards show how many worktrees changed. Once all checks finish successfully, the green and red totals count added and removed lines across those worktrees.
 
 **Commits** opens first inside a repository. Up to three worktrees with uncommitted changes appear above recent commits. **Show all** reveals the rest. Click a branch for the live diff or a commit for its changes against its first parent. A first commit starts from the empty tree. While reading a diff, use the result arrows or **Shift+↑** and **Shift+↓** to step through the loaded results.
@@ -28,7 +30,7 @@ Choose a branch to follow its history, including branches without an open checko
 
 **Worktrees** shows the checkouts of the current repository. **All worktrees** brings every open project together. Click a worktree to review saved changes or click its latest commit to read that revision. Clear **Hide clean** to see checkouts with no edits. Switching between Commits and Worktrees keeps their searches separate within the open window.
 
-Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results and **Tab** to reach actions such as **Git graph** and **Add to story**.
+Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results and **Tab** to reach **Add to story**.
 
 Open **Menu** in the upper right to switch themes or see keyboard shortcuts. In a diff, the menu also offers file commands such as **Go to line** and **Copy relative path**. Use **Esc** to dismiss it. PeekCub respects the system's reduced motion setting.
 
@@ -56,7 +58,7 @@ PeekCub keeps the path list separate from the inline text budget. A blocked file
 
 ## Browse the Git graph
 
-Select **Git graph** in the top navigation. If several repositories are open, choose one by name or path. You can also open **Git graph** directly beside any worktree in **All worktrees**. Both paths show the repository’s history, including branches without an open worktree.
+From a list, select **Menu → Git graph**. Inside a repository, this opens its history directly. From Stories, Repositories or All worktrees, choose a repository if several are open. The graph includes branches without an open worktree.
 
 Select a commit to see its changes against its first parent, or the empty tree for a root commit. A hollow point opens the working tree at that commit, including staged and unstaged edits. Use ↑ and ↓ while the graph has focus or Shift+↑ and Shift+↓ from the diff. Use the chevron to collapse or reopen the graph.
 
@@ -67,6 +69,8 @@ Choose a branch to follow its ancestry. Search matches commit messages, authors,
 To compare two snapshots, select the starting commit, click **Compare from**, then select the destination. Clear the starting hash with **×** to return to single commits. No checkout, Git write or Story is needed.
 
 ## Follow a story
+
+**Review next** opens the first unreviewed slice in story order, even when the story is folded. It follows your search and skips slices already known to be empty, paused or blocked. You can still open those slices directly.
 
 Choose **Add to story** beside a commit to pin that exact revision, including a commit from another branch. For a live slice, choose **Add to story** beside a worktree. You can also start from **Stories → New story**. Give the story a name and choose its first slice. A slice opens in the same full-file diff viewer as a worktree.
 

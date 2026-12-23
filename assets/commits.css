@@ -18,9 +18,9 @@
 #expandLive{color:var(--accent);padding:4px 7px;font-weight:550;white-space:nowrap}
 #expandLive:hover{background:var(--deep)}
 #dashboard[data-mode=commits] #total{display:none}
-#dashboard[data-mode=commits] .worktreeEntry{grid-template-columns:minmax(0,1fr) 40px 48px;grid-template-rows:auto}
+#dashboard[data-mode=commits] .worktreeEntry{grid-template-columns:minmax(0,1fr) 48px;grid-template-rows:auto}
 #dashboard[data-mode=commits] .worktreeEntry:first-child{border-top:0}
-#dashboard[data-mode=commits] .worktreeEntry .tool{align-self:center;margin:0;width:36px;padding:0;justify-content:center}
+#dashboard[data-mode=commits] .worktreeEntry .tool{grid-area:1/2;align-self:center;margin:0;width:36px;padding:0;justify-content:center}
 #dashboard[data-mode=commits] .worktreeEntry .tool span,
 #dashboard[data-mode=commits] :is(.treeCommit,.treeDate,.barStats,.pathPrefix){display:none}
 #dashboard[data-mode=commits] .watchRow{grid-template-columns:minmax(0,1fr) auto 16px;grid-area:1/1;min-height:62px;padding:11px 15px}
@@ -90,7 +90,7 @@
   #repoViews{align-self:stretch}
   #repoViews button{flex:1}
   .sectionHeading h2{font-size:14.5px}
-  #dashboard[data-mode=commits] .worktreeEntry{padding:0;grid-template-columns:minmax(0,1fr) 34px 40px}
+  #dashboard[data-mode=commits] .worktreeEntry{padding:0;grid-template-columns:minmax(0,1fr) 40px}
   #dashboard[data-mode=commits] .worktreeEntry .tool{background:none;width:32px}
   #dashboard[data-mode=commits] .watchRow{display:block;padding:10px 12px}
   #dashboard[data-mode=commits] .watchRow>i{display:none}

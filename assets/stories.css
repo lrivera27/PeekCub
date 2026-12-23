@@ -24,6 +24,9 @@
 .storyProgress{gap:10px;white-space:nowrap;color:var(--muted);font-size:12.5px;margin-right:auto;flex:none}
 .storyProgress::before{content:"";width:72px;height:5px;background:linear-gradient(to right,var(--accent) var(--complete),var(--track) var(--complete));border-radius:3px}
 .storyProgress.complete{color:var(--plus)}
+.reviewNext{display:flex;align-items:center;flex-direction:row-reverse;gap:6px;flex:none;min-height:34px;padding:0 10px;white-space:nowrap;font-size:13px;color:var(--accent);font-weight:600}
+.reviewNext i svg{width:16px}
+.reviewNext:hover{background:var(--deep)}
 .appendSlice,.editStory{font-size:13px;padding:7px 10px;min-height:34px;flex:none;gap:6px;width:auto}
 .editSlice{color:var(--muted)}
 .appendSlice{color:var(--sel-ink);background:var(--deep)}
@@ -107,12 +110,13 @@
  #sliceKind span{display:none}
 }
 @media(max-width:675px){
- .storyCard{--row-size:98px;--heading-size:72px}
+ .storyCard{--row-size:98px;--heading-size:93px}
  #dashboard[data-view=stories] #searchBox{flex:1 1 48%}
  .storyHeading{display:grid;gap:3px 8px;padding:11px 12px;grid-template-columns:minmax(0,1fr) auto auto}
- .storyTitle{font-size:15px;gap:5px}
- .storyProgress{grid-row:2;margin-left:26px;font-size:12px}
- .appendSlice,.editStory{grid-row:1/3;padding:7px;font-size:12px}
+ .storyTitle{grid-area:1/1;font-size:15px;gap:5px}
+ .storyProgress{grid-area:2/1;margin-left:23px;font-size:12px}
+ .reviewNext{grid-area:2/2/3/4;justify-self:end;font-size:12px;padding-inline:7px}
+ .appendSlice,.editStory{grid-row:1;padding:7px;font-size:12px}
  .editStory span{display:none}
  .sliceLine{padding-right:7px;gap:3px}
  .sliceBody{display:grid;grid-template-columns:27px minmax(0,1fr) auto;align-content:center;padding:12px 6px 12px 12px;gap:3px 10px}

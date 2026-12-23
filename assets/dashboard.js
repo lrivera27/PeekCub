@@ -66,8 +66,25 @@
   function graphDiff(row,extra={}){
     return request('graph/diff','POST','',false,{tree:row.id,tip:row.tip,base:row.base,...extra});
   }
-  const graph=gitGraph({request,open:openWorktree});
-  $('openGraph').onclick=()=>graph.choose(repos,view);
+  // Defer the divider observer, history controls and date formatter until
+  // someone requests the graph, including a browser history restoration.
+  let graphView;
+  function graph(){
+    return graphView??=gitGraph({request,open:openWorktree});
+  }
+  $('openGraph').onclick=()=>graph().choose(repos,view);
+  const startStories=$('startStories');
+  startStories.onclick=async()=>{
+    const pinned=startStories.getAttribute('aria-checked')!=='true';
+    startStories.setAttribute('aria-checked',String(pinned));
+    const saved=await savePreference('startup',pinned?'stories':'recent');
+    if(startStories.getAttribute('aria-checked')!==String(pinned))return;
+    if(!saved){
+      startStories.setAttribute('aria-checked',String(!pinned));
+      return;
+    }
+    notify(pinned?'New sessions will open Stories':'New sessions will open your last tab');
+  };
 
   const updates=updateNotice(request,async address=>{
     // Carry only existing opaque IDs across the new local session.
@@ -135,6 +152,7 @@
   }
   function savePreference(field,value){
     saving=saving.then(()=>request('preferences/'+field+'/'+value,'POST')).catch(preferenceWarning);
+    return saving;
   }
 
   // Browser history only carries opaque IDs. A fresh visit can reuse a tab's
@@ -309,7 +327,9 @@
     const origin=stories.get(visit?.slice)?.node||visit?.origin||(view==='repos'&&repos.get(previous)?.node);
     const deviceKeyboard=matchMedia('(pointer: coarse)').matches;
     const fallback=$('searchBox').hidden||deviceKeyboard?$('listTitle'):searchBox;
-    const focus=origin?.isConnected&&origin.getClientRects().length?origin:fallback;
+    // Reviewing the last pending slice removes its Review next action.
+    const target=origin?.hidden?origin.closest('.storyHeading')?.querySelector('.storyTitle'):origin;
+    const focus=target?.isConnected&&target.getClientRects().length?target:fallback;
     focus.focus({preventScroll:true});
     if(visit?.stepped&&focus===origin)focus.scrollIntoView({block:'nearest'});
     if(showingCommits()&&saved&&(!origin?.isConnected||dashboard.scrollTop<saved.scroll)){
@@ -335,7 +355,7 @@
     if(repos.get(next))repoModes.set(next,target.mode||'commits');
     browse(next==='all'||next==='stories'||repos.get(next)?next:'repos','restore');
     const row=view==='stories'?stories.get(target?.tree):visits.get(current.key)?.commit||rows.get(target?.tree);
-    if(repos.get(target?.graph))graph.start(repos.get(target.graph),false);
+    if(repos.get(target?.graph))graph().start(repos.get(target.graph),false);
     else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
     else checkVisible();
   }
@@ -458,12 +478,7 @@
     row.add.title='Add to story';
     row.add.append(icon('addStory'),el('span','','Add to story'));
     row.add.onclick=()=>stories.add(row);
-    const historyButton=el('button','tool rowGraph');
-    historyButton.title='Git graph · '+row.project;
-    historyButton.setAttribute('aria-label','Git graph for '+row.project+' · '+row.location);
-    historyButton.append(icon('graph'),el('span','','Git graph'));
-    historyButton.onclick=()=>graph.start(repos.get(row.group),true,historyButton);
-    row.entry.append(row.node,historyButton,row.add,row.latest);
+    row.entry.append(row.node,row.add,row.latest);
     $('watchList').append(row.entry);
     rows.set(item.id,row);
     paintRow(row,{state:'checking'});
@@ -500,7 +515,7 @@
   $('previousResult').onclick=()=>step(-1);
   $('nextResult').onclick=()=>step(1);
 
-  function openWorktree(row,push=true){
+  function openWorktree(row,push=true,origin=row.node){
     const switching=active?.slice&&row.slice||active?.graph&&row.graph||active&&sequence.includes(row);
     if(stopped||active&&!switching)return;
     clearTimeout(searchTimer);
@@ -513,7 +528,7 @@
         list.stepped=true;
       }
     }else{
-      if(push)rememberList(row.node);
+      if(push)rememberList(origin);
       if(showingCommits()&&!row.graph){
         collectResults(row);
         commits.ready().then(ready=>{
@@ -556,7 +571,7 @@
     $('resultSteps').hidden=true;
     selection++;
     if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
-    if(row.graph)graph.close();
+    if(row.graph)graph().close();
     active=null;
     stories.bar(null);
     Diff.reset();
@@ -748,7 +763,7 @@
     presentList();
     filterRows();
     const row=view==='stories'?stories.get(resume?.tree):rows.get(resume?.tree);
-    if(repos.get(resume?.graph))graph.start(repos.get(resume.graph),false);
+    if(repos.get(resume?.graph))graph().start(repos.get(resume.graph),false);
     else if(row&&(row.slice||view==='all'||view===row.group))openWorktree(row,false);
     route(false,resume?.parent);
   }
@@ -932,7 +947,7 @@
   }
   document.addEventListener('keydown',async e=>{
     if(stopped||e.defaultPrevented||hasModal()||!menu.hidden)return;
-    if(active?.graph&&graph.key(e))return;
+    if(active?.graph&&graph().key(e))return;
     if(active&&sequence.length&&e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&
         !e.target.matches('input,textarea,select')&&['ArrowUp','ArrowDown'].includes(e.key)){
       e.preventDefault();step(e.key==='ArrowUp'?-1:1);return;
@@ -981,7 +996,7 @@
     const button=$('refresh');
     button.disabled=true;button.classList.add('busy');
     try{
-      if(active?.graph){await graph.refresh();return}
+      if(active?.graph){await graph().refresh();return}
       if(view==='stories')await stories.refresh(true);
       if(active){await details(active,true);return}
       if(showingCommits()){
@@ -1055,7 +1070,8 @@
     try{
       const settings=await request('preferences');
       hideClean.checked=settings.hideClean;
-      landing=settings.landing;
+      startStories.setAttribute('aria-checked',String(settings.startup==='stories'));
+      landing=settings.startup==='stories'?'stories':settings.landing;
       if(settings.appUpdate)updates.show(settings.appUpdate);
       folderDialog=!!settings.canOpen;
       openRepo.hidden=$('openKey').hidden=!folderDialog;

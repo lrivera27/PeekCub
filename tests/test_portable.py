@@ -337,9 +337,12 @@ class Portable(DashboardCase):
                 self.assertEqual(picked["group"], next(r["group"] for r in rows if r["location"] == str(other)))
                 self.assertEqual(fetch(server, "preferences/landing/all", "POST")[0], 200)
                 self.assertEqual(fetch(server, "preferences/landing/invalid", "POST")[0], 400)
+                self.assertEqual(fetch(server, "preferences/startup/stories", "POST")[0], 200)
+                self.assertEqual(fetch(server, "preferences/startup/invalid", "POST")[0], 400)
                 self.assertEqual(fetch(server, "preferences/sort/commit", "POST")[0], 200)
             with Dashboard(0, preferences=preferences) as reopened:
-                self.assertEqual(reopened.preferences.values, {"landing": "all", "sort": "commit", "hideClean": True})
+                self.assertEqual(reopened.preferences.values, {
+                    "landing": "all", "startup": "stories", "sort": "commit", "hideClean": True})
             self.assertNotIn(str(other), preferences.read_text())
 
     def test_browser_repository_drilldown_and_history(self):
@@ -415,6 +418,35 @@ class Portable(DashboardCase):
                                     cwd=output, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0)
             self.assertIn(b"--browser", result.stdout)
+
+    def test_split_diff_pairs_the_first_equal_match_and_preserves_syntax_and_search(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.file("RetryPolicy.cs", "private const int DelayMs = 200;\nreturn true;\n")
+        self.commit("Retry policy")
+        self.file("RetryPolicy.cs", "private const int BaseDelayMs = 250;\n"
+                                    "private const int MaxDelayMs = 4000;\nreturn true;\n")
+        with running(self.dashboard()) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.goto(server.origin + "/#" + server.token)
+                find = page.locator
+                find(".watchRow").click()
+                find("#sideBySide").click()
+                before = find(".sourceLine.before").filter(has_text="DelayMs")
+                after = find(".sourceLine.after").filter(has_text="BaseDelayMs")
+                expect(after).to_be_visible()
+                self.assertEqual(before.get_attribute("data-line"), after.get_attribute("data-line"))
+                expect(after.locator(".delta .type")).to_have_text("Base")
+                expect(after.locator(".delta .literal")).to_have_text("250")
+                expect(find(".sourceLine.after .control")).to_have_text("return")
+                find("#findBtn").click()
+                find("#findQuery").fill("250")
+                expect(after.locator(".activeHit")).to_have_text("250")
+                find("#findQuery").press("Escape")
+                expect(after.locator(".delta .literal")).to_have_text("250")
+            finally:
+                browser.close()
 
     def test_split_search_stays_aligned_through_resizing_and_scrolling(self):
         expect, sync_playwright, binary = self.browser_tools()

@@ -688,6 +688,95 @@ class StoryTests(DashboardCase):
             self.assertEqual(self.stories.get(pin)[0]["tip"], root)
             browser.close()
 
+    def test_narrow_story_diff_keeps_both_commit_points_tappable(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.file("math.py", "limit = 5\n")
+        self.commit("Update limit")
+        self.add(name="Payment limits", commit="HEAD")
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page(viewport={"width": 320, "height": 740}, has_touch=True)
+            page.set_default_timeout(6500)
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find(".reviewNext").tap()
+            for layout, labels in [("#oneSide", "#meta"), ("#sideBySide", "#sideNames")]:
+                find(layout).tap()
+                for point, selector in [(".startCommit", "#editBase"), (".endCommit", "#editCommit")]:
+                    find(labels + " " + point).tap()
+                    expect(find(selector)).to_be_focused()
+                    page.keyboard.press("Escape")
+            browser.close()
+
+    def test_review_next_skips_a_clean_live_slice_until_a_save(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.add(name="Draft")
+        self.add(name="Checkpoint", commit="HEAD")
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            action = find(".reviewNext")
+            expect(find(".sliceCount").first).to_have_text("Watching")
+            expect(action).to_have_accessible_name("Review next · Checkout · Checkpoint")
+            find("#searchReviews").fill("Draft")
+            expect(action).to_be_hidden()
+            self.file("draft.md", "Ready to review\n")
+            find("#refresh").click()
+            expect(action).to_have_accessible_name("Review next · Checkout · Draft")
+            action.click()
+            expect(find(".reader")).to_contain_text("Ready to review")
+            browser.close()
+
+    def test_review_next_respects_story_order_search_and_collapsed_groups(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        first = self.add(name="First", commit="HEAD^")
+        self.add(name="Second", commit="HEAD")
+        self.file("working.md", "Live draft\n")
+        self.add(name="Third")
+        self.stories.edit("review", first, self.view(first)["version"])
+        self.app.preferences.values["landing"] = "stories"
+        with running(self.app) as app, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page(viewport={"width": 390, "height": 740})
+            page.set_default_timeout(6500)
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            action = find(".reviewNext")
+            search = find("#searchReviews")
+            expect(action).to_have_accessible_name("Review next · Checkout · Second")
+            search.fill("First")
+            expect(action).to_be_hidden()
+            search.fill("Third")
+            expect(action).to_have_accessible_name("Review next · Checkout · Third")
+            action.click()
+            expect(find("#sliceIndex")).to_have_text("3 / 3")
+            find("#backHome").click()
+            expect(search).to_have_value("Third")
+            expect(action).to_be_focused()
+            search.fill("")
+            find(".storyTitle").click()
+            expect(find(".storyRows")).to_be_hidden()
+            action.press("Enter")
+            expect(find("#sliceIndex")).to_have_text("2 / 3")
+            find("#reviewSlice").click()
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
+            find("#backHome").click()
+            expect(find(".storyRows")).to_be_hidden()
+            expect(action).to_have_accessible_name("Review next · Checkout · Third")
+            expect(action).to_be_focused()
+            action.press("Enter")
+            find("#reviewSlice").click()
+            expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
+            find("#backHome").click()
+            expect(action).to_be_hidden()
+            expect(find(".storyTitle")).to_be_focused()
+            expect(find(".storyProgress")).to_have_text("3 / 3 reviewed")
+            browser.close()
+
     def test_story_changes_preserve_focus_and_filtering_across_reorders(self):
         expect, sync_playwright, binary = self.browser_tools()
         latest = self.add(name="Latest", commit="HEAD")
