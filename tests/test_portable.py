@@ -105,7 +105,7 @@ class Portable(DashboardCase):
             result = subprocess.run([sys.executable, "-I", "-S", "-B", str(app), "story", "skill"],
                                     cwd=folder, capture_output=True, timeout=10, encoding="utf8")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(str(app).replace("'", "''") + "' story add", result.stdout)
+            self.assertIn(str(app).replace("'", "''") + "' story watch", result.stdout)
 
     def test_same_file_edit_keeps_base_and_other_files(self):
         server = self.dashboard()

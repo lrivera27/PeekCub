@@ -396,8 +396,7 @@ class StoryCommandTests(DashboardCase):
         path = self.home / ".claude" / "skills" / "peekcub" / "SKILL.md"
         original = self.run_story("skill", "--shell", "bash")
         commands = [shlex.split(line) for line in original.splitlines() if line.startswith("python ")]
-        self.assertGreaterEqual(len(commands), 4)
-        self.assertTrue(all(c[4] == self.archive.as_posix() for c in commands))
+        self.assertEqual([c[4:7] for c in commands], [[self.archive.as_posix(), "story", "watch"]])
         self.assertIn("story edit", self.run_story("edit", "--help"))
         for _ in range(2):
             self.run_story("skill", "--shell", "bash", "--output", str(path))
