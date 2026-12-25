@@ -43,6 +43,81 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find(".reader .sourceLine.change")).to_have_count(0)
         self.expect(self.find("#sideNames")).to_be_hidden()
 
+    def capture_clipboard(self):
+        # Exercise the copy commands without changing the user's clipboard.
+        self.page.add_init_script("""window.copies = [];
+            Object.defineProperty(navigator, 'clipboard', {value: {
+                writeText: async value => window.copies.push(value)
+            }});""")
+
+    def test_context_menu_copies_the_clicked_row_in_the_story_worktree_without_opening_it(self):
+        worktree = self.home.parent / "linked checkout"
+        self.git("worktree", "add", "-q", "-b", "draft", str(worktree))
+        self.app.stories.add(Checkout.locate(worktree), title="Linked changes")
+        self.capture_clipboard()
+        for folder in ("first", "second folder"):
+            parent = worktree / folder
+            parent.mkdir()
+            (parent / "café #1.py").write_text("draft\n", encoding="utf8")
+        self.start("stories")
+        self.find(".sliceOpen").click()
+        name = self.find("#fileName")
+        self.expect(name).to_have_text("first/café #1.py")
+        target = "second folder/café #1.py"
+        other = self.file_item(target)
+        other.locator(".baseName").click(button="right")
+        copy = self.page.get_by_role("menuitem", name="Copy full path")
+        self.expect(copy).to_be_focused()
+        self.assertEqual(self.page.evaluate("copies"), [])
+        copy.click()
+        self.expect(self.find("#toast")).to_have_text("Full path copied")
+        self.expect(other).to_be_focused()
+        self.expect(name).to_have_text("first/café #1.py")
+        self.assertEqual(self.page.evaluate("copies"), [str(worktree / target)])
+        self.find("#allFiles").click()
+        self.expect(self.file_item("util.py")).to_be_visible()
+        self.find("#groupFiles").click()
+        other.press("Shift+F10")
+        self.expect(copy).to_be_focused()
+        self.page.keyboard.press("Enter")
+        name.click(button="right")
+        self.page.keyboard.press("ArrowDown")
+        self.expect(self.find("#copyRelativePath")).to_be_focused()
+        self.page.keyboard.press("Enter")
+        self.assertEqual(self.page.evaluate("copies"), [
+            str(worktree / target), str(worktree / target), name.inner_text()
+        ])
+        other.click(button="right")
+        (worktree / target).unlink()
+        self.expect(other).to_have_count(0)
+        self.expect(self.find("#fileMenu")).to_be_hidden()
+        self.assertEqual(len(self.page.evaluate("copies")), 3)
+
+    def test_file_menu_dismissal_and_manual_copy_for_an_unavailable_clipboard(self):
+        self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+        self.page.set_viewport_size(dict(width=360, height=540))
+        self.start("all")
+        self.find("#hideClean").uncheck()
+        self.find(".browseFiles:visible").click()
+        self.expect(self.find("#fileName")).to_have_text("math.py")
+        other = self.file_item("util.py")
+        other.click(button="right")
+        menu = self.find("#fileMenu")
+        self.expect(menu).to_be_in_viewport(ratio=1)
+        self.page.keyboard.press("Escape")
+        self.expect(menu).to_be_hidden()
+        self.expect(other).to_be_focused()
+        other.click(button="right")
+        self.find("#fileQuery").click()
+        self.expect(menu).to_be_hidden()
+        other.click(button="right")
+        self.find("#copyFullPath").click()
+        field = self.find("#pathText")
+        self.expect(field).to_have_value(str(self.repo / "util.py"))
+        self.assertTrue(field.evaluate("e => e.selectionStart === 0 && e.selectionEnd === e.value.length"))
+        self.page.keyboard.press("Escape")
+        self.expect(self.find("#fileName")).to_have_text("math.py")
+
     def test_live_story_shows_first_save_and_later_edits_before_any_commit(self):
         folder = self.home.parent / "new project"
         self.git("init", "-q", "--template=", "-b", "draft", str(folder))
@@ -144,16 +219,23 @@ class FileBrowserTests(DashboardCase):
 
     def test_pinned_slices_and_commits_do_not_offer_live_files(self):
         self.app.stories.add(Checkout.locate(self.repo), title="Checkpoint", commit="HEAD")
+        self.capture_clipboard()
         self.start("repos")
         self.find(".repoCard").click()
         self.find(".commitRow").first.click()
         self.expect(self.find("#status")).to_have_text("Commit")
+        self.file_item("gone.txt").click(button="right")
+        self.find("#copyFullPath").click()
+        self.assertEqual(self.page.evaluate("copies"), [str(self.repo / "gone.txt")])
         self.expect(self.find("#allFiles")).to_be_hidden()
         self.expect(self.find("#changesView")).to_be_hidden()
         self.find("#backHome").click()
         self.find("#browseStories").click()
         self.find(".sliceOpen").click()
         self.expect(self.find("#status")).to_have_text("Pinned")
+        self.find("#fileName").click(button="right")
+        self.find("#copyFullPath").click()
+        self.assertEqual(self.page.evaluate("copies.at(-1)"), str(self.repo / self.find("#fileName").inner_text()))
         self.expect(self.find("#allFiles")).to_be_hidden()
         self.expect(self.find("#changesView")).to_be_hidden()
 

@@ -70,20 +70,21 @@ button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,b
 #status[data-state=ok]:before{background:var(--plus);box-shadow:0 0 0 4px color-mix(in srgb,var(--plus) 10%,transparent)}
 #status[data-state=error],#watchNotice,#preferenceNotice,[data-alert=yes]{color:var(--gold)}
 .menuAnchor{position:relative}
-#menuButton,#appMenu button{display:flex;align-items:center;font-size:13.5px;color:var(--fg)}
+#menuButton,.commandMenu button{display:flex;align-items:center;font-size:13.5px;color:var(--fg)}
 #menuButton{height:36px;gap:8px;padding:0 11px;font-weight:550;border:1px solid var(--line2)}
 #menuButton:hover,#menuButton[aria-expanded=true]{background:var(--hover)}
 #menuButton[aria-expanded=true]{border-color:var(--accent)}
-#appMenu{
-  position:absolute;top:calc(100% + 8px);right:0;z-index:1;width:min(268px,94vw);padding:6px;
-  max-height:calc(100dvh - 70px);overflow:auto;overscroll-behavior:contain;
+#appMenu{position:absolute;top:calc(100% + 8px);right:0;z-index:1;width:min(268px,94vw);max-height:calc(100dvh - 70px)}
+#fileMenu{position:fixed;z-index:101;width:min(202px,94vw);max-height:calc(100dvh - 12px)}
+.commandMenu{
+  padding:6px;overflow:auto;overscroll-behavior:contain;
   background:var(--float);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--shadow)
 }
-#appMenu button{width:100%;gap:12px;padding:0 12px;min-height:41px;outline-offset:-2px}
-#appMenu i{color:var(--sub)}
+.commandMenu button{width:100%;gap:12px;padding:0 12px;min-height:41px;outline-offset:-2px}
+.commandMenu i{color:var(--sub)}
 #startStories i:last-child{margin-left:auto;color:var(--accent)}
 #startStories[aria-checked=false] i:last-child{visibility:hidden}
-#appMenu button:hover,#appMenu button:focus-visible{background:color-mix(in srgb,var(--fg) 7%,transparent)}
+.commandMenu button:hover,.commandMenu button:focus-visible{background:color-mix(in srgb,var(--fg) 7%,transparent)}
 #appMenu kbd{margin-left:auto}
 #appMenu hr{margin:5px 6px;border:0;border-top:1px solid var(--line2)}
 #appMenu #stopServer,#stopServer i{color:var(--minus)}

@@ -97,6 +97,9 @@ Review a change
   Use Home and End for the first and last row, or Page Up and Page Down
   to move a screen at a time.
   Click the path above the diff to reveal the current file in the tree.
+  Right-click a file or the path above the viewer to choose Copy full path
+  or Copy relative path. Shift+F10 opens the same menu for a focused file.
+  Deleted and historical files may no longer exist at the copied path.
 
   In the diff, use the arrow keys to switch files (left/right) or changes (up/down).
   Press Ctrl+F to find text or Ctrl+G to go to a line. S toggles split view,

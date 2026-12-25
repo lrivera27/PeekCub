@@ -41,7 +41,7 @@
     <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
     <div class="menuAnchor">
       <button id="menuButton" type="button" aria-label="PeekCub menu" aria-controls="appMenu" aria-expanded="false" aria-haspopup="menu" title="PeekCub menu"><i data-icon="menu"></i><span>Menu</span></button>
-      <div id="appMenu" role="menu" aria-labelledby="menuButton" hidden>
+      <div id="appMenu" class="commandMenu" role="menu" aria-labelledby="menuButton" hidden>
         <button id="menuOpen" role="menuitem" tabindex="-1" hidden><i data-icon="folder"></i>Open folder…<kbd>Ctrl O</kbd></button>
         <button id="openGraph" role="menuitem" tabindex="-1" disabled hidden><i data-icon="graph"></i>Git graph</button>
         <button id="startStories" role="menuitemcheckbox" aria-checked="false" tabindex="-1" hidden><i data-icon="layers"></i>Start in Stories<i data-icon="check"></i></button>
@@ -201,7 +201,7 @@
             <button id="fileBack" class="tool" aria-label="Previous file" title="Previous file (←)"><i data-icon="left"></i></button>
             <button id="fileNext" class="tool" aria-label="Next file" title="Next file (→)"><i data-icon="right"></i></button>
           </div>
-          <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
+          <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file" aria-haspopup="menu"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
           <span id="fileStats" class="numstat"></span>
           <div class="rightTools">
             <div class="diffStyle" role="group" aria-label="Layout">
@@ -255,6 +255,14 @@
 <main id="waitingPanel" class="nothing" aria-live="polite" hidden>
   <i data-icon="checkCircle"></i><h1>Opening diff…</h1><p id="waitingStatus">Reading saved changes</p>
 </main>
+<div id="fileMenu" class="commandMenu" role="menu" aria-label="File actions" hidden>
+  <button id="copyFullPath" role="menuitem" tabindex="-1"><i data-icon="copy"></i>Copy full path</button>
+  <button id="copyRelativePath" role="menuitem" tabindex="-1"><i data-icon="file"></i>Copy relative path</button>
+</div>
+<dialog id="pathDialog" aria-labelledby="pathTitle">
+  <div class="dialogHead"><h2 id="pathTitle">Copy path</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
+  <label>Press Ctrl+C to copy the selected path.<input id="pathText" readonly autofocus></label>
+</dialog>
 <dialog id="stopDialog" aria-labelledby="stopTitle" aria-describedby="stopHint">
   <div class="dialogHead"><h2 id="stopTitle">Stop this session?</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <p id="stopHint">All windows connected to this session will disconnect. Your Git files, stories and settings stay on this computer.</p>
