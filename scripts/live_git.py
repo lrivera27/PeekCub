@@ -203,8 +203,27 @@ class LiveRepo(Repository):
                     return self.resolve_commit(line[7:].decode("ascii")), False
                 except ReviewError as exc:
                     raise ReviewError("First parent unavailable locally. History may be shallow.") from exc
+        return self.empty_tree(), True
+
+    def empty_tree(self):
         # Without -w, hash-object computes the empty tree ID without writing it.
-        return self.read("hash-object", "-t", "tree", "--stdin").decode("ascii").strip(), True
+        return self.read("hash-object", "-t", "tree", "--stdin").decode("ascii").strip()
+
+    def live_head(self):
+        """An unborn branch has a name but no loose or packed ref yet."""
+        try:
+            return self.head()
+        except ReviewError:
+            branch = self.branch()
+            if not branch:
+                raise
+            safe_path(branch)
+            ref = "refs/heads/" + branch
+            self.read("check-ref-format", ref)
+            # A broken ref or a missing object must pause the comparison.
+            if os.path.lexists(self.common / ref) or self.read("for-each-ref", "--count=1", "--", ref):
+                raise
+            return ""
 
     def branch(self):
         head = (self.store / "HEAD").read_text(encoding="utf-8").strip()
@@ -217,6 +236,8 @@ class LiveRepo(Repository):
         """Confirm a previously resolved tip. Never choose a revision from these files."""
         if self.branch() != binding:
             return False
+        if not tip:
+            return not self.live_head()
         path = self.store / "HEAD"
         if binding:
             safe_path(binding)
@@ -357,7 +378,7 @@ def target(root, *, identity=None, memo=None, expected=None):
     # the current ref; let Git resolve HEAD whenever it has moved.
     if expected and repo.same_head(binding, expected):
         return repo, binding, expected
-    return repo, binding, repo.head()
+    return repo, binding, repo.live_head()
 
 
 class LiveChecks:
@@ -453,7 +474,8 @@ def refresh_files(record, memo, known, scope, paths):
         for path in paths & index.keys():
             files[path]["index"] = index[path]
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
-                                  staged=summary["staged"], included=summary["untracked"], partial=prior)
+                                  staged=summary["staged"], included=summary["untracked"], partial=prior,
+                                  initial=record.get("initial", False))
     repo.guard_selection(paths)
     if repo.index_stamp() != prior["index"] or not repo.same_head(binding, tip):
         return None
@@ -486,14 +508,19 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     if "baseline" in record:
         require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
                 "Invalid starting commit.")
-    repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo, expected=base)
+    initial = record.get("initial", False)
+    repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo,
+                                expected=None if initial else base)
     require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
     counted, numstat = memo.pop("numstat", (None, None))
     if base is None:
-        base = tip
+        initial = not tip
+        base = tip or repo.empty_tree()
     else:
         require(binding == record["branch"], "This worktree switched branches. Switch back to resume this slice.")
-        if base != tip and memo.get("ancestor") != (base, tip):
+        if initial:
+            require(base == repo.empty_tree(), "Invalid empty tree comparison.")
+        elif base != tip and memo.get("ancestor") != (base, tip):
             try:
                 repo.read("merge-base", "--is-ancestor", base, tip)
             except ReviewError as exc:
@@ -539,11 +566,11 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
 
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
                                   index_only=index_only, staged=len(index),
-                                  included=len(names), send=detail, page=page)
+                                  included=len(names), send=detail, page=page, initial=initial)
     if page is None:
         result["head"] = tip
     if not repo.same_head(binding, tip):
-        require(repo.branch() == binding and repo.head() == tip, "Checkout changed during refresh. Retrying.")
+        require(repo.branch() == binding and repo.live_head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
     if "model" in result:
         remember(memo, result, retained, repo, index_stamp, files)
@@ -551,7 +578,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
 
 
 def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False,
-               staged=0, included=0, end=None, send=True, page=None, partial=None):
+               staged=0, included=0, end=None, send=True, page=None, partial=None, initial=False):
     """Share the same full-file representation for live and immutable comparisons."""
     # The unchanged context can change even when the patch stays identical.
     versions = {}
@@ -604,6 +631,8 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
         if partial:
             result["model"]["partial"] = True
             retained["files"] = {**partial["files"], **retained["files"]}
+        if initial and scope != "unstaged":
+            result["model"]["labels"][0] = "Empty tree"
         if end:
             result["model"]["labels"][1] = end[:10]
     return result, retained
@@ -641,9 +670,8 @@ def pinned(record, memo, known=None, *, detail=True, page=None):
     if not detail:
         return diff_data.commit_summary(repo, base, tip)
     files = diff_data.tracked(repo, base, end=tip)
-    result, retained = comparison(repo, files, base, tip, record["branch"], memo, known, "commit", end=tip, page=page)
+    result, retained = comparison(repo, files, base, tip, record["branch"], memo, known, "commit",
+                                  end=tip, page=page, initial=record.get("initial", False))
     if "model" in result:
-        if record.get("initial"):
-            result["model"]["labels"][0] = "Empty tree"
         memo["sent"] = result["version"], retained
     return result

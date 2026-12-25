@@ -373,3 +373,40 @@ class LiveRefresh(DashboardCase):
             fresh = fetch(app, route, **headers)[1]
             self.assertNotIn("partial", fresh["model"])
             self.complete(fresh, files)
+
+
+class LiveStoryBrowser(DashboardCase):
+    def test_clean_slice_watches_first_save_and_resumes_after_revert(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        original = (self.repo / "math.py").read_text(encoding="utf-8")
+        head = self.git("rev-parse", "HEAD")
+        index = (self.store / "index").read_bytes()
+        with running(Dashboard(roots=[self.repo])) as app, sync_playwright() as pw:
+            key = app.stories.add(Checkout.locate(self.repo), title="Live saves")["id"]
+            wait = "**/api/stories/" + key + "/wait"
+            browser = pw.chromium.launch(executable_path=binary)
+            page = browser.new_page()
+            page.goto(app.origin + "/#" + app.token)
+            find = page.locator
+            find("#browseStories").click()
+            with page.expect_request(wait) as first_wait:
+                find(".sliceOpen").click()
+            self.assertRegex(first_wait.value.headers["x-peekcub-version"], r"^[0-9a-f]{64}$")
+            expect(find("#waitingPanel")).to_contain_text("No commit needed")
+            expect(find("#reviewSlice")).to_be_disabled()
+
+            self.file("math.py", "first uncommitted save\n")
+            expect(find(".reader")).to_contain_text("first uncommitted save")
+
+            with page.expect_request(lambda request: request.url.endswith("/stories/" + key + "/wait")
+                                     and request.headers.get("x-peekcub-version") ==
+                                     first_wait.value.headers["x-peekcub-version"]):
+                self.file("math.py", original)
+                expect(find("#waitingPanel")).to_contain_text("No changes in this slice")
+            expect(find("#reviewSlice")).to_be_disabled()
+
+            self.file("math.py", "another uncommitted save\n")
+            expect(find(".reader")).to_contain_text("another uncommitted save")
+            self.assertEqual(self.git("rev-parse", "HEAD"), head)
+            self.assertEqual((self.store / "index").read_bytes(), index)
+            browser.close()

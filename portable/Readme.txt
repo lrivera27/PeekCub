@@ -89,6 +89,12 @@ Review a change
   W wraps lines, V marks a file viewed, R refreshes, and ? shows shortcuts.
 
 Follow a story
+  To follow an agent, ask it to use PeekCub for the task. Open the Story
+  and live slice it names. A clean slice says Watching. Keep it open to
+  see saved edits without staging, committing or refreshing the page.
+  The Stories tab counts live slices, including paused ones. On small
+  screens a dot indicates that live slices are available.
+
   Choose Add to story on a worktree row, or Stories > New story. A slice is
   one step in the review. Pin a commit for a finished step. Use Live worktree
   for a step in progress. It keeps the starting commit so new commits and
@@ -110,11 +116,16 @@ Follow a story
   to mark the slice reviewed. The mark clears when the comparison changes.
 
   Optional commands from the extracted folder
-    python -I -S -B PeekCub.pyzw story add "Checkout" --worktree C:\src\store
+    python -I -S -B PeekCub.pyzw story watch "Checkout" --worktree C:\src\store
     python -I -S -B PeekCub.pyzw story list
     python -I -S -B PeekCub.pyzw story --help
 
-  Add --commit HEAD to pin a commit. Add --label "Name" for a custom title.
+  Run story watch before editing. It registers the worktree and exits.
+  Existing changes in that checkout are included. Before the first commit
+  the comparison starts at Empty tree. The same Story name, worktree and
+  branch keep their starting point. Give parallel sessions distinct
+  worktrees and --label values under the same Story.
+  Use story add "Checkout" --worktree C:\src\store --commit HEAD for a pin.
   Use story edit SLICE_ID --base REV to change a starting point in place.
   For a pinned slice, add --commit TIP or use --first-parent --commit TIP.
   Use story show SLICE_ID --json for current counts and paths. Add --file

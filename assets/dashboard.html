@@ -11,7 +11,8 @@
 <header id="appBar">
   <div class="identity"><img src="__LOGO__" alt=""><strong>PeekCub</strong></div>
   <nav id="browseNav" aria-label="Browse" hidden>
-    <button id="browseStories" aria-pressed="false"><i data-icon="layers"></i><span>Stories</span></button>
+    <button id="browseStories" aria-pressed="false" aria-describedby="storyLiveDescription"><i data-icon="layers"></i><span>Stories</span><span id="storyLiveBadge" aria-hidden="true" hidden></span></button>
+    <span id="storyLiveDescription" class="srOnly" aria-live="polite"></span>
     <button id="browseRepos" aria-pressed="true"><i data-icon="repo"></i><span>Repositories</span></button>
     <button id="browseAll" aria-pressed="false"><i data-icon="branch"></i><span>All worktrees</span></button>
   </nav>
@@ -287,7 +288,7 @@
   <form id="storyEditForm" class="storyForm">
     <label>Name<input id="editStoryTitle" maxlength="120" autocomplete="off" required></label>
     <label id="positionField">Position in story<select id="slicePosition"></select></label>
-    <label hidden>Starting commit<select id="editBase"></select></label>
+    <label hidden>Starting point<select id="editBase"></select></label>
     <label hidden>Starting revision<input id="editBaseRevision" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, tag, or HEAD~1"></label>
     <label hidden>Ending commit<select id="editCommit"></select></label>
     <label hidden>Ending revision<input id="editCommitRevision" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Commit ID, branch, tag, or HEAD~1"></label>

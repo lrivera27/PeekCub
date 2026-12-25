@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -39,6 +40,214 @@ class StoryCommandTests(DashboardCase):
 
     def command(self, *args, **options):
         return json.loads(self.run_story(*args, "--json", **options))
+
+    def test_watch_registers_the_editing_checkout_and_keeps_its_original_start(self):
+        folder = self.home.parent / "separate checkout"
+        self.git("worktree", "add", "-qb", "retry", str(folder))
+        nested = folder / "src"
+        nested.mkdir()
+        head = self.git("rev-parse", "HEAD").decode().strip()
+        index = Path(self.git("-C", str(folder), "rev-parse", "--absolute-git-dir").decode().strip()) / "index"
+        before = index.read_bytes()
+        pin = self.command("add", "Checkout", "--commit", "HEAD")
+        live = self.command("watch", "Checkout", "--label", "Retries", source=True, cwd=nested)
+        self.assertTrue(live["added"])
+        self.assertEqual(live["story"], pin["story"])
+        self.assertNotEqual(live["id"], pin["id"])
+        self.assertEqual(Path(live["worktree"]), folder)
+        self.assertEqual((live["branch"], live["baseline"], live["tip"]), ("retry", head, None))
+        self.assertEqual((live["state"], live["count"]), ("clean", 0))
+        self.assertEqual(index.read_bytes(), before)
+
+        (nested / "new.py").write_bytes(b"limit = 3\n")
+        saved = self.command("show", live["id"])
+        self.assertEqual([f["path"] for f in saved["files"]], ["src/new.py"])
+        self.assertEqual(saved["head"], head)
+        self.assertEqual(index.read_bytes(), before)
+        self.git("-C", str(folder), "add", "src/new.py")
+        self.git("-C", str(folder), "commit", "-qm", "Set limit")
+        (nested / "new.py").write_bytes(b"limit = 5\n")
+        again = self.command("watch", "checkout", "--worktree", str(folder), "--label", "Another label")
+        self.assertFalse(again["added"])
+        self.assertEqual((again["title"], again["label"]), ("Checkout", "Retries"))
+        self.assertEqual((again["id"], again["baseline"]), (live["id"], head))
+        self.assertEqual((again["state"], again["count"]), ("changed", 1))
+        self.assertNotEqual(again["head"], head)
+        self.assertNotIn("limit = ", str(again))
+        self.assertEqual(len(self.command("list")[0]["slices"]), 2)
+        self.assertIn("Retries", self.run_story("watch", "Checkout", cwd=folder))
+
+    def test_watch_resumes_an_equivalent_explicit_base_after_head_advances(self):
+        original = self.command("add", "Changes", "--base", "HEAD", "--label", "Existing")
+        live = self.command("watch", "Changes")
+        self.assertEqual(live["id"], original["id"])
+        self.file("new.txt", "first edit\n")
+        self.commit("Progress")
+        resumed = self.command("watch", "Changes")
+        self.assertEqual(resumed["id"], original["id"])
+        self.assertEqual(resumed["baseline"], live["baseline"])
+        self.assertEqual((resumed["label"], resumed["count"]), ("Existing", 1))
+
+    def test_exported_first_command_registers_the_current_checkout_without_pinning(self):
+        instructions = self.run_story("skill", "--shell", "bash")
+        command = next(shlex.split(line) for line in instructions.splitlines() if line.startswith("python "))
+        self.file("draft.txt", "already here\n")
+        live = json.loads(subprocess.check_output([sys.executable, *command[1:]], cwd=self.repo, env=self.env,
+                                                  timeout=25, encoding="utf8"))
+        self.assertEqual((Path(live["worktree"]), live["tip"], live["count"]), (self.repo, None, 1))
+        self.file("draft.txt", "saved again\n")
+        now = self.command("show", live["id"], "--file", "draft.txt")
+        self.assertEqual(now["files"][0]["hunks"][0]["added"], ["saved again"])
+        self.assertEqual(now["head"], live["baseline"])
+
+    def test_watch_keeps_the_empty_tree_through_staging_and_the_first_commit(self):
+        self.git("switch", "--orphan", "draft", "-q")
+        live = self.command("watch", "First draft")
+        key = live["id"]
+        empty_tree = self.git("hash-object", "-t", "tree", os.devnull).decode().strip()
+        self.assertEqual((live["baseline"], live["tip"], live["initial"], live["head"]),
+                         (empty_tree, None, True, ""))
+        self.assertEqual(self.command("commits", key), [])
+        self.file("draft.txt", "first save\n")
+        self.git("add", "draft.txt")
+        self.file("draft.txt", "later save\n")
+        index = self.repo / ".git" / "index"
+        before = index.read_bytes()
+        for scope, removed, added in [("staged", [], ["first save"]), ("unstaged", ["first save"], ["later save"])]:
+            with self.subTest(scope=scope):
+                changed = self.command("show", key, "--scope", scope, "--file", "draft.txt")
+                self.assertEqual(changed["head"], "")
+                self.assertEqual(changed["files"][0]["hunks"], [dict(before=1, after=1, removed=removed, added=added)])
+        self.assertEqual(index.read_bytes(), before)
+        self.git("commit", "-qm", "First draft")
+        head = self.git("rev-parse", "HEAD").decode().strip()
+        again = self.command("watch", "First draft")
+        self.assertFalse(again["added"])
+        self.assertEqual((again["id"], again["baseline"], again["head"]), (key, empty_tree, head))
+        self.assertEqual(len(self.command("list")[0]["slices"]), 1)
+
+    def test_watch_rejects_an_existing_branch_with_a_missing_commit(self):
+        # A damaged checkout must never present its entire contents as new.
+        ref = self.git("symbolic-ref", "HEAD").decode().strip()
+        missing = b"f" * len(self.git("rev-parse", "HEAD").strip())
+        (self.repo / ".git" / ref).write_bytes(missing + b"\n")
+        self.assertIn("error", self.command("watch", "Damaged", code=1))
+        self.assertFalse(self.store.path.exists())
+
+    def test_watch_reports_a_paused_slice_and_reuses_it_when_the_checkout_recovers(self):
+        self.file("untracked.txt", "not for CLI output\n")
+        self.git("config", "core.excludesFile", "custom")
+        error = self.command("watch", "Draft", code=1)["error"]
+        self.assertIn("paused", error)
+        self.assertNotIn("not for CLI output", error)
+        self.git("config", "--unset", "core.excludesFile")
+        live = self.command("watch", "Draft")
+        self.assertIn(live["id"], error)
+        self.assertFalse(live["added"])
+        self.assertEqual(live["count"], 1)
+
+    def test_watch_follows_first_saves_and_commit_in_an_open_browser(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        folder = self.home.parent / "first checkout"
+        self.git("init", "-q", "--template=", "-b", "draft", str(folder))
+        git_dir = folder / ".git"
+        head = (git_dir / "HEAD").read_bytes()
+        path = folder / "draft.txt"
+        app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
+        app.preferences.values["landing"] = "stories"
+        with running(app), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page()
+                page.goto(app.origin + "/#" + app.token)
+                find = page.locator
+                expect(find("#storyEmpty")).to_be_visible()
+                live = self.command("watch", "First draft", cwd=folder, source=True)
+                key = live["id"]
+                self.assertEqual((live["branch"], live["state"], live["count"]), ("draft", "clean", 0))
+                expect(find(".storyTitle")).to_have_text("First draft", timeout=10000)
+                expect(find(".sliceCount")).to_have_text("Watching")
+                expect(find(".sliceSource .startCommit")).to_have_text("Empty tree")
+                find(".sliceOpen").click()
+                expect(find("#waitingPanel")).to_be_visible()
+                expect(find("#status")).to_have_text("Live")
+                path.write_bytes(b"first save\n")
+                expect(find("#fileName")).to_have_text(path.name, timeout=10000)
+                expect(find("#meta")).to_contain_text("Empty tree")
+                self.assertFalse((git_dir / "index").exists())
+                self.assertEqual((git_dir / "HEAD").read_bytes(), head)
+                self.assertFalse((git_dir / "refs" / "heads" / "draft").exists())
+                self.assertFalse(any(entry.is_file() for entry in (git_dir / "objects").rglob("*")))
+
+                find("#sliceKind").click()
+                expect(find("#editBase option:checked")).to_have_text("Empty tree")
+                find("#editStoryTitle").fill("My first changes")
+                find("#saveStoryEdit").click()
+                expect(find("#storyJump option:checked")).to_contain_text("My first changes")
+                self.git("-C", str(folder), "add", path.name)
+                self.git("-C", str(folder), "commit", "-qm", "First draft")
+                path.write_bytes(b"after commit\n")
+                expect(find("#diff")).to_contain_text("after commit", timeout=10000)
+                expect(find("#storyJump")).to_have_value(key)
+                expect(find("#meta")).to_contain_text("Empty tree")
+                saved = self.command("show", key)
+                self.assertTrue(saved["head"])
+                self.assertEqual(saved["baseline"], live["baseline"])
+            finally:
+                browser.close()
+
+    def test_external_live_registration_updates_badge_without_opening_stories(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        outside = self.home.parent / "outside discovery"
+        shutil.copytree(self.repo, outside)
+        app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
+        app.preferences.values["landing"] = "all"
+        with running(app), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport=dict(width=1100, height=600))
+                story_paths = []
+                page.on("request", lambda request: story_paths.append(request.url)
+                        if request.method == "GET" and "/api/stories" in request.url else None)
+                page.goto(app.origin + "/#" + app.token)
+                all_tab = page.locator("#browseAll")
+                stories_tab = page.get_by_role("button", name="Stories", exact=True)
+                badge = page.locator("#storyLiveBadge")
+                expect(all_tab).to_have_attribute("aria-pressed", "true")
+                expect(badge).to_be_hidden()
+                search = page.locator("#searchReviews")
+                search.fill("keep this filter")
+                url = page.url
+
+                self.command("add", "CLI work", "--commit", "HEAD", cwd=outside)
+                live = self.command("watch", "CLI work", "--label", "Off-dashboard work", cwd=outside, source=True)
+                self.assertEqual((live["tip"], live["state"]), (None, "clean"))
+                expect(badge).to_have_attribute("data-count", "1 live")
+                expect(badge).to_be_visible()
+                expect(stories_tab).to_have_accessible_description("1 live slice")
+                expect(page.locator(".sliceLine")).to_have_count(0)
+                expect(all_tab).to_have_attribute("aria-pressed", "true")
+                expect(search).to_be_focused()
+                expect(search).to_have_value("keep this filter")
+                self.assertEqual(page.url, url)
+
+                page.set_viewport_size(dict(width=320, height=780))
+                expect(badge).to_be_in_viewport()
+                expect(badge).to_have_css("width", "6px")
+                expect(stories_tab).to_have_accessible_description("1 live slice")
+                self.command("remove", live["id"])
+                expect(badge).to_be_hidden()
+                expect(stories_tab).to_have_accessible_description("")
+                self.assertTrue(story_paths)
+                self.assertEqual(set(story_paths), {app.origin + "/api/stories/live-count"})
+            finally:
+                browser.close()
+
+    def test_watch_cannot_pin_a_commit_or_guess_an_unrelated_checkout(self):
+        self.assertIn("--commit", self.run_story("watch", "Draft", "--commit", "HEAD", code=2))
+        self.home.mkdir()
+        self.assertIn("checkout", self.command("watch", "Draft", cwd=self.home, code=1)["error"])
+        self.assertFalse(self.store.path.exists())
 
     def test_edit_changes_only_supplied_fields_and_preserves_the_slice(self):
         self.file("math.py", "limit = 7\n")
