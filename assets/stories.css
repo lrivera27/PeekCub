@@ -33,7 +33,9 @@
 .reviewNext{display:flex;align-items:center;flex-direction:row-reverse;gap:6px;flex:none;min-height:34px;padding:0 10px;white-space:nowrap;font-size:13px;color:var(--accent);font-weight:600}
 .reviewNext i svg{width:16px}
 .reviewNext:hover{background:var(--deep)}
-.appendSlice,.editStory{font-size:13px;padding:7px 10px;min-height:34px;flex:none;gap:6px;width:auto}
+.appendSlice,.editStory,.deleteStory{font-size:13px;padding:7px 10px;min-height:34px;flex:none;gap:6px;width:auto}
+.deleteStory{margin-left:-8px;color:var(--muted)}
+.deleteStory:hover:not(:disabled),.deleteStory:focus-visible{background:var(--del);color:var(--minus)}
 .editSlice{color:var(--muted)}
 .appendSlice{color:var(--sel-ink);background:var(--deep)}
 .appendSlice:hover{box-shadow:inset 0 0 0 1px var(--accent)}
@@ -75,7 +77,13 @@
 .sourceFlag[data-type=live]::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
 .emptyStory{color:var(--muted);border-top:1px solid var(--line);padding:22px}
 
-#sliceDialog,#storyEditor{width:min(460px,94vw);max-height:94dvh}
+#sliceDialog,#storyEditor,#deleteStoryDialog{width:min(460px,94vw);max-height:94dvh}
+#deleteStoryTitle{overflow-wrap:anywhere}
+#deleteStoryHint{color:var(--sub);padding:18px 20px 0}
+#deleteStoryError:not(:empty){color:var(--gold);padding:12px 20px 0}
+#deleteStoryDialog .storyActions{padding:20px}
+#confirmDeleteStory{color:white;background:var(--danger)}
+#confirmDeleteStory:hover:not(:disabled){background:var(--danger);filter:brightness(1.1)}
 .storyForm{padding:18px 20px;display:grid;gap:15px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .storyForm label{display:block;font-size:13px;font-weight:550;color:var(--sub)}
 .storyForm label small{margin-left:4px;color:var(--muted);font-size:12px;font-weight:400}
@@ -111,6 +119,8 @@
 #sliceIndex{min-width:4em;text-align:center;white-space:nowrap}
 @media(max-width:860px){
  .storyProgress::before{display:none}
+ .deleteStory span{display:none}
+ .deleteStory{padding-inline:8px}
  #storyBar{gap:6px;padding:0 10px}
  #sliceKind{padding:7px}
  #sliceKind span{display:none}
@@ -118,11 +128,11 @@
 @media(max-width:675px){
  .storyCard{--row-size:98px;--heading-size:93px}
  #dashboard[data-view=stories] #searchBox{flex:1 1 48%}
- .storyHeading{display:grid;gap:3px 8px;padding:11px 12px;grid-template-columns:minmax(0,1fr) auto auto}
+ .storyHeading{display:grid;gap:3px 5px;padding:11px 12px;grid-template-columns:minmax(0,1fr) auto auto auto}
  .storyTitle{grid-area:1/1;font-size:15px;gap:5px}
  .storyProgress{grid-area:2/1;margin-left:23px;font-size:12px}
- .reviewNext{grid-area:2/2/3/4;justify-self:end;font-size:12px;padding-inline:7px}
- .appendSlice,.editStory{grid-row:1;padding:7px;font-size:12px}
+ .reviewNext{grid-area:2/2/3/5;justify-self:end;font-size:12px;padding-inline:7px}
+ .appendSlice,.editStory,.deleteStory{grid-row:1;padding:7px;font-size:12px;margin-left:0}
  .editStory span{display:none}
  .sliceLine{padding-right:7px;gap:3px}
  .sliceBody{display:grid;grid-template-columns:27px minmax(0,1fr) auto;align-content:center;padding:12px 6px 12px 12px;gap:3px 10px}

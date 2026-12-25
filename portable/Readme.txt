@@ -123,6 +123,9 @@ Follow a story
   You can open a slice while counts load. Press R in Stories to recount
   the visible slices. Counts shared with the worktree list stay in memory.
   Use the pencil to edit, reorder or remove a slice. Git stays intact.
+  Choose Delete on a Story heading or press Del on its title. Confirm to
+  remove the Story and all its slices, including any hidden by search.
+  Your files and commits stay in place.
   Use Base to index and Unstaged for a live slice. Return to All changes
   to mark the slice reviewed. The mark clears when the comparison changes.
 
