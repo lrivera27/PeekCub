@@ -117,6 +117,11 @@ class LiveRepo(Repository):
         self.gitlinks = {}
         self.recent_writes = []
 
+    @property
+    def path_prefix(self):
+        # Include the host separator, even when the checkout is a drive root.
+        return os.path.join(self.root, "")
+
     def index_stamp(self):
         try:
             entry = (self.store / "index").stat()
@@ -627,6 +632,7 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
         budget = repo.remaining, repo.lines_left
         result["model"], retained = diff_data.pack(
             repo, base, files, versions, prior if token == known else {}, index_only, unstaged=scope == "unstaged")
+        result["model"]["pathPrefix"] = repo.path_prefix
         retained["budget"] = budget
         if partial:
             result["model"]["partial"] = True

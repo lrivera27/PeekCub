@@ -50,6 +50,7 @@
 .fileItem:focus-visible,.folder:focus-visible{outline-offset:-1px}
 .fileItem[aria-current=true]{color:var(--sel-ink);background:var(--select);box-shadow:inset 2px 0 var(--accent)}
 .fileItem[aria-current=true] .baseName{font-weight:620}
+.fileItem.contextTarget{background:var(--hover);color:var(--fg)}
 .statusGlyph{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:5px;color:var(--gold);font:600 11px var(--mono);background:color-mix(in srgb,var(--gold) 11%,transparent)}
 .fileItem[data-kind=A] .statusGlyph{color:var(--plus);background:color-mix(in srgb,var(--plus) 12%,transparent)}
 .fileItem[data-kind=D] .statusGlyph{color:var(--minus);background:color-mix(in srgb,var(--minus) 12%,transparent)}
@@ -185,6 +186,8 @@ dialog{padding:0;color:var(--fg);background:var(--panel);border:1px solid var(--
 dialog::backdrop{background:#060c14a3}
 .dialogHead{position:sticky;top:0;z-index:1;background:var(--panel);padding:13px 16px 13px 20px;border-bottom:1px solid var(--line);justify-content:space-between;gap:10px}
 .dialogHead h2{font-size:18px}
+#pathDialog label{display:block;color:var(--sub);padding:18px 20px 20px}
+#pathText{display:block;width:100%;margin-top:12px;background:var(--field);color:var(--fg);padding:9px;font:13px var(--mono);border-radius:5px}
 #about{width:min(740px,94vw)}
 .shortcuts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));padding:18px 22px 24px;gap:22px 36px}
 .shortcuts h3{font-weight:600;font-size:14px;color:var(--accent);margin:0 0 6px}

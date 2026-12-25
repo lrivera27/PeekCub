@@ -174,6 +174,7 @@ const Diff=(()=>{
       query:$('fileQuery').value,filterFolders:new Set(filterFolders),scroll:list.scrollTop};
   }
   function reset(){
+    closeFileMenu();
     clearTimeout(searchTimer);
     cancelAnimationFrame(resizeFrame);
     cancelAnimationFrame(measureFrame);measureFrame=0;
@@ -243,7 +244,7 @@ const Diff=(()=>{
     if(current&&redraw)drawFile('resume',{partial:true});
   }
   function browse(data,requested,saved,read){
-    if(data.files)load({diff:data.files,browse:read},saved);
+    if(data.files)load({diff:data.files,browse:read,pathPrefix:data.pathPrefix},saved);
     if(!requested||now()?.id!==requested||!('source' in data))return;
     if(!data.source&&source?.note==='File unavailable')return;
     const focused=readers.includes(document.activeElement)||document.activeElement===$('fileName');
@@ -313,6 +314,7 @@ const Diff=(()=>{
     const button=el('button','fileItem');
     button.type='button';
     button.setAttribute('aria-label',f.path);
+    button.setAttribute('aria-haspopup','menu');
     button.title=f.path;
     button.onclick=()=>{
       goFile(index,'resume');
@@ -403,6 +405,7 @@ const Diff=(()=>{
     const total=snapshot.diff.length;
     text($('fileCount'),matches.length===total?String(total):matches.length+' / '+total);
     if(reuse)return;
+    closeFileMenu();
     list.style.setProperty('--tree-levels',Math.max(1,visible.depth));
     foldFiles.hidden=!visible.folders.length;
     foldFiles.title=visible.expanded?'Collapse all folders':'Expand all folders';
@@ -1134,16 +1137,59 @@ const Diff=(()=>{
     if(listOpen)fileWindow.reveal(currentRow(),true);
     else (readers[0]||$('fileName')).focus({preventScroll:true});
   };
-  $('copyPath').onclick=async()=>{
+  async function copyPath(path,full=false){
     try{
-      await navigator.clipboard.writeText(now().path);
-      notify('Relative path copied');
+      await navigator.clipboard.writeText(path);
+      notify(full?'Full path copied':'Relative path copied');
     }catch{
-      const range=document.createRange();range.selectNodeContents($('fileName'));
-      const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
-      notify('Path selected · Press Ctrl+C');
+      // The requested row may not be the open file in the header.
+      $('pathText').value=path;
+      $('pathDialog').showModal();
+      $('pathText').select();
     }
-  };
+  }
+  $('copyPath').onclick=()=>copyPath(now().path);
+  $('pathDialog').onclose=()=>{$('pathText').value=''};
+  const fileMenu=$('fileMenu');
+  let menuTarget=null;
+  function closeFileMenu(restore=false){
+    if(!menuTarget)return;
+    const target=menuTarget;
+    menuTarget=null;
+    fileMenu.hidden=true;
+    target.classList.remove('contextTarget');
+    if(restore)target.focus({preventScroll:true});
+  }
+  function openFileMenu(e){
+    const target=e.target.closest('.fileItem,#fileName');
+    if(!target||!snapshot?.pathPrefix)return;
+    e.preventDefault();
+    closeFileMenu();
+    // Capture the clicked path before a live update can replace the tree.
+    const path=(target.file||now()).path,prefix=snapshot.pathPrefix;
+    const full=prefix+path.replaceAll('/',prefix.at(-1));
+    $('copyFullPath').onclick=()=>copyPath(full,true);
+    $('copyRelativePath').onclick=()=>copyPath(path);
+    menuTarget=target;
+    target.classList.add('contextTarget');
+    $('toast').hidden=true;
+    fileMenu.hidden=false;
+    // Keep the clicked filename visible, including on the bottom row.
+    const box=target.getBoundingClientRect(),margin=6,height=fileMenu.offsetHeight;
+    const x=e.type==='keydown'||!e.clientX&&!e.clientY?box.left+16:e.clientX;
+    const y=box.bottom+height+margin<=innerHeight?box.bottom:box.top-height;
+    fileMenu.style.left=Math.max(margin,Math.min(x,innerWidth-fileMenu.offsetWidth-margin))+'px';
+    fileMenu.style.top=Math.max(margin,y)+'px';
+    $('copyFullPath').focus({preventScroll:true});
+  }
+  bindMenu(fileMenu,closeFileMenu);
+  $('diff').oncontextmenu=openFileMenu;
+  $('diff').addEventListener('keydown',e=>{
+    if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10')openFileMenu(e);
+  });
+  list.addEventListener('scroll',()=>closeFileMenu());
+  addEventListener('resize',()=>closeFileMenu());
+  addEventListener('blur',()=>closeFileMenu());
 
   const grip=$('resizeFiles');
   function setWidth(n){

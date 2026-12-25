@@ -119,7 +119,7 @@ function applicationMenu(){
   const commands={menuOpen:'openRepo',menuFind:'findBtn',menuJump:'fileRange',
     menuCopy:'copyPath',menuUpdate:'updateBtn'};
   for(const [id,target] of Object.entries(commands))$(id).onclick=()=>$(target).click();
-  const items=()=>Array.from(menu.querySelectorAll('button:not([hidden]):not(:disabled)'));
+  const items=bindMenu(menu,close,trigger.parentElement);
   function open(last=false){
     const home=document.body.dataset.mode==='home';
     const reading=!$('diff').hidden&&!$('fileBar').hidden;
@@ -147,6 +147,10 @@ function applicationMenu(){
     e.preventDefault();
     open(e.key==='ArrowUp');
   };
+  return menu;
+}
+function bindMenu(menu,close,anchor=menu){
+  const items=()=>Array.from(menu.querySelectorAll('button:not([hidden]):not(:disabled)'));
   menu.onkeydown=e=>{
     e.stopPropagation();
     if(e.key==='Escape'||e.key==='Tab'){
@@ -174,12 +178,12 @@ function applicationMenu(){
     if(e.target.closest('button'))close(true);
   },{capture:true});
   function outside(e){
-    if(!trigger.parentElement.contains(e.target))close();
+    if(!menu.hidden&&!anchor.contains(e.target))close();
   }
   document.addEventListener('pointerdown',outside);
   document.addEventListener('focusin',outside);
   addEventListener('popstate',()=>close());
-  return menu;
+  return items;
 }
 $('aboutBtn').onclick=()=>$('about').showModal();
 for(const button of document.querySelectorAll('[data-close]'))button.onclick=()=>button.closest('dialog').close();

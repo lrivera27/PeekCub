@@ -356,6 +356,7 @@ def browse(checkout, file_id=None, page=0, *, branch=None, known="", memo=None, 
     memo["catalog"] = catalog
     result = dict(version=catalog["version"], branch=binding, source=source)
     if known != catalog["version"]:
+        result["pathPrefix"] = repo.path_prefix
         result["files"] = list(catalog["files"].values())
     if warnings:
         result["warning"] = " ".join(warnings)

@@ -54,6 +54,8 @@ When a comparison includes deletions, **Hide deleted** removes them from the vis
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
 
+Right-click a file in **Changes** or **All files**, or the filename above the viewer, and choose **Copy full path** or **Copy relative path**. You can also focus a file and press **Shift+F10**. The full path uses the checkout for that review. A deleted or historical file may no longer exist there.
+
 In **Split**, drag either bottom scrollbar to move **Before** and **After** to the same column. Drag the bar on the right to scroll both panes vertically. Click a colored marker to jump to that change.
 
 In the file tree, **Home** and **End** reach the first and last visible rows. **Page Up** and **Page Down** move by a screenful. Even for a large review, filtering and keyboard navigation cover the full list while the browser renders only the rows near the viewport and the keyboard focus.
