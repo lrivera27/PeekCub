@@ -167,11 +167,13 @@
   --symbol:#001064;--type:#113849;--comment:#003f15;--function:#4e330e
 }
 .sourceLine ::selection{background:#426ca7;color:#fff}
-#rail{position:relative;flex:none;width:15px;background:var(--panel);border-left:1px solid var(--line);cursor:pointer;touch-action:none}
+#rail{position:relative;flex:none;width:15px;background:var(--panel);border-left:1px solid var(--line);cursor:pointer;touch-action:none;user-select:none}
 #rail canvas,#windowThumb{pointer-events:none;position:absolute;left:0;top:0;width:100%}
 #rail canvas{height:100%}
 #windowThumb{background:color-mix(in srgb,var(--fg) 9%,transparent);border-block:1px solid color-mix(in srgb,var(--fg) 34%,transparent)}
-#rail:hover #windowThumb{background:color-mix(in srgb,var(--fg) 16%,transparent)}
+#rail.scrollable #windowThumb{pointer-events:auto;cursor:grab}
+#rail:hover #windowThumb,#rail.dragging #windowThumb{background:color-mix(in srgb,var(--fg) 16%,transparent)}
+#rail.dragging,#rail.dragging #windowThumb{cursor:grabbing}
 #railTip{pointer-events:none;position:absolute;right:24px;border:1px solid var(--line2);border-radius:6px;z-index:4;background:var(--float);box-shadow:var(--shadow);font:12px/1.4 var(--mono);padding:6px 9px;white-space:pre}
 #diffStatus{height:32px;gap:10px;background:var(--top);border-top:1px solid var(--line);font-size:12px;color:var(--muted);white-space:nowrap}
 #fileRange{padding:3px 6px;color:var(--sub)}

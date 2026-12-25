@@ -761,6 +761,7 @@ const Diff=(()=>{
     const v=readers[0],thumb=$('windowThumb'),h=rail.clientHeight;
     const viewport=v.clientHeight,total=v.scrollHeight,y=v.scrollTop;
     const size=Math.min(h,Math.max(14,h*viewport/Math.max(1,total)));
+    rail.classList.toggle('scrollable',size<h);
     thumb.style.height=size+'px';
     thumb.style.transform='translateY('+Math.max(0,(h-size)*y/Math.max(1,total-viewport))+'px)';
   }
@@ -819,8 +820,32 @@ const Diff=(()=>{
     if(next===changedRows.length)return next-1;
     return row-layout.sections[next-1].end<changedRows[next]-row?next-1:next;
   }
+  let railDrag=null;
+  rail.onpointerdown=e=>{
+    if(!layout||rail.hidden||!e.isPrimary||e.button!==0||railDrag)return;
+    const thumb=$('windowThumb').getBoundingClientRect();
+    const grab=e.clientY>=thumb.top&&e.clientY<=thumb.bottom?(e.clientY-thumb.top)/thumb.height:.5;
+    railDrag={id:e.pointerId,path:now().path,start:e.clientY,grab,moved:false};
+    rail.setPointerCapture(e.pointerId);
+    $('railTip').hidden=true;
+  };
   rail.onpointermove=e=>{
-    if(!layout)return;
+    if(!layout||rail.hidden)return;
+    if(railDrag){
+      if(railDrag.id!==e.pointerId||railDrag.path!==now().path)return;
+      // Allow a little movement when clicking a change marker.
+      if(!railDrag.moved&&Math.abs(e.clientY-railDrag.start)<3)return;
+      railDrag.moved=true;
+      rail.classList.add('dragging');
+      const top=rail.getBoundingClientRect().top,thumb=$('windowThumb').getBoundingClientRect().height;
+      const travel=rail.clientHeight-thumb;
+      if(travel<=0)return;
+      const fraction=(e.clientY-top-railDrag.grab*thumb)/travel;
+      // Native scrolling clamps at both ends and paints both readers together.
+      const reader=readers[0];
+      reader.scrollTop=fraction*(reader.scrollHeight-reader.clientHeight);
+      return;
+    }
     const block=layout.sections[railIndex(e)],tip=$('railTip');
     const y=e.clientY-rail.getBoundingClientRect().top;
     tip.style.top=Math.max(1,Math.min(rail.clientHeight-31,y-14))+'px';
@@ -828,7 +853,16 @@ const Diff=(()=>{
     tip.hidden=false;
   };
   rail.onpointerleave=()=>$('railTip').hidden=true;
-  rail.onclick=e=>{if(layout)goChange(railIndex(e))};
+  rail.onpointerup=e=>{
+    if(railDrag?.id!==e.pointerId||railDrag.moved||!layout||rail.hidden||railDrag.path!==now().path)return;
+    const box=rail.getBoundingClientRect();
+    if(e.clientX>=box.left&&e.clientX<=box.right&&e.clientY>=box.top&&e.clientY<=box.bottom)goChange(railIndex(e));
+  };
+  rail.onlostpointercapture=e=>{
+    if(railDrag?.id!==e.pointerId)return;
+    railDrag=null;
+    rail.classList.remove('dragging');
+  };
   function scrollMatch(previous){
     select(hit.row,hit.side);
     const first=readers[0],top=first.scrollTop,viewport=first.clientHeight;
