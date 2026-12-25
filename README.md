@@ -54,6 +54,8 @@ When a comparison includes deletions, **Hide deleted** removes them from the vis
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
 
+Drag the bar along the right edge of a diff to scroll both panes together. Click a colored marker to jump to that change.
+
 In the file tree, **Home** and **End** reach the first and last visible rows. **Page Up** and **Page Down** move by a screenful. Even for a large review, filtering and keyboard navigation cover the full list while the browser renders only the rows near the viewport and the keyboard focus.
 
 **All changes** lists every path changed on disk or in the index, including new files Git does not ignore. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
