@@ -94,7 +94,9 @@ Click a commit hash in **Stories** or in an open slice to change the comparison.
 
 You can open a slice while the other counts load. On Windows, PeekCub can reuse a worktree count when the live slice starts at the same HEAD and the checkout has stayed unchanged. While loading worktrees it can also prepare pinned counts for one listed repository in the newest story. These totals stay in memory. Press **R** in Stories to recount the visible slices.
 
-The pencil beside a slice also lets you rename, reorder or remove it. Choose **Edit** on the story heading to rename or delete the story. Editing or removing an entry leaves Git untouched. Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
+Use the pencil beside a slice to rename, reorder or remove it. On the Story heading, choose **Edit** to rename the Story or **Delete** to remove it. You can also focus the Story title and press **Del**. Check the Story name and slice count, then confirm. This removes the Story and all its slices from PeekCub, including any hidden by search. Your files and commits stay in place.
+
+Live slices pause if the branch or checkout changes unexpectedly. A pinned comparison can survive removal of a linked worktree while the original repository and commit objects remain available. PeekCub never creates Git refs to retain objects.
 
 ### Optional commands and `peekcub` skill
 

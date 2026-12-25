@@ -44,6 +44,7 @@ const glyphs={
   checkCircle:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-15 0 3 3 7-7',
   file:'M6 3h8l5 5v13H6zM14 3v6h5M9 13h6M9 17h4',
   edit:'m5 16 12-12 4 4L9 20l-5 1zM14 7l4 4',
+  trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   dot:'M9 12h6M12 9v6', minus:'M8 12h8',
   commit:'M8 12a4 4 0 1 0 8 0 4 4 0 0 0-8 0zM2 12h6m8 0h6',
   arrow:'M4 12h16m-5-5 5 5-5 5',

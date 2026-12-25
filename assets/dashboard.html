@@ -304,6 +304,15 @@
     <div class="storyActions"><button type="button" id="removeStoryItem">Remove</button><button type="button" data-close>Cancel</button><button type="submit" id="saveStoryEdit" class="storyPrimary">Save</button></div>
   </form>
 </dialog>
+<dialog id="deleteStoryDialog" aria-labelledby="deleteStoryTitle" aria-describedby="deleteStoryHint">
+  <div class="dialogHead"><h2 id="deleteStoryTitle"></h2></div>
+  <p id="deleteStoryHint"></p>
+  <p id="deleteStoryError" role="alert"></p>
+  <div class="storyActions">
+    <button id="cancelDeleteStory" type="button" data-close autofocus>Cancel</button>
+    <button id="confirmDeleteStory" type="button">Delete story</button>
+  </div>
+</dialog>
 <dialog id="jumpDialog" aria-labelledby="jumpTitle">
   <div class="dialogHead"><h2 id="jumpTitle">Jump to a change</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <div class="jumpSearch"><input id="jumpNumber" type="text" inputmode="numeric" autocomplete="off" placeholder="Line number" aria-label="Line number"><select id="jumpSide" aria-label="Version"><option value="1">After</option><option value="0">Before</option></select><button id="jumpGo">Go</button></div>
@@ -363,6 +372,7 @@
       <div><span>Previous / next graph row</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
       <div><span>Previous / next result in Commits</span><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
       <div><span>Previous / next slice</span><kbd>Shift</kbd><kbd>←</kbd><kbd>→</kbd></div>
+      <div><span>Delete focused story</span><kbd>Del</kbd></div>
     </section>
     <section>
       <h3>Search results</h3>

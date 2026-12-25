@@ -28,6 +28,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
   const form=$('sliceForm'),dialog=$('sliceDialog'),tree=$('sliceTree'),choose=$('storySelect');
   const sourcesById=new Map();
   const editor=$('storyEditor'),review=$('reviewSlice'),jump=$('storyJump');
+  const deletion=$('deleteStoryDialog'),confirmDelete=$('confirmDeleteStory');
   let groups=[],jumpDirty=true,query='',generation=0,failed='',pin=false,commitLoad=0,editing=null;
   const readKey=()=>active()?.slice?active().id:null;
   const startText=row=>row.initial?'Empty tree':row.baseline.slice(0,8);
@@ -88,7 +89,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }
   }
   function check(force=false){
-    if(active()||document.hidden||$('stories').hidden||dialog.open||editor.open)return;
+    if(active()||document.hidden||$('stories').hidden||dialog.open||editor.open||deletion.open)return;
     for(const row of visible){
       if(!force&&row.checked&&(row.tip&&row.summary?.state!=='unavailable'||Date.now()-row.checked<2200))continue;
       if(force||!counting.has(row)&&!pending.has(row))pending.set(row,force);
@@ -281,18 +282,25 @@ function storyView({request,rows,open,active,visit,showList,home}){
     },story.title,'storyTitle');
     const addButton=action('plus','Add slice to '+story.title,()=>add(null,story.id),'Add slice','appendSlice');
     const editButton=action('edit','Edit story '+story.title,()=>editItem(story),'Edit','tool editStory');
-    for(const button of [addButton,editButton])button.setAttribute('aria-haspopup','dialog');
+    const deleteButton=action('trash','Delete story '+story.title,()=>deleteStory(story),'Delete','tool deleteStory');
+    for(const button of [addButton,editButton,deleteButton])button.setAttribute('aria-haspopup','dialog');
+    toggle.setAttribute('aria-keyshortcuts','Delete');
+    toggle.onkeydown=e=>{
+      if(e.key!=='Delete'||e.repeat||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+      e.preventDefault();
+      deleteStory(story);
+    };
     story.progress=el('span','storyProgress');
     story.reviewNext=action('arrow','Review next',()=>{
       if(story.next)open(story.next,true,story.reviewNext);
     },'Review next','reviewNext');
-    heading.append(toggle,story.progress,story.reviewNext,addButton,editButton);
+    heading.append(toggle,story.progress,story.reviewNext,addButton,editButton,deleteButton);
     node.dataset.key=story.id;
     const body=el('div','storyRows');
     body.id='slices-'+story.id;
     toggle.setAttribute('aria-controls',body.id);
     node.append(heading,body);
-    Object.assign(story,{node,toggle,body,addButton,editButton});
+    Object.assign(story,{node,toggle,body,addButton,editButton,deleteButton});
     fold(story);
   }
   function detach(row){
@@ -306,7 +314,8 @@ function storyView({request,rows,open,active,visit,showList,home}){
   function renameStory(story,title){
     story.title=title;
     text(story.toggle.lastChild,title);
-    for(const [button,label] of [[story.toggle,title],[story.addButton,'Add slice to '+title],[story.editButton,'Edit story '+title]]){
+    for(const [button,label] of [[story.toggle,title],[story.addButton,'Add slice to '+title],
+      [story.editButton,'Edit story '+title],[story.deleteButton,'Delete story '+title]]){
       button.title=label;
       button.setAttribute('aria-label',label);
     }
@@ -691,19 +700,48 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }catch(error){text($('editStoryError'),error.message)}
     finally{$('saveStoryEdit').disabled=false}
   };
+  function deleteStory(story){
+    const {id,title}=story,count=story.slices.length;
+    const scope=count===1?'1 slice':'all '+count+' slices';
+    text($('deleteStoryTitle'),'Delete “'+title+'”?');
+    text($('deleteStoryHint'),(count?'This removes '+scope+' from PeekCub. ':'')+'Your files and Git commits stay in place.');
+    $('deleteStoryError').textContent='';
+    confirmDelete.disabled=false;
+    confirmDelete.onclick=async function submit(){
+      const index=groups.filter(g=>!g.node.hidden).indexOf(story);
+      confirmDelete.disabled=true;
+      try{
+        await change({action:'delete-story',id,value:{title,count}});
+        if(confirmDelete.onclick!==submit||!deletion.open)return;
+        deletion.close();
+        if(editor.open&&editing===story)editor.close();
+        const remaining=groups.filter(g=>!g.node.hidden);
+        const adjacent=remaining[index]||remaining.at(-1);
+        const fallback=query||$('newStory').disabled?$('searchReviews'):$('newStory');
+        (adjacent?.toggle||fallback).focus();
+        notify('Story deleted');
+      }catch(error){
+        if(confirmDelete.onclick!==submit||!deletion.open)return;
+        text($('deleteStoryError'),error.message);
+        confirmDelete.disabled=false;
+      }
+    };
+    deletion.showModal();
+  }
+  deletion.onclose=()=>{if(!deletion.open)confirmDelete.onclick=null};
   $('removeStoryItem').onclick=async()=>{
     const warning=$('removeWarning'),item=editing;
+    if(!item.slice)return deleteStory(item);
     if(warning.hidden){
       warning.hidden=false;
-      text(warning,item.slice?'Remove this slice from the story? Git files and commits stay in place.':
-        'Delete this story and all its tracking entries? Git files and commits stay in place.');
+      text(warning,'Remove this slice from the story? Git files and commits stay in place.');
       text($('removeStoryItem'),'Confirm removal');
       return;
     }
     try{
-      await change({action:item.slice?'remove':'delete-story',id:item.id});
+      await change({action:'remove',id:item.id});
       editor.close();
-      notify(item.slice?'Slice removed':'Story deleted');
+      notify('Slice removed');
     }catch(error){text($('editStoryError'),error.message)}
   };
 

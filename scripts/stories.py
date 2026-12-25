@@ -476,6 +476,12 @@ class StoryStore:
                                    (item, title.casefold())).fetchone(), "That story name is in use.")
             result = db.execute("UPDATE stories SET title=?,name_key=? WHERE id=?", (title, title.casefold(), item))
         elif action == "delete-story":
+            if value is not None:
+                # Another session can register a slice while confirmation is open.
+                story = db.execute("""SELECT title, (SELECT COUNT(*) FROM slices WHERE story=stories.id) AS count
+                                      FROM stories WHERE id=?""", (item,)).fetchone()
+                require(story and value == dict(story),
+                        "This story changed. Close this dialog and check the updated list.")
             result = db.execute("DELETE FROM stories WHERE id=?", (item,))
         elif action == "rename":
             result = db.execute("UPDATE slices SET title=? WHERE id=?", (label(value), item))
