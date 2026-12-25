@@ -674,6 +674,8 @@ class Request(BaseHTTPRequestHandler):
     def story_route(self):
         server = self.server
         try:
+            if self.command == "GET" and self.path == "/api/stories/live-count":
+                return self.reply(200, dict(live=server.stories.live_count()))
             if self.path == "/api/stories" or (self.command == "POST" and
                                                 self.path in ("/api/stories/counts", "/api/stories/prepare")):
                 if self.command == "GET":

@@ -29,7 +29,7 @@
 
   function message(text, alert=false) {
     if($('liveDetail').textContent!==text)$('liveDetail').textContent=text;
-    if(!$('waitingPanel').hidden)$('waitingStatus').textContent=text;
+    if(!$('waitingPanel').hidden&&$('waitingStatus').textContent!==text)$('waitingStatus').textContent=text;
     $('liveDetail').title = text;
     $('liveDetail').dataset.alert = alert ? 'yes' : 'no';
   }
@@ -654,7 +654,7 @@
       if(!response&&row.graph)throw Error('Worktree unavailable. Refresh the graph.');
       if(!response){home(row.slice?'Slice no longer available.':'Worktree no longer available.');return}
       const {model:snapshot,...s}=response;
-      if(row.live&&s.head&&(s.head!==row.live.oid||s.binding!==row.live.binding)){
+      if(row.live&&typeof s.head==='string'&&(s.head!==row.live.oid||s.binding!==row.live.binding)){
         row.stale=true;
         Diff.reset();
         $('compare').hidden=true;
@@ -676,10 +676,15 @@
       if(s.state==='clean'){
         if(Diff.hasData())Diff.reset();
         row.savedViews.delete(row.scope);
-        row.version='';
+        // A list check can cache counts for a clean worktree. Only the full
+        // comparison has a version the notification endpoint understands.
+        row.version=!immutable&&!row.tip&&/^[0-9a-f]{64}$/.test(s.version)?s.version:'';
         const heading=row.scope==='unstaged'?'No unstaged changes':
-          immutable?'No file changes':row.slice?'No changes in this slice':'No changes against HEAD';
-        waiting(heading,row.tip?'Empty comparison':'Watching for saves','checkCircle');
+          immutable?'No file changes':row.slice?'No changes in this slice':s.tip?'No changes against HEAD':'No changes yet';
+        const panel=$('waitingPanel');
+        if(panel.hidden||panel.querySelector('h1').textContent!==heading){
+          waiting(heading,row.tip?'Empty comparison':'Watching for saves','checkCircle');
+        }
       }else if(snapshot){
         try{
           Diff.load(snapshot,row.savedViews.get(row.scope));
@@ -709,20 +714,23 @@
         message(row.label);
         return;
       }
+      const head=s.tip?'HEAD '+s.tip:'';
       if(row.slice){
         state(row.tip?'Pinned':'Live','ok');
-        message(row.scope==='staged'?'Starting commit to index':row.scope==='unstaged'?'Index to worktree':s.state==='clean'?
-          row.tip?'This commit has no file changes.':'Watching for saves and new commits in this worktree.':
-          row.tip?'Pinned commit · '+s.tip:s.indexOnly?'Index changes only':'Tracking from '+row.baseline.slice(0,8)+' · HEAD '+s.tip);
+        const start=row.initial?'Empty tree':row.baseline.slice(0,8);
+        const staged=row.initial?'Empty tree to index':'Starting commit to index';
+        message(row.scope==='staged'?staged:row.scope==='unstaged'?'Index to worktree':s.state==='clean'?
+          row.tip?'This commit has no file changes.':'Saved changes appear automatically. No commit needed.':
+          row.tip?'Pinned commit · '+s.tip:s.indexOnly?'Index changes only':['Tracking from '+start,head].filter(Boolean).join(' · '));
         return;
       }
       state('Live','ok');
-      if(row.scope==='staged')message('Staged changes · HEAD '+s.tip);
-      else if(s.indexOnly)message('Staged only · Saved files match HEAD',true);
+      if(row.scope==='staged')message(['Staged changes',head].filter(Boolean).join(' · '));
+      else if(s.indexOnly)message(s.tip?'Staged only · Saved files match HEAD':'Staged changes only',true);
       else if(s.state==='clean')message(row.scope==='unstaged'?'Choose All changes to see staged edits.':
-        'Save a file in this worktree to see its changes here.');
+        'Saved changes appear automatically. No commit needed.');
       else message([row.scope==='unstaged'?'Unstaged':s.staged&&s.staged+' staged',s.untracked&&s.untracked+' new',
-        'HEAD '+s.tip].filter(Boolean).join(' · '));
+        head].filter(Boolean).join(' · '));
     }catch(error){
       if(active===row&&visit===selection&&(row.graph||row.commit)){
         row.version='';
@@ -1037,6 +1045,7 @@
     if(stopped||document.hidden)return;
     updates.tick();
     const due=!lastList||Date.now()-lastList>=2600;
+    if(!active&&due&&view!=='stories')stories.refreshLiveCount();
     if(view==='stories'&&!active?.graph&&due&&!hasModal())stories.refresh();
     if(active){
       if(active.commit||active.graph&&(active.tip||active.empty||active.stale))return;

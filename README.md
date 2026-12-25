@@ -90,12 +90,26 @@ The pencil beside a slice also lets you rename, reorder or remove it. Choose **E
 
 ### Optional commands and `peekcub` skill
 
-These commands share the viewer's local story list. They work while the app is closed. Run from this checkout and point `--worktree` at the project you want to review.
+To watch a coding session, ask the agent to **use PeekCub** and give the task a name. Before its first edit, it registers the checkout and tells you which slice to open in **Stories**. Open it while it says **Watching**. The first save and later changes appear automatically, including new files Git does not ignore. No staging or commit is needed.
+
+The Stories tab counts live slices across projects, even with **Hide clean** on. A dot replaces the count on small screens. A registration stays in Stories until you remove it, even after the agent stops. The count includes paused slices.
+
+To register a checkout yourself, run this from PeekCub's folder. The command checks the worktree and exits. An open viewer picks it up automatically. You can also open the viewer later.
 
 ```sh
-python -I -S -B scripts/server.py story add "Member checkout" --worktree ../store --commit HEAD~1 --label "Apply discounts"
-python -I -S -B scripts/server.py story add "Member checkout" --worktree ../store --commit HEAD --label "Shipping rates"
-python -I -S -B scripts/server.py story add "Member checkout" --worktree ../store --label "Tests in progress"
+python -I -S -B scripts/server.py story watch "Member checkout" --worktree ../store --label "Shipping rates" --json
+```
+
+Check the returned `worktree`, `branch` and slice `id`. A live slice has `tip: null`. It starts at the current HEAD and includes edits already on disk or staged in that checkout. Before the first commit, it starts at **Empty tree**. Repeat the same Story name, checkout and branch to resume from the original starting point, even after a commit.
+
+Give parallel sessions separate worktrees and labels under one Story. Sessions using the same checkout see the same working files.
+
+Use `story add` to assemble a review from finished commits and live work. These commands share the viewer's local Story list.
+
+```sh
+python -I -S -B scripts/server.py story add "Discounts" --worktree ../store --commit HEAD~1 --label "Apply discounts"
+python -I -S -B scripts/server.py story add "Discounts" --worktree ../store --commit HEAD --label "Discount limits"
+python -I -S -B scripts/server.py story add "Discounts" --worktree ../store --label "Tests in progress"
 python -I -S -B scripts/server.py story list --json
 ```
 

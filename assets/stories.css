@@ -1,3 +1,9 @@
+#storyLiveBadge{color:var(--accent);background:var(--deep);border-radius:10px;padding:2px 6px;font-size:11px;font-weight:650}
+#storyLiveBadge::after{content:attr(data-count)}
+@media(max-width:675px){
+  #storyLiveBadge{width:6px;height:6px;padding:0;margin-left:2px;background:var(--accent)}
+  #storyLiveBadge::after{content:none}
+}
 #dashboard[data-view=stories] .watchHeading{margin-bottom:22px}
 #stories .nothing{border:1px dashed var(--line2);border-radius:14px;padding:64px 20px}
 #stories .nothing p{max-width:410px;line-height:1.65}

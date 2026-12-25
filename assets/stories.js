@@ -4,14 +4,35 @@
 // with ordinary worktrees; story navigation never copies or moves a checkout.
 function storyView({request,rows,open,active,visit,showList,home}){
   const list=$('storyList'),closed=new Set(),searchClosed=new Set(),items=new Map();
-  let indexVersion='';
+  let indexVersion='',liveCountGeneration=0,readingLiveCount=false,loadedLiveCount=0;
+  const liveBadge=$('storyLiveBadge'),liveDescription=$('storyLiveDescription');
+  function showLiveCount(count){
+    const caption=count+' live';
+    if(liveBadge.dataset.count===caption)return;
+    liveBadge.dataset.count=caption;
+    const description=count?count+' live '+(count===1?'slice':'slices'):'';
+    text(liveDescription,description);
+    liveBadge.title=description;
+    liveBadge.hidden=!count;
+  }
+  async function refreshLiveCount(){
+    if(readingLiveCount)return;
+    readingLiveCount=true;
+    const check=++liveCountGeneration;
+    try{
+      const data=await request('stories/live-count');
+      if(check===liveCountGeneration&&Number.isInteger(data?.live))showLiveCount(data.live);
+    }catch{/* Other tabs still work when the local Stories database is unavailable. */}
+    finally{readingLiveCount=false}
+  }
   const form=$('sliceForm'),dialog=$('sliceDialog'),tree=$('sliceTree'),choose=$('storySelect');
   const sourcesById=new Map();
   const editor=$('storyEditor'),review=$('reviewSlice'),jump=$('storyJump');
   let groups=[],jumpDirty=true,query='',generation=0,failed='',pin=false,commitLoad=0,editing=null;
   const readKey=()=>active()?.slice?active().id:null;
-  const sourceText=row=>row.tip?(row.initial?'Empty tree':row.baseline.slice(0,8))+' → '+row.tip.slice(0,8):
-    (row.branch||'Detached HEAD')+' · from '+row.baseline.slice(0,8);
+  const startText=row=>row.initial?'Empty tree':row.baseline.slice(0,8);
+  const sourceText=row=>row.tip?startText(row)+' → '+row.tip.slice(0,8):
+    (row.branch||'Detached HEAD')+' · from '+startText(row);
   function action(glyph,description,click,caption='',kind='tool'){
     const button=el('button',kind);
     button.title=description;
@@ -146,7 +167,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
   function commitButton(item,side,caption){
     const button=el('button','storyCommit '+(side?'endCommit':'startCommit'),caption);
     button.type='button';
-    button.title=(side?'Change ending commit':'Change starting commit')+' · '+caption;
+    button.title=(side?'Change ending commit':item.initial?'Change starting point':'Change starting commit')+' · '+caption;
     button.setAttribute('aria-label',button.title);
     button.setAttribute('aria-haspopup','dialog');
     button.onclick=()=>editItem(item,side?'editCommit':'editBase');
@@ -200,7 +221,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     flag.dataset.type=item.tip?'commit':'live';
     const source=el('span','sliceSource');
     if(!item.tip)source.append(el('span','sliceBranch',(item.branch||'Detached HEAD')+' · from'));
-    source.append(commitButton(item,0,item.initial?'Empty tree':item.baseline.slice(0,8)));
+    source.append(commitButton(item,0,startText(item)));
     if(item.tip)source.append(' → ',commitButton(item,1,item.tip.slice(0,8)));
     meta.append(el('strong','',item.project),icon(item.tip?'commit':'branch'),source);
     button.parentElement.append(meta);
@@ -328,7 +349,12 @@ function storyView({request,rows,open,active,visit,showList,home}){
     if(!group.slices.length)body.append(el('p','emptyStory','Add a slice to start this review.'));
     progress(group);
   }
-  function apply(data){
+  function apply(data,liveCheck=++liveCountGeneration){
+    loadedLiveCount=0;
+    for(const group of data){
+      for(const slice of group.slices)if(slice.tip===null)loadedLiveCount++;
+    }
+    if(liveCheck===liveCountGeneration)showLiveCount(loadedLiveCount);
     const focus=document.activeElement,focused=focus?.closest('[data-key]')?.dataset.key;
     const prior=new Map(groups.map(g=>[g.id,g]));
     const keep=new Set(data.map(g=>g.id));
@@ -375,11 +401,12 @@ function storyView({request,rows,open,active,visit,showList,home}){
     if(readKey())bar(active());
   }
   async function refresh(force=false){
-    const requestID=++generation;
+    const requestID=++generation,liveCheck=++liveCountGeneration;
     try{
       const data=await request('stories','GET',force?'':indexVersion,force);
       if(requestID!==generation)return;
-      if(data.stories!==null)apply(data.stories||data);
+      if(data.stories!==null)apply(data.stories||data,liveCheck);
+      else if(liveCheck===liveCountGeneration)showLiveCount(loadedLiveCount);
       indexVersion=data.version||'';
       for(const [id,summary] of Object.entries(data.counts||{})){
         const row=items.get(id);
@@ -494,25 +521,25 @@ function storyView({request,rows,open,active,visit,showList,home}){
     customField($('commitSelect'),$('sliceCommit'),pin);
     customField($('baseSelect'),$('sliceBase'),$('baseChoice').open);
     text($('sliceHint'),pin?'Keep this commit’s diff even if the worktree moves on.':
-      'Track saved edits and future commits from '+(row.oid.slice(0,8)||'HEAD')+'.');
+      'Track saved edits and future commits from '+(row.oid.slice(0,8)||'the empty tree')+'.');
     $('sliceLabel').placeholder=pin?'Use the commit title':row.label;
     text($('saveSlice'),choose.value?'Add slice':'Create story');
   }
   async function commits(reset=false){
     const id=tree.value,visit=++commitLoad,row=sourcesById.get(id);
     const end=$('commitSelect'),base=$('baseSelect');
-    const automatic=pin?'First parent of the commit':'Current HEAD · '+row.oid.slice(0,8);
+    const automatic=pin?'First parent of the commit':row.oid?'Current HEAD · '+row.oid.slice(0,8):'Empty tree';
     function populate(history,reset){
       // An older commit or an unmerged branch may be absent from HEAD's
       // recent history. Keep its title and exact ID in the picker.
       const chosen=row.preferred;
       const choices=chosen&&!history.some(c=>c.oid===chosen.oid)?[chosen,...history]:history;
-      revisions(end,choices,reset?chosen?.oid||row.oid||'HEAD':end.value);
+      revisions(end,choices,reset?chosen?.oid||row.oid||'other':end.value||'other');
       revisions(base,history,reset?'':base.value,automatic);
       source();
     }
     if(reset)$('sliceBase').value=$('sliceCommit').value='';
-    populate(row.history||[row],reset);
+    populate(row.history||(row.oid?[row]:[]),reset);
     if(row.history||!pin&&!$('baseChoice').open)return;
     try{
       const history=await request('stories/commits/'+id);
@@ -603,7 +630,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
   editBase.onchange=editCommit.onchange=editFields;
   async function editRevisions(item){
     const visit=++commitLoad;
-    const automatic=item.tip?'First parent of ending commit':'';
+    const automatic=item.tip?'First parent of ending commit':item.initial?'Empty tree':'';
     revisions(editBase,[],item.initial?'':item.baseline,automatic);
     if(item.tip)revisions(editCommit,[],item.tip);
     const hint=item.tip?'':('Ends at the live worktree on '+(item.branch||'detached HEAD')+'.');
@@ -744,6 +771,6 @@ function storyView({request,rows,open,active,visit,showList,home}){
     catch(err){notify(err.message)}
     finally{if(readKey()===row.id)reviewState(row)}
   };
-  return {add,filter,refresh,bar,sync,revision,get:id=>items.get(id),
+  return {add,filter,refresh,refreshLiveCount,bar,sync,revision,get:id=>items.get(id),
     results:()=>list.querySelectorAll('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};
 }

@@ -52,10 +52,13 @@ def arguments(argv):
         return parser
 
     command("list", "Show local stories, comparison points and IDs")
+    watch = command("watch", "Register this worktree before editing, check the live comparison and exit")
     add = command("add", "Create or extend a story with a live worktree or pinned commit")
-    add.add_argument("title", help="Story name")
-    add.add_argument("--worktree", type=Path, default=Path.cwd(), help="Checkout folder, defaulting to this directory")
-    add.add_argument("--label", help="Slice title, defaulting to the branch or commit subject")
+    for parser in (watch, add):
+        parser.add_argument("title", help="Story name")
+        parser.add_argument("--worktree", type=Path, default=Path.cwd(),
+                            help="Checkout folder, defaulting to this directory")
+        parser.add_argument("--label", help="Slice title, defaulting to the branch or commit subject")
     add.add_argument("--commit", help="Pin this local commit, otherwise follow the worktree")
     add.add_argument("--base", help="Compare from this local revision, resolved once")
     command("commits", "List recent local revisions for a slice", "SLICE_ID")
@@ -111,6 +114,23 @@ def saved_slice(store, item):
     if not row:
         raise ReviewError("Slice not found. Use a slice ID from story list.")
     return row
+
+
+def watch_worktree(store, args):
+    checkout = checkout_at(args.worktree)
+    registration = store.add(checkout, title=args.title, name=args.label)
+    # A retry can find a renamed slice that predates today's HEAD. Report
+    # what the viewer will actually open, including any pre-existing edits.
+    title, label, ref = store.registration(registration["id"])
+    try:
+        current = scan(ref)
+        if current["state"] == "unavailable":
+            raise ReviewError(current["reason"])
+    except (OSError, ReviewError) as exc:
+        raise ReviewError(f'Saved slice {registration["id"]} is paused. {exc}') from exc
+    return dict(registration, title=title, label=label, worktree=ref["root"], branch=ref["branch"],
+                baseline=ref["baseline"], initial=ref["initial"], tip=ref["tip"],
+                head=current["head"], state=current["state"], count=current["count"], blocked=current["blocked"])
 
 
 def edit_slice(store, args):
@@ -218,6 +238,8 @@ def review_slice(store, args):
 def execute(store, args):
     if args.action == "list":
         return store.list()
+    if args.action == "watch":
+        return watch_worktree(store, args)
     if args.action == "show":
         return show_slice(store, args)
     if args.action == "commits":
@@ -261,6 +283,13 @@ def report(args, result):
     elif args.action == "commits":
         for commit in result:
             print(commit["oid"], json.dumps(commit["subject"], ensure_ascii=False))
+    elif args.action == "watch":
+        print("Stories →", result["title"], "→", result["label"], "| Live", result["id"])
+        start = "Empty tree" if result["initial"] else result["baseline"][:10]
+        print("Watching from", start, "·", result["count"],
+              "changed file" if result["count"] == 1 else "changed files")
+        if result["blocked"]:
+            print("Incomplete review. Check the blocked files in PeekCub.")
     elif args.action == "add":
         print("Added" if result["added"] else "Already tracking", result["id"], "in", args.title)
     else:

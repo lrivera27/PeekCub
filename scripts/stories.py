@@ -78,8 +78,13 @@ def recent_commits(checkout, tip=None, *, memo=None):
     if tip:
         pinned = tip + "^{commit}" if full_id(tip) else repo.resolve_commit(tip)
         revisions.extend(("--branches", pinned))
-    raw = repo.read("log", "-30", "--first-parent", "--no-show-signature", "--no-notes",
-                    "-z", "--format=%H%x00%s", *revisions, "--")
+    try:
+        raw = repo.read("log", "-30", "--first-parent", "--no-show-signature", "--no-notes",
+                        "-z", "--format=%H%x00%s", *revisions, "--")
+    except ReviewError:
+        if not tip and not repo.live_head():
+            return []
+        raise
     parts = raw.split(b"\0")
     return [dict(oid=oid.decode("ascii"), subject=subject.decode("utf8", "replace")[:240])
             for oid, subject in zip(parts[::2], parts[1::2])]
@@ -104,7 +109,7 @@ def matching_slice(db, story, ref, key, exclude=""):
     # A live slice added without --base keeps its identity across commits.
     # An explicit base can also describe that exact same comparison.
     def find(target):
-        return db.execute("SELECT id, source FROM slices WHERE story=? AND target_key=? AND id<>?",
+        return db.execute("SELECT id, source, target_key FROM slices WHERE story=? AND target_key=? AND id<>?",
                           (story, target, exclude)).fetchone()
 
     def match(source, target):
@@ -140,7 +145,7 @@ def endpoints(repo, base, commit):
         if resolved[1:] == selected and full_id(resolved[0]):
             return resolved[0], base, commit
 
-    head = repo.head()
+    head = repo.live_head()
     start = repo.resolve_commit(base) if base is not None else None
     end = repo.resolve_commit(commit) if commit is not None else None
     return head, start, end
@@ -175,15 +180,19 @@ def reference(checkout, commit=None, base=None, displayed=None, *, memo=None, ne
                 require(isinstance(shown, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", shown),
                         "Choose a commit from the worktree.")
                 start = shown
-        start = start or head
+        if start is None:
+            # A first commit made while the picker was open belongs in the
+            # review just like any other commit made during selection.
+            initial = not head or (displayed is not None and displayed.get("head") == "")
+            start = repo.empty_tree() if initial else head
         default = branch or checkout.root.name
-        if start != head:
+        if not initial and start != head:
             try:
                 repo.read("merge-base", "--is-ancestor", start, head)
             except ReviewError as exc:
                 raise ReviewError("A live slice must start at HEAD or one of its ancestors.") from exc
     if not repo.same_head(branch, head):
-        require(repo.head() == head and repo.branch() == branch, "Worktree changed while saving. Try again.")
+        require(repo.live_head() == head and repo.branch() == branch, "Worktree changed while saving. Try again.")
     identity = checkout.identity()
     item = dict(root=str(checkout.root), store=str(checkout.store), identity=identity, branch=branch,
                 baseline=start, tip=end, initial=initial, project=folder.name, group=project_id(checkout.common))
@@ -201,6 +210,7 @@ class StoryStore:
         self.revision = None
         self.version = ""
         self.targets = {}
+        self.live_count_cache = None
 
     @contextmanager
     def transaction(self, write=False):
@@ -246,6 +256,19 @@ class StoryStore:
                 self.revision = None
                 self.version = ""
                 self.targets = {}
+                self.live_count_cache = None
+
+    def live_count(self):
+        """Count saved live registrations without resolving any checkout."""
+        if self.db is None and (self.path is None or not self.path.exists()):
+            return 0
+        with self.transaction() as db:
+            stamp = revision(db)
+            if self.live_count_cache is None or self.live_count_cache[0] != stamp:
+                count = sum(json.loads(row["source"])["tip"] is None
+                            for row in db.execute("SELECT source FROM slices"))
+                self.live_count_cache = stamp, count
+            return self.live_count_cache[1]
 
     def list(self):
         return self.index()[0]
@@ -263,8 +286,10 @@ class StoryStore:
                 return None, self.targets, self.version
             groups = {row["id"]: dict(id=row["id"], title=row["title"], slices=[])
                       for row in db.execute("SELECT * FROM stories ORDER BY rowid DESC")}
+            live = 0
             for row in db.execute(ORDERED_SLICES):
                 ref = json.loads(row["source"])
+                live += ref["tip"] is None
                 groups[row["story"]]["slices"].append(public_slice(row, ref))
                 if len(targets) < LIST_COUNTS and (ref["tip"] or not row["reviewed"]):
                     targets[row["id"]] = ref
@@ -272,6 +297,7 @@ class StoryStore:
                 self.revision = stamp
                 self.version = secrets.token_hex(16)
             self.targets = targets
+            self.live_count_cache = stamp, live
             return list(groups.values()), targets, self.version
 
     def first_pins(self):
@@ -290,6 +316,14 @@ class StoryStore:
             row = db.execute("SELECT source, reviewed FROM slices WHERE id=?", (item,)).fetchone()
             if row is not None:
                 return json.loads(row["source"]), row["reviewed"]
+
+    def registration(self, item):
+        with self.transaction() as db:
+            row = db.execute("""SELECT stories.title, slices.title AS label, slices.source
+                                FROM slices JOIN stories ON stories.id=slices.story
+                                WHERE slices.id=?""", (item,)).fetchone()
+            require(row, "The live slice was removed. Register the worktree again.")
+            return row["title"], row["label"], json.loads(row["source"])
 
     def selected(self, items):
         """Resolve only the visible slice IDs. No client-supplied paths or revisions."""
@@ -334,6 +368,12 @@ class StoryStore:
             require(db.execute("SELECT 1 FROM stories WHERE id=?", (story,)).fetchone(), "Story no longer exists.")
             previous = matching_slice(db, story, ref, key)
             if previous:
+                # An explicit start can match the first automatic registration.
+                # Keep that same slice discoverable after HEAD advances.
+                if base is None and commit is None:
+                    automatic = target_key(json.loads(previous["source"]), automatic=True)
+                    if automatic != previous["target_key"]:
+                        db.execute("UPDATE slices SET target_key=? WHERE id=?", (automatic, previous["id"]))
                 return dict(story=story, id=previous["id"], added=False)
             position = db.execute("SELECT COALESCE(MAX(position),0)+1 FROM slices WHERE story=?", (story,)).fetchone()[0]
             item = secrets.token_hex(8)
