@@ -165,7 +165,7 @@ const Diff=(()=>{
     const top=readers[0].scrollTop;
     const row=rowAt(top);
     positions.set(now().path,{version:doc.file.version,sourcePage:source?.page,top:coordinate(row),offset:top-topOf(row),
-      selected:coordinate(selected,selectedSide),left:readers.map(v=>v.scrollLeft)});
+      selected:coordinate(selected,selectedSide),left:readers[0].scrollLeft});
   }
   function memory(){
     remember();
@@ -504,7 +504,10 @@ const Diff=(()=>{
     position(h.start,Math.min(6*height,readers[0].clientHeight*.22));
     for(const v of readers){
       const token=v.querySelector('.current .delta');
-      if(token&&token.offsetLeft>v.clientWidth-32)v.scrollLeft=Math.max(0,token.offsetLeft-v.clientWidth*.5);
+      if(token&&token.offsetLeft>v.clientWidth-32){
+        scrollColumns(token.offsetLeft-v.clientWidth*.5);
+        break;
+      }
     }
   }
   function select(row,side){
@@ -659,14 +662,25 @@ const Diff=(()=>{
     nextPref('layout',split?'split':'inline');
     drawFile('resume');
   }
-  function position(row,context,scrolls=[]){
+  function matchWidths(){
+    if(!layout.split||layout.tops)return;
+    // Keep the widest rendered line in range when it leaves the virtual
+    // window. Either bottom scrollbar can then reach the same column.
+    const width=Math.max(readers[0].scrollWidth,readers[1].scrollWidth);
+    if(width<=Math.max(layout.width,layout.lineWidth||0))return;
+    layout.lineWidth=width;
+    for(const v of readers)v.firstChild.style.minWidth=width+'px';
+  }
+  function scrollColumns(left){
+    layout.left=left;
+    for(const v of readers)v.scrollLeft=left;
+  }
+  function position(row,context,left=0){
     const top=Math.max(0,topOf(row)-context);
     for(const reader of readers)reader.scrollTop=top;
-    for(let i=0;i<readers.length;i++){
-      const reader=readers[i];
-      reader.paintWindow();
-      reader.scrollLeft=scrolls[i]??scrolls[0]??0;
-    }
+    for(const reader of readers)reader.paintWindow();
+    matchWidths();
+    scrollColumns(left);
     placeThumb();
   }
   function createReader(side){
@@ -705,6 +719,12 @@ const Diff=(()=>{
     };
     v.onscroll=()=>{
       if(!layout||!readers.includes(v))return;
+      const x=v.scrollLeft;
+      if(layout.split&&!layout.tops&&x!==layout.left){
+        // A mirrored event must not undo a newer drag in the other pane.
+        layout.left=x;
+        readers[1-side].scrollLeft=x;
+      }
       const y=v.scrollTop;
       const viewport=v.clientHeight;
       const moved=y!==paintedY;
@@ -713,6 +733,7 @@ const Diff=(()=>{
         // scroll event has already been painted when it arrives.
         for(const peer of readers)if(peer!==v&&Math.abs(peer.scrollTop-y)>1)peer.scrollTop=y;
         for(const reader of readers)reader.paintWindow(false,y,viewport);
+        matchWidths();
       }
       if(topOf(selected+1)<y||topOf(selected)>y+viewport){
         const middle=rowAt(y+viewport*.4);
@@ -880,12 +901,15 @@ const Diff=(()=>{
         if(hit.row!==previous.row)v.repaintLine(hit.row);
       }
     }
+    matchWidths();
     if(!layout.tops)for(const v of readers){
       const mark=v.querySelector('.activeHit');
       if(mark){
         const box=mark.getBoundingClientRect(),viewport=v.getBoundingClientRect();
-        if(box.right>viewport.right-16||box.left<viewport.left+105)
-          v.scrollLeft+=box.left-viewport.left-v.clientWidth*.5;
+        if(box.right>viewport.right-16||box.left<viewport.left+105){
+          scrollColumns(v.scrollLeft+box.left-viewport.left-v.clientWidth*.5);
+          break;
+        }
       }
     }
     // The match can be many screens below the start of a wrapped row.
@@ -1156,6 +1180,7 @@ const Diff=(()=>{
         }
       }
       for(const v of readers)v.paintWindow();
+      matchWidths();
       if(layout.tops&&width!==layout.width&&!measureFrame)measureFrame=requestAnimationFrame(adjustWrap);
       if(layout.tops!==previous||layout.railHeight!==rail.clientHeight||layout.railWidth!==rail.clientWidth||
          layout.ratio!==Math.min(2,devicePixelRatio||1))drawRail();
