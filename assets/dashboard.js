@@ -1,8 +1,8 @@
 
 // A session secret arrives only in the fragment. No token or source in request URLs.
 (() => {
-  const [ticket,returnView,returnItem]=location.hash.slice(1).split('~');
-  const resume=ticket?{view:returnView,tree:returnItem}:history.state?.route;
+  const [ticket,returnView,returnItem,returnMode]=location.hash.slice(1).split('~');
+  const resume=ticket?{view:returnView,tree:returnItem,files:returnMode==='files'}:history.state?.route;
   let token = ticket || history.state?.peekcub;
   const managed=!!token?.startsWith('open.')||!!history.state?.managed;
   history.replaceState({peekcub:token,managed}, '', '/');
@@ -91,7 +91,8 @@
     // Carry only existing opaque IDs across the new local session.
     if(!/^http:\/\/127\.0\.0\.1:\d{1,5}\/#open\.[A-Za-z0-9_-]{43}$/.test(address))return;
     await saving;
-    location.replace(address+'~'+(view||'')+'~'+(active?.graph||active?.commit?'':active?.id||''));
+    const item=active?.graph||active?.commit?'':active?.id||'';
+    location.replace(address+'~'+(view||'')+'~'+item+(active?.scope==='files'?'~files':''));
   });
   let folderDialog=false;
   const stories=storyView({request,rows,open:openWorktree,active:()=>active,visit:()=>current,home,

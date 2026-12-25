@@ -2,7 +2,7 @@
 import os
 import subprocess
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_dashboard import DashboardCase
 from test_portable import running, fetch
@@ -131,6 +131,83 @@ class UpdateTests(DashboardCase):
         with Dashboard(preferences=settings) as reopened:
             self.assertEqual(reopened.preferences.values["updates"], "off")
 
+    def test_unknown_portable_never_installs_or_checks_automatically(self):
+        target = Mock(kind="archive", restart=False)
+        target.identify.return_value = None
+        self.updates = AppUpdates(None, target=target)
+        self.addCleanup(self.updates.close)
+        with patch("app_updates._fetch", return_value=self.tip) as download:
+            self.updates.next_check = 0
+            self.updates.tick()
+            download.assert_not_called()
+            self.updates.tick(manual=True)
+            status = self.finished()
+            download.assert_called_once()
+            self.assertEqual(status["state"], "unrecognized")
+            self.assertIsNone(status["version"])
+            self.assertFalse(self.updates.install(self.tip))
+            target.apply.assert_not_called()
+
+    def test_toolbar_checks_on_demand_and_stays_available_across_live_views(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        self.updates.enable(False)
+        self.file("draft.txt", "saved\n")
+        with patch("app_updates.compare_build", side_effect=[{"state": "current"}, OSError()]) as compare, \
+                running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:
+            server.updates = self.updates
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                find = page.locator
+                page.goto(server.origin + "/#" + server.token)
+                expect(find(".watchRow")).to_be_visible()
+                button = find("#updateBtn")
+                expect(button).to_be_in_viewport(ratio=1)
+                expect(button.locator("span")).to_be_visible()
+                expect(button).to_have_text("Updates")
+                # Opening the dialog starts a status read. A quick click on
+                # Check now must still work if that earlier read is delayed.
+                pending = []
+                idle = self.updates.status()
+                def delay_first_read(route):
+                    if not pending and route.request.method == "GET":
+                        pending.append(route)
+                    else:
+                        route.continue_()
+
+                page.route("**/api/updates", delay_first_read)
+                with page.expect_request("**/api/updates"):
+                    button.click()
+                expect(find("#autoUpdate")).not_to_be_checked()
+                compare.assert_not_called()
+                find("#checkUpdate").click()
+                expect(find("#updateState")).to_have_text("PeekCub is up to date")
+                with page.expect_response("**/api/updates"):
+                    pending[0].fulfill(json=idle)
+                expect(find("#updateState")).to_have_text("PeekCub is up to date")
+                expect(find("#installUpdate")).to_be_hidden()
+                page.keyboard.press("Escape")
+                expect(button).to_be_focused()
+                find(".watchRow").click()
+                expect(find("#fileName")).to_have_text("draft.txt")
+                expect(button).to_be_visible()
+                find("#allFiles").click()
+                expect(find(".reader")).to_contain_text("saved")
+                for width in (320, 390, 801, 980, 1151, 1280):
+                    page.set_viewport_size({"width": width, "height": 750})
+                    expect(button).to_be_in_viewport(ratio=1)
+                    self.assertTrue(find("#appBar").evaluate("e=>e.scrollWidth<=e.clientWidth"), width)
+                button.click()
+                find("#checkUpdate").click()
+                expect(find("#updateState")).to_contain_text("GitHub")
+                page.keyboard.press("Escape")
+                expect(button).to_be_visible()
+                expect(find("#allFiles")).to_have_attribute("aria-pressed", "true")
+                self.assertEqual(compare.call_count, 2)
+                self.assertFalse(self.updates.enabled)
+            finally:
+                browser.close()
+
     def test_pill_and_compare_link_in_the_browser(self):
         expect, sync_playwright, binary = self.browser_tools()
         available = dict(state="available", latest=self.tip, subject="Show nested folders")
@@ -158,3 +235,30 @@ class UpdateTests(DashboardCase):
                     self.assertEqual(external, [])
                 finally:
                     browser.close()
+
+    def test_offline_and_local_source_explain_why_install_is_unavailable(self):
+        expect, sync_playwright, binary = self.browser_tools()
+        with running(Dashboard(roots=[self.repo])) as server, sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=binary)
+            try:
+                page = browser.new_page()
+                requests = []
+                page.on("request", lambda r: requests.append(r.url) if "/api/updates" in r.url else None)
+                find = page.locator
+                for offline in (False, True):
+                    with self.subTest(offline=offline):
+                        server.offline = offline
+                        page.goto("about:blank")
+                        page.goto(server.origin + "/#" + server.token)
+                        expect(find("#updateBtn")).to_be_visible()
+                        find("#menuButton").click()
+                        find("#menuUpdate").click()
+                        expect(find("#updateHelp")).to_contain_text("--no-update-check" if offline else "main checkout")
+                        expect(find("#checkUpdate")).to_be_hidden()
+                        expect(find("#installUpdate")).to_be_hidden()
+                        expect(find("#autoUpdate")).to_be_hidden()
+                        self.assertEqual(find("#viewUpdate").is_visible(), not offline)
+                        page.keyboard.press("Escape")
+                self.assertEqual(requests, [])
+            finally:
+                browser.close()

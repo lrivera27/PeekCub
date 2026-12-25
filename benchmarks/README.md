@@ -95,7 +95,7 @@ The remaining checks use fresh viewer pages with no session to isolate browser w
 
 * `render_ms` measures initial Story rendering. `render_edit_ms` and `clear_ms` are the median of five title updates from full public snapshots and five clears of an empty-result search. Timers include synchronous layout. Offscreen content can render later.
 * `scroll_p95_frame_ms` and `resize_p95_frame_ms` measure the 95th percentile interval over 64 frames of scrolling and 64 divider width changes in a wrapped split diff with 60,000 tab-indented lines. Both readers must stay aligned. `match_p95_frame_ms` measures 24 next-match steps. `match_ms` measures the median browser work per step including layout.
-* `other_file_ms` and `selected_file_ms` measure the mean time to apply 30 individual file updates in a review with 20,000 changed files. The viewer must preserve focus, update the totals, clear the right viewed mark and show the new text in both files.
+* `other_file_ms` and `selected_file_ms` measure the mean time to apply 30 individual file updates in a review with 20,000 changed files. The viewer must preserve focus, update the totals, keep the selected file and show the new text in both files.
 
 Use `--slices`, `--per-story`, `--lines` and `--files` to vary the workloads. Try `--per-story 2000` to put every comparison in one Story. Browser work, network response size and frame intervals are separate measurements. Frame intervals depend on the display or headless browser scheduler and do not measure physical display output.
 
@@ -210,14 +210,13 @@ By default the benchmark runs one warm-up and seven timed trials at 1280 × 800 
 | Measurement | Work performed |
 | --- | --- |
 | open | Load the comparison, order the inventory and lay out the first file |
-| viewed | Mark the first file viewed and update progress |
 | next | Navigate to the next file |
 | narrow | Filter to the final file by name |
 | clear | Restore the full list |
 | refresh | Apply a live update that changes one file and reuses the rest |
 | mounted_rows | Number of file and folder controls present after opening |
 
-Timings include synchronous JavaScript, style calculation and layout. A forced layout after each action keeps deferred layout costs in the measurement. The benchmark excludes Git, transport, JSON decoding and final screen paint. The browser tests separately check that the last file, review state, keyboard focus and scroll position remain reachable.
+Timings include synchronous JavaScript, style calculation and layout. A forced layout after each action keeps deferred layout costs in the measurement. The benchmark excludes Git, transport, JSON decoding and final screen paint. The browser tests separately check that the last file, current selection, keyboard focus and scroll position remain reachable.
 
 ### Sidebar reference run
 
@@ -226,7 +225,6 @@ Median milliseconds before and after the sidebar change, starting at `606473f`. 
 | Action | 100 files | 1,000 files | 10,000 files |
 | --- | ---: | ---: | ---: |
 | Open review | 20.2 → 5.8 | 181.6 → 6.3 | 1,685.9 → 16.3 |
-| Mark viewed | 0.4 → 0.3 | 1.4 → 0.3 | 14.9 → 0.3 |
 | Next file | 1.1 → 1.2 | 2.5 → 1.2 | 17.0 → 1.2 |
 | Filter to one file | 1.5 → 1.0 | 6.2 → 1.0 | 45.0 → 1.6 |
 | Clear filter | 17.8 → 3.9 | 162.8 → 3.5 | 1,890.5 → 4.5 |

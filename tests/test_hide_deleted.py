@@ -18,13 +18,13 @@ class HideDeletedTests(DashboardCase):
                 find = page.locator
                 find(".watchRow").click()
                 find('.fileItem[data-kind="D"]').click()
-                find("#viewFlag").click()
+                expect(find("#fileName")).to_have_text("math.py")
                 find("#fileQuery").fill("math")
                 deleted = page.get_by_role("checkbox", name="Hide deleted")
                 deleted.press("Space")
                 expect(find("#fileQuery")).to_have_value("")
                 expect(find("#fileCount")).to_have_text("2 / 3")
-                expect(find("#viewCount")).to_have_text("0 of 2 viewed")
+                expect(find('.fileItem[data-kind="D"]')).to_have_count(0)
                 expect(find("#fileName")).to_have_text("test_one.py")
                 find("#fileNext").press("ArrowRight")
                 expect(find("#fileName")).to_have_text("test_two.py")
@@ -39,7 +39,7 @@ class HideDeletedTests(DashboardCase):
                 page.get_by_role("button", name="Show all changed files").click()
                 expect(deleted).not_to_be_checked()
                 expect(find("#hideTests")).not_to_be_checked()
-                expect(find("#viewCount")).to_have_text("1 of 3 viewed")
+                expect(find("#fileCount")).to_have_text("3")
                 expect(find('.fileItem[data-kind="D"]')).to_be_focused()
             finally:
                 browser.close()
@@ -66,7 +66,8 @@ class HideDeletedTests(DashboardCase):
                 expect(find("#hideDeleted")).to_be_hidden()
                 page.evaluate("save(true)")
                 expect(find("#diffPanes")).to_contain_text("before")
-                for control in ["#hideTests", "#hideDeleted", "#hunkNext", ".startCommit", ".endCommit"]:
+                for control in ["#testFilter", "#deletedFilter", "#oneSide", "#sideBySide", "#wrapLines",
+                                "#findBtn", "#hunkNext", ".startCommit", ".endCommit"]:
                     expect(find(control)).to_be_in_viewport(ratio=1)
                 find("#hideDeleted").check()
                 expect(find("#showTests")).to_have_text("Show deleted files")

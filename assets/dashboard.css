@@ -54,7 +54,7 @@ h1,h2{font-weight:610;letter-spacing:-.03em}
 button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,border-color 110ms}
 #openRepo,.tool,.smallButton,#backHome,.diffStyle button,.sort,#cleanFilter,#testFilter,.treeControls,#searchBox,.fileQuery,
 #appBar,.identity,.utilities,#status,#liveBar,.watchHeading,h1,.watchOpen,.treeMeta,.watchStats,.numstat,.barStats,
-#watchLegend,#watchLegend span,.listHeading,.listHeading h2,.fileOptions,#progress>div,#nextUnread,.folder,.fileItem,
+#watchLegend,#watchLegend span,.listHeading,.listHeading h2,.fileOptions,.folder,.fileItem,
 #fileBar,.fileActions,.fileTitle,.rightTools,.diffStyle,#diffTools,#meta,.changeButtons,#findBar,.searchField,
 #diffStatus,.dialogHead,.jumpSearch,.shortcuts section>div,.pending{display:flex;align-items:center}
 .tool{height:34px;width:34px;justify-content:center;color:var(--sub);flex:none}
@@ -281,16 +281,16 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
   #compare{max-width:120px}
 }
 
-/* A small status button grows into an update notice only for a newer build. */
+/* Keep manual checks in reach, with a highlight only for a newer build. */
 #updateBtn{position:relative}
 #updateBtn span{display:none}
 #updateBtn.available{background:var(--deep);color:var(--sel-ink);border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:16px}
 #updateBtn.available:hover{background:var(--select);border-color:var(--accent)}
-@media(min-width:880px){
- #updateBtn.available{width:auto;gap:6px;padding:0 11px 0 8px;font-size:12px;font-weight:600;margin-right:5px}
- #updateBtn.available span{display:inline}
+@media(min-width:1101px){
+ #updateBtn{width:auto;gap:6px;padding:0 10px;font-size:13px;font-weight:550;white-space:nowrap}
+ #updateBtn span{display:inline}
 }
-@media(max-width:879px){
+@media(max-width:1100px){
  #updateBtn.available::after{content:"";position:absolute;background:var(--accent);right:0;top:0;height:7px;width:7px;border-radius:100%;outline:2px solid var(--top)}
 }
 @media(max-width:440px){

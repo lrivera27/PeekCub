@@ -116,7 +116,7 @@ function waiting(title,info,kind='refresh'){
 function applicationMenu(){
   const trigger=$('menuButton'),menu=$('appMenu');
   const commands={menuOpen:'openRepo',menuFind:'findBtn',menuJump:'fileRange',
-    menuCopy:'copyPath',menuNext:'nextUnread',menuUpdate:'updateBtn'};
+    menuCopy:'copyPath',menuUpdate:'updateBtn'};
   for(const [id,target] of Object.entries(commands))$(id).onclick=()=>$(target).click();
   const items=()=>Array.from(menu.querySelectorAll('button:not([hidden]):not(:disabled)'));
   function open(last=false){
@@ -128,7 +128,6 @@ function applicationMenu(){
     $('menuCopy').hidden=!reading;
     $('menuFind').hidden=!reading||$('findBtn').disabled;
     $('menuJump').hidden=!reading||$('fileRange').disabled;
-    $('menuNext').hidden=!reading||$('nextUnread').disabled;
     $('menuDivider').hidden=!home&&!reading;
     $('stopDivider').hidden=$('stopServer').hidden=!home||$('stopServer').disabled;
     menu.hidden=false;

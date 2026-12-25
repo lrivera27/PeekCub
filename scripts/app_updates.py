@@ -91,6 +91,10 @@ def _fetch(directory, branch, cancelled, *, full=False):
 
 def compare_build(directory, revision, branch, cancelled):
     latest = _fetch(directory, branch, cancelled)
+    return compare_revision(directory, revision, latest)
+
+
+def compare_revision(directory, revision, latest):
     if latest == revision:
         return {"state": "current", "latest": latest}
     # A local build may be ahead of the remote, or on a divergent branch.
@@ -111,8 +115,11 @@ class AppUpdates:
     """Schedule only while the app is running. One worker at most per session."""
 
     def __init__(self, build, enabled=True, target=None):
-        self.revision, self.branch = build
-        self.enabled = enabled
+        self.revision, self.branch = build or (None, "main")
+        # A portable build made without Git metadata only contacts GitHub
+        # when the user explicitly asks to identify it.
+        self.manual_only = build is None
+        self.enabled = enabled and not self.manual_only
         self.next_check = time.monotonic() + FIRST_CHECK
         self.result = {"state": "idle"}
         self.lock = threading.Lock()
@@ -128,6 +135,7 @@ class AppUpdates:
             checking = self.worker is not None
             due = max(0, self.next_check - time.monotonic()) if self.enabled else None
             return dict(self.result, version=self.revision, branch=self.branch, enabled=self.enabled,
+                        manualOnly=self.manual_only,
                         checking=checking and not self.installing, due=due,
                         target=self.target.kind if self.target else None,
                         canRestart=bool(self.target and self.target.restart), installing=self.installing,
@@ -135,11 +143,14 @@ class AppUpdates:
 
     def enable(self, enabled):
         with self.lock:
+            if self.manual_only:
+                return False
             self.enabled = enabled
             if enabled:
                 self.next_check = 0
             elif not self.installing:
                 self.cancelled.set()
+            return True
 
     def tick(self, manual=False):
         with self.lock:
@@ -156,7 +167,7 @@ class AppUpdates:
         # An authenticated click can authorize exactly the displayed version.
         # No URL, command, executable path or repository comes from the browser.
         with self.lock:
-            if (not self.target or self.closed or self.worker or self.result["state"] != "available"
+            if (not self.target or not self.revision or self.closed or self.worker or self.result["state"] != "available"
                     or not re.fullmatch("[0-9a-f]{40}", revision) or revision != self.result["latest"]):
                 return False
             self.cancelled.clear()
@@ -185,10 +196,19 @@ class AppUpdates:
 
     def _check(self):
         result = {"state": "unavailable"}
+        revision = self.revision
         try:
             if self.cache is None:
                 self.cache = tempfile.TemporaryDirectory(prefix="peekcub-updates-", ignore_cleanup_errors=True)
-            result = compare_build(Path(self.cache.name), self.revision, self.branch, self.cancelled)
+            directory = Path(self.cache.name)
+            if revision:
+                result = compare_build(directory, revision, self.branch, self.cancelled)
+            else:
+                latest = _fetch(directory, self.branch, self.cancelled, full=True)
+                revision = self.target.identify(directory, latest, self.cancelled)
+                result = compare_revision(directory, revision, latest) if revision else {"state": "unrecognized"}
+        except InstallError:
+            result = {"state": "unrecognized"}
         except (OSError, ValueError, subprocess.SubprocessError):
             # Failed or blocked checks must never interrupt the viewer or
             # discard a previously confirmed update.
@@ -197,6 +217,7 @@ class AppUpdates:
         finally:
             with self.lock:
                 if not self.cancelled.is_set():
+                    self.revision = revision
                     self.result = {**result, "checked": int(time.time())}
                     self.failure = ""
                 self.worker = None

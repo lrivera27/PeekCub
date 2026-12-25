@@ -140,7 +140,7 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#fileQuery")).to_have_value("math")
         self.expect(self.find("#fileName")).to_have_text("math.py")
         self.expect(self.find(".sourceLine.change.after code")).to_contain_text("staged value")
-        self.expect(self.find("#viewFlag")).to_have_attribute("aria-pressed", "false")
+        self.expect(self.file_item("math.py")).to_have_attribute("aria-current", "true")
 
     def test_pinned_slices_and_commits_do_not_offer_live_files(self):
         self.app.stories.add(Checkout.locate(self.repo), title="Checkpoint", commit="HEAD")

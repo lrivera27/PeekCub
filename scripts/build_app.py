@@ -14,7 +14,9 @@ from viewer import local_file, manifest, render
 
 
 def build(path):
-    package(path, local_file, source_build(HERE.parent))
+    version = source_build(HERE.parent)
+    package(path, local_file, version)
+    return version
 
 
 def package(path, read, version):
@@ -45,12 +47,13 @@ def windows(folder):
     folder.mkdir(parents=True, exist_ok=True)
     source = HERE.parent / "portable"
     app = folder / "PeekCub.pyzw"
-    build(app)
+    version = build(app)
     with zipfile.ZipFile(folder / "PeekCub-Windows.zip", "w") as package:
         for file in (app, source / "Readme.txt"):
             info = zipfile.ZipInfo(file.name)
             info.compress_type = zipfile.ZIP_STORED if file == app else zipfile.ZIP_DEFLATED
             package.writestr(info, file.read_bytes())
+    return version
 
 
 if __name__ == "__main__":
@@ -58,7 +61,7 @@ if __name__ == "__main__":
     parser.add_argument("--windows", action="store_true", help="Build the Windows release in a folder")
     parser.add_argument("output", type=Path, help="Output Python archive or release folder with --windows")
     args = parser.parse_args()
-    if args.windows:
-        windows(args.output)
-    else:
-        build(args.output)
+    version = windows(args.output) if args.windows else build(args.output)
+    if version is None and sys.stderr:
+        print("Built without a Git revision. Use Updates > Check now to identify this copy. "
+              "Build from the official PeekCub checkout for automatic checks.", file=sys.stderr)

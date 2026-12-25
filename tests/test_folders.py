@@ -39,20 +39,19 @@ class FolderTreeTests(DashboardCase):
                 expect(cursor).to_have_attribute("aria-level", "3")
                 cursor.press("Enter")
                 expect(find("#diffPanes")).to_contain_text("const n = 4999")
-                find("#viewFlag").click()
                 find("#fileName").click()
                 cursor.press("ArrowLeft")
                 expect(cursor).to_have_attribute("aria-label", "src/group49")
                 cursor.press("ArrowLeft")
                 expect(cursor).to_have_attribute("aria-expanded", "false")
                 find("#fileName").click()
-                expect(cursor).to_have_class("fileItem viewed")
+                expect(cursor).to_have_attribute("aria-current", "true")
                 cursor.press("PageUp")
                 expect(cursor).to_be_in_viewport(ratio=1)
                 cursor.press("Home")
                 expect(cursor).to_have_attribute("aria-label", "src")
                 tree.evaluate("e=>e.scrollTop=e.scrollHeight")
-                expect(tree.locator(".viewed")).to_be_in_viewport(ratio=1)
+                expect(tree.locator('[aria-current=true]')).to_be_in_viewport(ratio=1)
                 expect(cursor).to_be_focused()
                 self.assertLess(rows.count(), 60)
                 query = find("#fileQuery")
@@ -71,7 +70,7 @@ class FolderTreeTests(DashboardCase):
                 }""")
                 expect(cursor).to_be_focused()
                 expect(cursor).to_be_in_viewport(ratio=1)
-                expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
+                expect(cursor).to_have_attribute("aria-current", "true")
                 page.evaluate("""() => {
                   const edit={...sample.diff[0],version:'second',added:2,
                               edits:[[1,1,[],['second update','extra line']]]};
@@ -79,13 +78,13 @@ class FolderTreeTests(DashboardCase):
                 }""")
                 self.assertTrue(focused.evaluate("el=>el===document.activeElement"))
                 expect(cursor).to_be_focused()
-                expect(find("#viewCount")).to_have_text("1 of 5000 viewed")
+                expect(cursor).to_have_attribute("aria-label", "src/group49/item4999.js")
                 find("#fileNext").click()
                 expect(find("#fileName")).to_have_text("src/group0/item0.js")
                 expect(find("#diffPanes")).to_contain_text("second update")
                 expect(find("#overallStats .added")).to_have_text("+5001")
                 expect(cursor.locator(".added")).to_have_text("+2")
-                # The path count stays the same but the viewed file disappears
+                # The path count stays the same but the last file disappears
                 # and Git now returns the selected file at a different index.
                 page.evaluate("""() => {
                   const diff=sample.diff.slice(0,-1).map(({path,version},i)=>({
@@ -94,7 +93,7 @@ class FolderTreeTests(DashboardCase):
                   diff.push({...sample.diff.at(-1),path:'replacement.txt',version:'new'});
                   Diff.load({...sample,diff});
                 }""")
-                expect(find("#viewCount")).to_have_text("0 of 5000 viewed")
+                expect(find("#fileName")).to_have_text("src/group0/item0.js")
                 expect(find("#diffPanes")).to_contain_text("second update")
                 cursor.press("End")
                 expect(cursor).to_have_attribute("aria-label", "replacement.txt")
@@ -118,10 +117,9 @@ class FolderTreeTests(DashboardCase):
                 expect(name).to_have_text(path)
                 self.assertGreater(name.evaluate("node => node.scrollLeft"), 0)
                 name.evaluate("node => node.scrollLeft = 0")
-                page.locator("#viewFlag").click()
                 self.file(path, "export const limit = 5;\n")
                 expect(page.locator(".reader")).to_contain_text("limit = 5", timeout=10000)
-                expect(page.locator("#viewFlag")).to_have_attribute("aria-pressed", "false")
+                expect(name).to_have_text(path)
                 self.assertEqual(name.evaluate("node => node.scrollLeft"), 0)
             finally:
                 browser.close()
@@ -142,12 +140,11 @@ class FolderTreeTests(DashboardCase):
                   Diff.load({labels,diff:[file('tests/b.js','test'),file('src/a.js','first'),file('src/z.js','last')]});
                 }""")
                 find('[aria-label="tests/b.js"]').click()
-                find("#viewFlag").click()
+                expect(find("#diffPanes")).to_contain_text("test line 0")
                 find("#hideTests").check()
                 find("#groupFiles").click()
                 find("#fileQuery").fill("a.js")
                 find("#fileQuery").press("Enter")
-                find("#viewFlag").click()
                 find("#fileName").click()
                 selected = find('.fileItem[aria-current="true"]')
                 expect(selected).to_be_focused()
@@ -165,18 +162,18 @@ class FolderTreeTests(DashboardCase):
                 page.evaluate("""() => save({path:'src/a.js',version:'first',reuse:true},
                   file('tests/b.js','revised test',4),file('src/z.js','revised last',3))""")
                 expect(find("#overallStats .added")).to_have_text("+4")
-                expect(find("#viewCount")).to_have_text("1 of 2 viewed")
+                expect(selected).to_be_focused()
                 expect(find("#diffPanes")).to_contain_text("first line 0")
                 page.evaluate("""() => save({...file('src/a.js','revised first',2),target:'Index'})""")
                 expect(selected).to_be_focused()
                 expect(selected).to_have_attribute("aria-description", "Added, Staged, 2 additions, 0 deletions")
                 expect(selected.locator(".added")).to_have_text("+2")
-                expect(find("#viewCount")).to_have_text("0 of 2 viewed")
+                expect(selected.locator(".statusGlyph")).to_have_text("A")
                 expect(find("#diffPanes")).to_contain_text("revised first line 1")
                 find("#fileQuery").fill("")
                 find("#hideTests").uncheck()
                 expect(find("#overallStats .added")).to_have_text("+9")
-                expect(find("#viewCount")).to_have_text("0 of 3 viewed")
+                expect(find("#fileCount")).to_have_text("3")
                 find('[aria-label="tests/b.js"]').click()
                 expect(find("#diffPanes")).to_contain_text("revised test line 3")
                 find('[aria-label="src/z.js"]').click()
@@ -216,7 +213,6 @@ class FolderTreeTests(DashboardCase):
                 expect(page.locator(".fileItem .baseName")).to_have_text(
                     ["Entry2.cs", "Entry2.cs", "Entry10.cs", "View.cs", "ViewTests.cs", "root.md"])
                 item(paths[0]).click()
-                page.locator("#viewFlag").click()
                 folder("src/api/menu").click()
                 folder("src").click()
                 expect(folder("src/ui")).to_have_count(0)
@@ -270,7 +266,7 @@ class FolderTreeTests(DashboardCase):
                 page.locator("#groupFiles").click()
                 page.locator("#hideTests").check()
                 expect(folder("tests")).to_have_count(0)
-                expect(page.locator("#viewCount")).to_have_text("1 of 6 viewed")
+                expect(page.locator("#fileCount")).to_have_text("6 / 7")
                 self.assertEqual(errors, [])
             finally:
                 browser.close()

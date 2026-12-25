@@ -142,6 +142,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.preferences = Preferences(preferences)
         self.choose_checkout = None
         self.updates = None
+        self.offline = False
         self.picker_lock = threading.Lock()
         self.trees = Worktrees(roots)
         if getattr(__loader__, "archive", None):
@@ -628,9 +629,8 @@ class Request(BaseHTTPRequestHandler):
             settings = server.preferences.values
             if server.choose_checkout:
                 settings = {**settings, "canOpen": True}
-            if server.updates:
-                settings = {**settings, "appUpdate": server.updates.status()}
-            return self.reply(200, settings)
+            updates = server.updates.status() if server.updates else dict(state="offline" if server.offline else "source")
+            return self.reply(200, {**settings, "appUpdate": updates})
         if server.updates and self.path == "/api/updates" and self.command in ("GET", "POST"):
             if self.command == "POST":
                 server.updates.tick(manual=True)
@@ -642,7 +642,8 @@ class Request(BaseHTTPRequestHandler):
             return self.reply(202, server.updates.status())
         if server.updates and self.command == "POST" and self.path in ("/api/updates/on", "/api/updates/off"):
             value = self.path.rsplit("/", 1)[1]
-            server.updates.enable(value == "on")
+            if not server.updates.enable(value == "on"):
+                return self.reply(409)
             server.preferences.update("updates", value)
             return self.reply(200, server.updates.status())
         if self.command == "POST" and self.path == "/api/open" and server.choose_checkout:

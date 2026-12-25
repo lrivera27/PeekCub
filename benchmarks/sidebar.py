@@ -31,8 +31,6 @@ TRIAL = """count => {
   Diff.reset();
   const open=measure(()=>Diff.load(model));
   const nodes=list.querySelectorAll('[role=treeitem]').length;
-  const viewed=measure(()=>$('viewFlag').click());
-  if($('viewProgress').value!==1)throw Error('Missing review mark');
   const next=measure(()=>$('fileNext').click());
   if($('fileName').textContent!==paths[1])throw Error('Wrong file');
   const narrow=measure(()=>filter('file'+(count-1)+'.ts'));
@@ -42,11 +40,11 @@ TRIAL = """count => {
   const delta=diff.map(({path,version})=>({path,version,reuse:true}));
   delta[count-1]={...diff.at(-1),version:'updated',edits:[[1,1,[],['export const value = -1;']]]};
   const refresh=measure(()=>Diff.load({...model,diff:delta}));
-  if($('fileName').textContent!==paths[1]||$('viewProgress').value!==1)throw Error('Lost position');
+  if($('fileName').textContent!==paths[1])throw Error('Lost position');
   filter('file'+(count-1)+'.ts');
   list.querySelector('.fileItem').click();
   if(!$('diffPanes').textContent.includes('value = -1;'))throw Error('Stale final file');
-  return {open,viewed,next,narrow,clear,refresh,nodes};
+  return {open,next,narrow,clear,refresh,nodes};
 }"""
 
 

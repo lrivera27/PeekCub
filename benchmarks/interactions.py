@@ -200,7 +200,6 @@ async count=>{
   const diff=Array.from({length:count},(_,n)=>({path:'src/group'+Math.floor(n/100)+'/file'+n+'.ts',
     version:'file'+n,kind:'A',added:1,removed:0,edits:[[1,1,[],['const total = '+n]]]}));
   Diff.load({labels,diff});
-  $('viewFlag').click();
   $('fileName').click();
   const cursor=document.activeElement.title;
   if(cursor!==diff[0].path)throw Error('Wrong selection');
@@ -220,9 +219,9 @@ async count=>{
     return times.reduce((a,b)=>a+b)/times.length;
   }
   const other_file_ms=saves(count-1,0);
-  if($('viewProgress').value!==1)throw Error('Lost mark');
+  if($('fileName').textContent!==cursor||!$('diffPanes').textContent.includes('const total = 0'))throw Error('Lost selection');
   const selected_file_ms=saves(0,2);
-  if($('viewProgress').value||!$('diffPanes').textContent.includes('Revision 29'))throw Error('Stale selection');
+  if(!$('diffPanes').textContent.includes('Revision 29'))throw Error('Stale selection');
   $('fileBack').click();
   if(!$('diffPanes').textContent.includes('Revision 29'))throw Error('Stale last file');
   return {other_file_ms,selected_file_ms};
