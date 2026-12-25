@@ -1,6 +1,6 @@
 # PeekCub
 
-PeekCub is a local, read-only Git diff viewer. Open a repository to browse commits and uncommitted changes. Select a change to read the full files in inline or split view. Saved edits refresh automatically. **Stories** keeps a review in order across worktrees and commits.
+PeekCub is a local, read-only viewer for Git projects. Open a live **Story** to follow a coding session. Switch between **Changes** and **All files** as edits are saved, even before the first commit. You can also review commits and compare revisions.
 
 ## Open on Windows
 
@@ -43,6 +43,14 @@ Use the back arrow or **Esc** to return to the list you came from. For example, 
 Within the open window, PeekCub remembers the file and position for each comparison. Switching commits, clearing graph search or returning to a branch brings you back to the selection you left when it is still available.
 
 ## Review changes
+
+Open a live Story slice or worktree. **Changes** shows the diff. **All files** opens the saved project with plain line numbers and syntax highlighting. Switch back to **Changes** to resume your comparison. Each view remembers its file, filter and reading position in the open window.
+
+In **All files**, press **/** to filter paths, **Ctrl+F** to find text or **Ctrl+G** to jump to a line. Large files open in pages. Find and line numbers apply to the current page. Binary files have a hex preview. The tree includes unchanged tracked files and new files Git does not ignore. Deleted paths, linked files and nested repositories stay out. If PeekCub cannot verify ignore rules, it shows a warning and limits the list to tracked files.
+
+You can also choose **All files** beside a worktree, including a clean checkout. A repository with one worktree has the same shortcut beside **Commits** and **Worktrees**. Historical comparisons and pinned slices stay on their selected revisions.
+
+When a comparison includes deletions, **Hide deleted** removes them from the visible list. Combine it with **Hide tests** to narrow the review. Clear the filters to see those changes again. Filtering leaves the underlying comparison and Story totals intact.
 
 The sidebar keeps the folder hierarchy from Git. Click a folder to fold it, Alt+click to include its descendants, or use **Collapse all** above the tree. Click the path at the top of a diff to reveal that file. Search opens matching paths temporarily and leaves other folders as you arranged them.
 

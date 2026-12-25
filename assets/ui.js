@@ -21,6 +21,7 @@ const glyphs={
   search:'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Zm-2 5 5 5',
   folder:'M3 7V4h7l2 3h9v13H3zM3 10h18',
   folderOpen:'M3 18V4h7l2 3h8v3M3 20l3-9h16l-3 9z',
+  changes:'M5 3h14v18H5zM9 9h6m-3-3v6M9 16h6',
   collapse:'M4 3h13v3M3 4v13h3M8 8h13v13H8zM11 14.5h7',
   expand:'M4 3h13v3M3 4v13h3M8 8h13v13H8zM11 14.5h7M14.5 11v7',
   repo:'M5 19V5a2 2 0 0 1 2-2h12v14H7a2 2 0 0 0 0 4h2m6 0h4v-4M9 7h6m-6 4h3m0 6v5',

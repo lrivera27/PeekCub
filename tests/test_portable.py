@@ -240,7 +240,13 @@ class Portable(DashboardCase):
             self.assertEqual(materialize(fetch(server, url, **options)[1]["model"])["math.py"][1], ["another value"])
             self.assertEqual(fetch(server, "unknown")[0], 404)
             self.assertEqual(fetch(server, "worktrees", token="wrong")[0], 403)
-            self.assertEqual(fetch(server, "worktrees/"+key+"/files")[0], 404)
+            files = "worktrees/"+key+"/files"
+            self.assertEqual(fetch(server, files, token="wrong")[0], 403)
+            self.assertEqual(fetch(server, files+"/math.py")[0], 404)
+            status, listing = fetch(server, files)
+            self.assertEqual(status, 200)
+            self.assertIsNone(listing["source"])
+            self.assertIn("math.py", [row["path"] for row in listing["files"]])
 
     def test_idle_inventory_does_not_spawn_git_or_hide_a_save(self):
         server = self.dashboard()

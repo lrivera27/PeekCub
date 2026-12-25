@@ -4,7 +4,11 @@
 const Diff=(()=>{
   const height=21,margin=13,compact=matchMedia('(max-width: 900px)');
   const panes=$('diffPanes'),list=$('changedFiles'),rail=$('rail');
+  const hideTests=$('hideTests'),hideDeleted=$('hideDeleted');
+  const deleted=file=>file.kind==='D';
+  const included=file=>(!hideDeleted.checked||!deleted(file))&&(!hideTests.checked||!testPath(file.path));
   let snapshot=null,files=[],doc=null,layout=null,readers=[],fileIndex=0,selected=0,section=0;
+  let source=null;
   let viewed=new Map(),positions=new Map(),folders=new Set(),viewedCount=0;
   const foldFiles=$('foldFiles'),fileWindow=fileTreeWindow(list,treeButton);
   let tree=null,visible=null;
@@ -160,12 +164,13 @@ const Diff=(()=>{
     if(!layout||!readers.length)return;
     const top=readers[0].scrollTop;
     const row=rowAt(top);
-    positions.set(now().path,{version:now().version,top:coordinate(row),offset:top-topOf(row),
+    positions.set(now().path,{version:doc.file.version,sourcePage:source?.page,top:coordinate(row),offset:top-topOf(row),
       selected:coordinate(selected,selectedSide),left:readers.map(v=>v.scrollLeft)});
   }
   function memory(){
     remember();
-    return {path:now()?.path,viewed,positions,folders,listOpen,hideTests:$('hideTests').checked,grouped,
+    return {path:now()?.path,viewed,positions,folders,listOpen,grouped,
+      hideTests:hideTests.checked,hideDeleted:hideDeleted.checked,
       query:$('fileQuery').value,filterFolders:new Set(filterFolders),scroll:list.scrollTop};
   }
   function reset(){
@@ -186,6 +191,10 @@ const Diff=(()=>{
     for(const id of ['fileName','fileRange','ending','meta'])$(id).replaceChildren();
     $('fileName').title='';
     snapshot=doc=layout=search=hit=positionsBeforeSearch=pagePosition=null;
+    source=null;
+    $('sourcePrev').onclick=$('sourceNext').onclick=$('sourcePage').onkeydown=null;
+    $('findQuery').placeholder='Find in file';
+    $('findBtn').title='Find in this file (Ctrl+F)';
     files=[];readers=[];changedRows=[];matches=[];filterFolders.clear();
     viewed=new Map();positions=new Map();folders=new Set();
     $('diff').hidden=true;
@@ -196,6 +205,7 @@ const Diff=(()=>{
     if(!samePaths)tree=buildFileTree(files,grouped);
     files=tree.files;
     viewedCount=additions=deletions=0;
+    if(snapshot.browse)return samePaths;
     for(const node of tree.leaves){
       inventory.get(node.path).node=node;
       const f=node.file;
@@ -208,6 +218,12 @@ const Diff=(()=>{
   }
   function applyUpdates(next){
     const changes=fileUpdates(next,snapshot,inventory);
+    // A deletion or restoration can change both the filter and its results.
+    if(changes.some(({old,file})=>deleted(old)!==deleted(file))){
+      const diff=snapshot.diff.slice();
+      for(const {slot,file} of changes)diff[slot.index]=file;
+      return load({...snapshot,labels:next.labels,diff});
+    }
     const current=now(),read=viewedCount;
     const labelsChanged=snapshot.labels.some((label,i)=>label!==next.labels[i]);
     const redraw=labelsChanged||changes.some(change=>change.old===current);
@@ -216,7 +232,7 @@ const Diff=(()=>{
     for(const {slot,old,file} of changes){
       snapshot.diff[slot.index]=file;
       const unread=old.version!==file.version&&viewed.delete(file.path);
-      // A hidden test file is still part of the complete inventory.
+      // Hidden files are still part of the complete inventory.
       const node=slot.node;
       if(!node)continue;
       if(unread)viewedCount--;
@@ -231,21 +247,33 @@ const Diff=(()=>{
     if(redraw)return drawFile('resume',{partial:true});
     if(read!==viewedCount)updateProgress();
   }
+  function browse(data,requested,saved,read){
+    if(data.files)load({diff:data.files,browse:read},saved);
+    if(!requested||now()?.id!==requested||!('source' in data))return;
+    if(!data.source&&source?.note==='File unavailable')return;
+    const focused=readers.includes(document.activeElement)||document.activeElement===$('fileName');
+    remember();
+    source=data.source||{id:now().id,path:now().path,note:'File unavailable'};
+    drawFile('resume',{partial:true});
+    if(focused)readers[0]?.focus({preventScroll:true});
+  }
   function load(next,saved){
     if(next.partial)return applyUpdates(next);
     const first=!snapshot;
     const path=now()?.path??saved?.path,old=now();
     if(first){
+      fileLabels(!!next.browse);
       viewed=saved?.viewed??new Map();
       positions=saved?.positions??new Map();
       folders=saved?.folders??new Set();
-      listOpen=saved?.listOpen??!compact.matches;
+      listOpen=saved?.listOpen??(!!next.browse||!compact.matches);
       grouped=saved?.grouped??true;
-      $('hideTests').checked=saved?.hideTests??false;
+      hideTests.checked=saved?.hideTests??false;
+      hideDeleted.checked=saved?.hideDeleted??false;
       $('fileQuery').value=saved?.query||'';
       for(const path of saved?.filterFolders||[])filterFolders.add(path);
     }else remember();
-    snapshot=mergeDiff(next,snapshot);
+    snapshot=next.browse?next:mergeDiff(next,snapshot);
     inventory.clear();
     snapshot.diff.forEach((file,index)=>inventory.set(file.path,{index}));
     for(const [name,version] of viewed){
@@ -253,21 +281,26 @@ const Diff=(()=>{
       if(!slot||snapshot.diff[slot.index].version!==version)viewed.delete(name);
     }
     for(const name of positions.keys())if(!inventory.has(name))positions.delete(name);
-    files=$('hideTests').checked?snapshot.diff.filter(f=>!testPath(f.path)):snapshot.diff;
+    $('deletedFilter').hidden=!!next.browse||!snapshot.diff.some(deleted);
+    files=hideTests.checked||hideDeleted.checked?snapshot.diff.filter(included):snapshot.diff;
     const samePaths=orderFiles();
     const found=files.findIndex(f=>f.path===path);
     fileIndex=found>=0?found:Math.max(0,Math.min(files.length-1,first?0:fileIndex));
+    if(first&&next.browse&&found<0){
+      const readme=files.findIndex(f=>/^readme(?:\.md|\.rst|\.txt)?$/i.test(f.path));
+      if(readme>=0)fileIndex=readme;
+    }
     setMode('diff');
     $('emptyDiff').hidden=!!files.length;
     for(const id of ['fileBar','sheet','sideNames','diffStatus'])$(id).hidden=!files.length;
     $('toggleList').disabled=!files.length;
     $('fileQuery').disabled=!files.length;
-    $('hideTests').parentElement.title='Hide common test files and folders';
     toggleList(listOpen,false);
     const restoreScroll=first&&found>=0&&saved?.scroll!=null;
     drawFiles(restoreScroll?saved.scroll:list.scrollTop,samePaths);
     if(!restoreScroll&&(first||old?.path!==now()?.path))ensureFile(false);
     if(!files.length){
+      text($('showTests'),!hideDeleted.checked?'Show test files':hideTests.checked?'Show all changed files':'Show deleted files');
       closeSearch();
       panes.replaceChildren();
       readers=[];doc=layout=pagePosition=null;
@@ -277,7 +310,7 @@ const Diff=(()=>{
       $('hunkPosition').parentElement.hidden=true;
       return;
     }
-    if(!first&&old===now()){
+    if(!first&&(old===now()||next.browse&&old?.id===now().id)){
       $('sideNames').hidden=!layout?.split;
       updatePosition();updateMeta();updateViewed();
       return;
@@ -299,6 +332,14 @@ const Diff=(()=>{
   }
   function fileDetails(button,f){
     button.file=f;
+    if(snapshot.browse){
+      const name=el('span','baseName',basename(f.path));
+      if(!grouped&&directory(f.path))name.append(el('small','fileDir','  '+directory(f.path)));
+      button.replaceChildren(icon('file'),name);
+      if(f.untracked)button.append(el('span','newFile','New'));
+      button.setAttribute('aria-description',f.untracked?'New file':'Tracked file');
+      return;
+    }
     button.dataset.kind=f.kind;
     const glyph=el('span','statusGlyph',f.kind);
     glyph.title=({M:'Modified',A:'Added',D:'Deleted',T:'Type changed'})[f.kind]||'Changed';
@@ -328,7 +369,7 @@ const Diff=(()=>{
     button.setAttribute('aria-label',node.path);
     button.setAttribute('aria-expanded',String(!closed));
     const badge=el('span','folderCount',count);
-    badge.title=count+(count===1?' changed file':' changed files');
+    badge.title=count+(snapshot.browse?'':' changed')+(count===1?' file':' files');
     button.setAttribute('aria-description',badge.title);
     button.append(icon(closed?'right':'down'),icon(closed?'folder':'folderOpen'),
                   el('span','folderName',node.name),badge);
@@ -353,6 +394,7 @@ const Diff=(()=>{
     const read=viewed.has(node.path);
     if(button.file!==node.file)fileDetails(button,node.file);
     button.setAttribute('aria-current',String(node.start===fileIndex));
+    if(snapshot.browse)return;
     const {added,removed,blocked,target}=node.file;
     button.setAttribute('aria-description',[button.firstElementChild.title,blocked?'Blocked':target?'Staged':'',
       added+' additions',removed+' deletions',read?'Viewed':''].filter(Boolean).join(', '));
@@ -402,6 +444,10 @@ const Diff=(()=>{
     $('groupFiles').title=grouped?'Show a flat list':'Group files by folder';
   }
   function updateProgress(){
+    if(snapshot.browse){
+      $('nextUnread').disabled=true;
+      return;
+    }
     const count=viewedCount;
     const seen=!!now()&&viewed.has(now().path);
     $('viewFlag').disabled=!!now()?.blocked;
@@ -418,7 +464,7 @@ const Diff=(()=>{
     for(const [row,button] of fileWindow.buttons)paintTreeButton(row,button);
   }
   function mark(){
-    if(!now()||now().blocked)return;
+    if(!now()||now().blocked||snapshot.browse)return;
     if(viewed.delete(now().path))viewedCount--;
     else{viewed.set(now().path,now().version);viewedCount++}
     updateProgress();
@@ -479,6 +525,10 @@ const Diff=(()=>{
   }
   function stepChange(delta){
     if(!layout)return;
+    if(snapshot.browse){
+      readers[0].scrollTop+=delta*height;
+      return;
+    }
     const next=section+delta;
     if(next<0||next>=layout.sections.length)stepFile(delta,delta<0?'last':'first');
     else goChange(next);
@@ -502,10 +552,10 @@ const Diff=(()=>{
     updatePosition();
   }
   function updatePosition(){
-    const f=now();
+    const f=source||now();
     if(!f)return;
-    text($('filePosition'),(fileIndex+1)+' / '+files.length+' files');
-    $('hunkPosition').parentElement.hidden=!layout;
+    text($('filePosition'),(fileIndex+1)+' / '+files.length+(files.length===1?' file':' files'));
+    $('hunkPosition').parentElement.hidden=!layout||!!source;
     $('fileRange').disabled=!layout;
     if(!layout){
       text($('fileRange'),f.note||'No text changes');
@@ -513,8 +563,9 @@ const Diff=(()=>{
     }
     const line=coordinate(selected,selectedSide);
     const count=layout.sections.length;
-    text($('hunkPosition'),(section+1)+' / '+count+' '+(count===1?'change':'changes'));
-    text($('fileRange'),(line.side?'After':'Before')+' · Ln '+line.line.toLocaleString());
+    if(!source)text($('hunkPosition'),(section+1)+' / '+count+' '+(count===1?'change':'changes'));
+    const prefix=source?(source.pages>1?'Page '+(source.page+1)+' · ':''):(line.side?'After':'Before')+' · ';
+    text($('fileRange'),prefix+'Ln '+line.line.toLocaleString());
     for(const v of readers){
       const previous=v.querySelector('.current');
       if(previous?.dataset.line!==String(selected))previous?.classList.remove('current');
@@ -531,6 +582,7 @@ const Diff=(()=>{
     return node;
   }
   function updateMeta(){
+    if(source)return sourceMeta(source,snapshot.browse);
     const file=now();
     if(!file)return;
     const [old,newer]=file.noNewline||[];
@@ -553,20 +605,20 @@ const Diff=(()=>{
     const name=$('fileName');
     if(name.textContent===path)return;
     const dir=directory(path);
-    text($('reviewHeading'),'Changes to '+path);
+    text($('reviewHeading'),(source?'Saved file ':'Changes to ')+path);
     name.title=path+'\nReveal current file in the sidebar';
-    name.setAttribute('aria-label','Reveal '+path+' in changed files');
+    name.setAttribute('aria-label','Reveal '+path+(source?' in all files':' in changed files'));
     name.replaceChildren();
     if(dir)name.append(el('span','pathDir',dir+'/'));
     name.append(basename(path));
     name.scrollLeft=name.scrollWidth;
   }
   function fileHeader(){
-    const f=now();
+    const f=source||now();
     showPath(f.path);
-    stats($('fileStats'),f.added,f.removed);
+    if(!source)stats($('fileStats'),f.added,f.removed);
     updateMeta();
-    const single=!!f.note||f.kind==='A'||f.kind==='D';
+    const single=!!source||!!f.note||f.kind==='A'||f.kind==='D';
     $('sideBySide').disabled=single;
     $('oneSide').disabled=single;
     $('sideBySide').setAttribute('aria-pressed',String(split&&!single));
@@ -575,7 +627,12 @@ const Diff=(()=>{
     $('wrapLines').setAttribute('aria-pressed',String(wrap));
   }
   function drawFile(positionMode,{partial=false}={}){
-    const f=now();
+    const item=now();
+    if(snapshot.browse&&item.id!==source?.id){
+      source={id:item.id,path:item.path,note:'Opening file…'};
+      snapshot.browse(item.id,positions.get(item.path)?.sourcePage||0);
+    }
+    const f=source||item;
     fileHeader();
     // A partial update already repainted the affected rows in applyUpdates.
     // It never changes the selection, folder order or keyboard cursor.
@@ -586,7 +643,7 @@ const Diff=(()=>{
     $('sideNames').replaceChildren();
     readers=[];layout=pagePosition=null;changedRows=[];selected=section=0;
     const saved=positionMode==='resume'&&positions.get(f.path);
-    rail.hidden=!!doc.note;
+    rail.hidden=!!doc.note||!!source;
     $('railTip').hidden=true;
     const paired=split&&f.kind==='M'&&!doc.note;
     panes.classList.toggle('paired',paired);
@@ -595,7 +652,7 @@ const Diff=(()=>{
     $('sideNames').hidden=!paired;
     if(doc.note){
       closeSearch();
-      if(f.view){
+      if(f.view&&!source){
         const page=saved?.version===f.version?saved.page:null;
         pagePosition=pagedFile(panes,f,loadPage,labels(),page);
         updatePosition();
@@ -610,7 +667,7 @@ const Diff=(()=>{
     }
     layout=layoutDocument(doc,paired);
     changedRows=layout.sections.map(h=>h.start);
-    doc.language=syntaxOf(f.path);
+    doc.language=source?.view==='bytes'?'plain':syntaxOf(f.path);
     const sides=paired?[0,1]:[f.kind==='D'?0:1];
     for(const side of sides){
       if(paired){
@@ -621,11 +678,14 @@ const Diff=(()=>{
       readers.push(createReader(side));
     }
     measureLayout();
-    if(saved?.selected){
+    if(saved?.selected&&(!source||saved.sourcePage===source.page)){
       const same=saved.version===f.version;
       select(locate(saved.selected,same),saved.selected.side);
       const target=locate(saved.top,same);
       position(target,-Math.min(saved.offset,rowHeight(target)-1),saved.left);
+    }else if(source){
+      select(0,1);
+      position(0,0);
     }else goChange(positionMode==='last'?layout.sections.length-1:0);
     if(!$('findBar').hidden)updateSearch(false);
     drawRail();
@@ -649,7 +709,7 @@ const Diff=(()=>{
   }
   function createReader(side){
     const v=el('div','reader '+(layout.split?(side?'after':'before'):'unified'));
-    v.setAttribute('aria-label',(layout.split?(side?'After':'Before'):'Inline diff')+' '+now().path);
+    v.setAttribute('aria-label',(source?'Saved file':layout.split?(side?'After':'Before'):'Inline diff')+' '+now().path);
     v.tabIndex=0;
     const lines=el('div','lines'),windowEl=el('div','lineWindow');
     lines.style.height=layout.length*height+24+'px';
@@ -694,6 +754,7 @@ const Diff=(()=>{
       }
       if(topOf(selected+1)<y||topOf(selected)>y+viewport){
         const middle=rowAt(y+viewport*.4);
+        if(source)return select(middle,1);
         const index=Math.max(0,upperBound(changedRows,middle)-1);
         if(index!==section)return select(changedRows[index],layout.sections[index].minus?0:1);
       }
@@ -734,7 +795,7 @@ const Diff=(()=>{
 
   // The overview is one small canvas even for a file with thousands of hunks.
   function placeThumb(){
-    if(!layout||!readers.length)return;
+    if(!layout||!readers.length||rail.hidden)return;
     const v=readers[0],thumb=$('windowThumb'),h=rail.clientHeight;
     const viewport=v.clientHeight,total=v.scrollHeight,y=v.scrollTop;
     const size=Math.min(h,Math.max(14,h*viewport/Math.max(1,total)));
@@ -981,8 +1042,10 @@ const Diff=(()=>{
       else readers[0]?.focus({preventScroll:true});
     }else if(e.key==='Enter'){
       e.preventDefault();
-      if(matches.length)goFile(matches[0],'resume');
-      readers[0]?.focus({preventScroll:true});
+      if(matches.length){
+        goFile(matches[0],'resume');
+        (readers[0]||$('fileName')).focus({preventScroll:true});
+      }
     }else if(e.key==='ArrowDown'){
       e.preventDefault();
       const first=visible.rows.find(row=>row.node.file)||visible.rows[0];
@@ -1045,13 +1108,19 @@ const Diff=(()=>{
   $('hunkNext').onclick=()=>stepChange(1);
   $('sideBySide').onclick=()=>changeLayout(true);
   $('oneSide').onclick=()=>changeLayout(false);
-  $('hideTests').onchange=()=>{
+  hideTests.onchange=hideDeleted.onchange=e=>{
     if(!snapshot)return;
-    if($('hideTests').checked&&matches.every(i=>testPath(files[i].path)))$('fileQuery').value='';
+    if(e.target.checked&&!matches.some(i=>included(files[i])))$('fileQuery').value='';
     load(snapshot);
     ensureFile(false);
   };
-  $('showTests').onclick=()=>$('hideTests').click();
+  $('showTests').onclick=()=>{
+    hideTests.checked=hideDeleted.checked=false;
+    $('fileQuery').value='';
+    load(snapshot);
+    if(listOpen)fileWindow.reveal(currentRow(),true);
+    else (readers[0]||$('fileName')).focus({preventScroll:true});
+  };
   $('copyPath').onclick=async()=>{
     try{
       await navigator.clipboard.writeText(now().path);
@@ -1146,5 +1215,5 @@ const Diff=(()=>{
     split=options.layout==='split';
     wrap=options.wrap==='on';
   }
-  return {load,reset,memory,settings,key,drawRail,hasData:()=>!!snapshot};
+  return {load,browse,reset,memory,settings,key,drawRail,hasData:()=>!!snapshot};
 })();

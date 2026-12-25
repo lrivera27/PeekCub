@@ -100,8 +100,8 @@
 .fileKind{font-size:11px;font-weight:580;color:var(--gold);padding:1px 6px;border-radius:5px;background:color-mix(in srgb,currentColor 10%,transparent);margin-left:4px}
 .fileKind[data-kind=A]{color:var(--plus)}
 .fileKind[data-kind=D]{color:var(--minus)}
-#testFilter{gap:7px;white-space:nowrap;min-height:30px}
-#testFilter input{width:14px;height:14px}
+#testFilter,#deletedFilter{display:flex;align-items:center;gap:7px;white-space:nowrap;min-height:30px}
+:is(#testFilter,#deletedFilter) input{width:14px;height:14px}
 .changeButtons{border-left:1px solid var(--line);padding-left:14px;gap:2px;white-space:nowrap}
 .changeButtons .tool{height:30px;width:30px}
 #hunkPosition{height:30px;padding:0 6px;font-size:12.5px;font-weight:550}
@@ -220,6 +220,7 @@ dialog::backdrop{background:#060c14a3}
 }
 @container (max-width:870px){
  #fileBar,#diffTools,#diffStatus{padding-inline:9px;gap:7px}
+ #diffTools:has(#deletedFilter:not([hidden])) #meta{gap:4px}
  .rightTools{gap:5px}
  .fileActions{gap:0}
  .diffStyle i[data-icon]{display:none}
@@ -249,7 +250,7 @@ dialog::backdrop{background:#060c14a3}
  #meta span:not(.fileKind),#meta i[data-icon=arrow],#filePosition{display:none}
  #meta code{max-width:6ch}
  #fileRange{flex:none}
- #testFilter{font-size:11.5px}
+ #testFilter,#deletedFilter{font-size:11.5px}
  #hunkPosition{font-size:11px;padding-inline:4px}
  #sideNames>div{padding-inline:6px;overflow:hidden}
  #sideNames>div span{max-width:8ch;overflow:hidden}
@@ -273,11 +274,19 @@ dialog::backdrop{background:#060c14a3}
   .changeButtons .tool{width:26px}
   #hunkPosition{max-width:108px;overflow:hidden;text-overflow:ellipsis}
 }
-/* Keep both editable revisions on the same three toolbar rows as the file
-   name and review controls. Split view already puts them above each pane. */
+/* Keep both editable revisions visible. Split view already puts them above each pane. */
 @container(max-width:660px){
   #readerControls.editableRange #meta code{max-width:none;overflow:visible}
   #meta .storyCommit{min-height:28px}
+  #diffTools:has(#deletedFilter:not([hidden])){
+    display:grid;grid-template-columns:1fr auto auto;row-gap:0;
+    grid-template-areas:"range jump jump" "wrap tests deleted";
+    #meta{display:flex;grid-area:range}
+    #wrapLines{grid-area:wrap;justify-self:start}
+    #testFilter{grid-area:tests}
+    #deletedFilter{grid-area:deleted}
+    .changeButtons{grid-area:jump;justify-self:end}
+  }
 }
 @container(max-width:520px){
   #readerControls.editableRange:not(.paired){
@@ -291,6 +300,10 @@ dialog::backdrop{background:#060c14a3}
     #viewFlag{grid-area:view}
     #wrapLines{grid-area:wrap;justify-self:start}
     #testFilter{grid-area:tests;justify-self:end}
+    &:has(#deletedFilter:not([hidden])){
+      grid-template-areas:"step file file file find" "view wrap wrap mode mode" "tests tests deleted deleted deleted" "range range jump jump jump";
+      #deletedFilter{justify-self:start}
+    }
     .diffStyle{grid-area:mode;justify-self:end}
     #meta{grid-area:range;display:flex;color:var(--sub);font-size:12px}
     #meta span:not(.fileKind),#meta i[data-icon=arrow]{display:flex}

@@ -2,11 +2,11 @@
   "format": 1,
   "python": [
     "app_updates", "install_update", "build_app", "viewer", "graph", "stories", "story_cli",
-    "dashboard", "worktrees", "live_git", "diff_data", "file_content", "local_git", "local_watch", "snapshot"
+    "dashboard", "worktrees", "worktree_files", "live_git", "diff_data", "file_content", "local_git", "local_watch", "snapshot"
   ],
-  "css": ["dashboard", "repositories", "commits", "diff", "stories", "graph"],
+  "css": ["dashboard", "repositories", "commits", "diff", "stories", "graph", "worktree_files"],
   "js": [
-    "ui", "diff_model", "paint", "file_tree", "file_pages", "diff", "repositories",
+    "ui", "diff_model", "paint", "file_tree", "file_pages", "worktree_files", "diff", "repositories",
     "updates", "stories", "graph", "commits", "dashboard"
   ]
 }

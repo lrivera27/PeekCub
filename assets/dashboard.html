@@ -26,6 +26,10 @@
       <option value="unstaged">Unstaged</option>
     </select>
   </div>
+  <div id="worktreeViews" role="group" aria-label="Live worktree view" hidden>
+    <button id="changesView" aria-pressed="true" title="Review changes"><i data-icon="changes"></i>Changes</button>
+    <button id="allFiles" aria-pressed="false" title="Browse saved files in this worktree"><i data-icon="folder"></i>All files</button>
+  </div>
   <div class="utilities">
     <div id="resultSteps" hidden>
       <button class="tool" id="previousResult" aria-label="Previous result" title="Previous result (Shift+↑)"><i data-icon="up"></i></button>
@@ -70,6 +74,7 @@
       <div id="repoViews" role="group" aria-label="Repository view" hidden>
         <button id="commitsTab" aria-pressed="true"><i data-icon="commit"></i>Commits</button>
         <button id="treesTab" aria-pressed="false"><i data-icon="branch"></i>Worktrees</button>
+        <button id="filesTab" title="Browse saved files"><i data-icon="folder"></i>All files</button>
       </div>
       <div class="treeControls">
         <label id="searchBox">
@@ -179,7 +184,7 @@
   <h1 id="reviewHeading" class="srOnly">File comparison</h1>
   <div id="fileArea">
     <aside id="fileList" aria-label="Changed files">
-      <div class="listHeading"><h2>Changes <span id="fileCount" role="status"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
+      <div class="listHeading"><h2><span id="fileListTitle">Changes</span> <span id="fileCount" role="status"></span></h2><span class="numstat" id="overallStats"></span><button class="tool" id="closeList" aria-label="Close changed files" title="Close changed files (Esc)"><i data-icon="close"></i></button></div>
       <div class="fileOptions">
         <label class="fileQuery"><i data-icon="search"></i><input id="fileQuery" type="search" autocomplete="off" spellcheck="false" placeholder="Filter files" aria-label="Filter files" aria-keyshortcuts="/"><kbd>/</kbd></label>
         <button class="tool" id="foldFiles" hidden title="Collapse all folders" aria-label="Collapse all folders"><i data-icon="collapse"></i></button>
@@ -214,8 +219,15 @@
         </div>
         <div id="diffTools">
           <div id="meta"></div>
+          <div id="sourcePages" hidden>
+            <button class="tool" id="sourcePrev" aria-label="Previous page" title="Previous page"><i data-icon="left"></i></button>
+            <input id="sourcePage" inputmode="numeric" type="text" maxlength="10" aria-label="Go to page">
+            <span id="sourceTotal"></span>
+            <button class="tool" id="sourceNext" aria-label="Next page" title="Next page"><i data-icon="right"></i></button>
+          </div>
           <button type="button" class="tool" id="wrapLines" title="Wrap long lines (W)" aria-label="Wrap long lines" aria-pressed="false"><i data-icon="wrap"></i><span>Wrap</span></button>
-          <label id="testFilter"><input type="checkbox" id="hideTests"> Hide tests</label>
+          <label id="testFilter" title="Hide common test files and folders"><input type="checkbox" id="hideTests"> Hide tests</label>
+          <label id="deletedFilter" hidden><input type="checkbox" id="hideDeleted"> Hide deleted</label>
           <div class="changeButtons">
             <button id="hunkBack" class="tool" aria-label="Previous change" title="Previous change (↑)"><i data-icon="up"></i></button>
             <button id="hunkPosition" aria-haspopup="dialog" title="Jump to a change"></button>

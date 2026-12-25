@@ -108,6 +108,7 @@ function align(old,newer,budget){
 
 function prepareDocument(file){
   if(file.note)return {file,note:file.note,sections:[],lines:[[],[]]};
+  if(file.lines)return {file,sections:[],lines:[file.lines,file.lines]};
   const old=file.base||[],after=[],sections=[];
   const budget={left:36000};
   let cursor=0;

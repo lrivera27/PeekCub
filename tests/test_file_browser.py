@@ -1,0 +1,195 @@
+"""Exercise live source browsing alongside the existing Git comparisons."""
+from contextlib import ExitStack
+import os
+import subprocess
+import sys
+from unittest.mock import patch
+
+from test_dashboard import CLI, DashboardCase
+from test_portable import running
+from dashboard import Dashboard
+from live_git import Checkout
+
+
+class FileBrowserTests(DashboardCase):
+    def setUp(self):
+        super().setUp()
+        self.expect, playwright, binary = self.browser_tools()
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
+        self.app = stack.enter_context(running(app))
+        pw = stack.enter_context(playwright())
+        browser = pw.chromium.launch(executable_path=binary)
+        self.addCleanup(browser.close)
+        self.page = browser.new_page()
+        self.page.set_default_timeout(10000)
+        self.find = self.page.locator
+        self.errors = []
+        self.page.on("pageerror", lambda error: self.errors.append(str(error)))
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def start(self, landing):
+        self.app.preferences.values["landing"] = landing
+        self.page.goto(self.app.origin + "/#" + self.app.token)
+
+    def file_item(self, name):
+        return self.find(f'#changedFiles .fileItem[aria-label="{name}"]')
+
+    def expect_source(self, text):
+        self.expect(self.find(".reader")).to_contain_text(text, timeout=10000)
+        self.expect(self.find(".reader .sourceLine.change")).to_have_count(0)
+        self.expect(self.find("#sideNames")).to_be_hidden()
+
+    def test_live_story_shows_first_save_and_later_edits_before_any_commit(self):
+        folder = self.home.parent / "new project"
+        self.git("init", "-q", "--template=", "-b", "draft", str(folder))
+        info = folder / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "exclude").write_bytes(b"*.tmp\n")
+        (folder / "ignored.tmp").write_bytes(b"private draft\n")
+        self.page.set_viewport_size(dict(width=360, height=740))
+        self.start("stories")
+        self.expect(self.find("#storyEmpty")).to_be_visible()
+        env = dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home))
+        subprocess.run([sys.executable, "-I", "-S", "-B", str(CLI), "story", "watch", "First draft"],
+                       cwd=folder, env=env, check=True, capture_output=True, timeout=25)
+        self.find(".sliceOpen").click()
+        self.expect(self.find("#waitingPanel")).to_be_visible()
+        self.expect(self.find("#allFiles")).to_be_in_viewport(ratio=1)
+        self.find("#allFiles").click()
+        self.expect(self.find("#allFiles")).to_have_attribute("aria-pressed", "true")
+        self.expect(self.find("#waitingPanel")).to_be_visible()
+
+        source = folder / "draft.py"
+        source.write_bytes(b"limit = 3\n")
+        self.expect(self.find("#fileName")).to_have_text(source.name, timeout=10000)
+        self.expect(self.find("#changedFiles .fileItem")).to_have_count(1)
+        self.file_item(source.name).click()
+        self.expect_source("limit = 3")
+        source.write_bytes(b"limit = 7\n")
+        self.expect_source("limit = 7")
+        self.expect(self.find("#reviewSlice:enabled")).to_be_hidden()
+        self.expect(self.find("#changesView")).to_be_in_viewport(ratio=1)
+        self.find("#changesView").click()
+        self.expect(self.find(".sourceLine.change")).to_contain_text("limit = 7")
+        self.expect(self.find("#reviewSlice")).to_have_attribute("aria-pressed", "false")
+        self.find("#backHome").click()
+        self.expect(self.find(".storyProgress")).to_have_text("0 / 1 reviewed")
+
+    def test_clean_worktree_opens_source_directly_and_drops_deleted_file(self):
+        self.start("all")
+        self.find("#hideClean").uncheck()
+        self.find(".browseFiles:visible").click()
+        self.expect(self.find("#allFiles")).to_have_attribute("aria-pressed", "true")
+        self.expect(self.find("#changedFiles .fileItem")).to_have_count(3)
+        self.file_item("util.py").click()
+        self.expect_source("return abs(x)")
+        (self.repo / "util.py").unlink()
+        self.expect(self.file_item("util.py")).to_have_count(0, timeout=10000)
+        self.expect(self.find("#fileName")).not_to_have_text("util.py")
+        self.find("#changesView").click()
+        self.expect(self.file_item("util.py")).to_have_attribute("data-kind", "D")
+        self.expect(self.find(".reader")).to_contain_text("return abs(x)")
+
+    def test_temporary_read_failure_recovers_without_another_save(self):
+        self.start("all")
+        self.find("#hideClean").uncheck()
+        self.find(".browseFiles:visible").click()
+        self.file_item("util.py").click()
+        self.expect_source("return abs(x)")
+
+        # The selected file is busy while a different file joins the tree.
+        with patch("worktree_files.read_source", side_effect=PermissionError):
+            self.file("draft.md", "new draft\n")
+            self.expect(self.file_item("draft.md")).to_be_visible(timeout=10000)
+            self.expect(self.find("#meta")).to_contain_text("unavailable")
+            self.expect(self.find(".reader")).to_have_count(0)
+
+        self.expect_source("return abs(x)")
+        self.expect(self.find("#fileName")).to_have_text("util.py")
+
+    def test_all_files_reads_saved_content_and_keeps_the_staged_comparison(self):
+        self.file("another.md", "also staged\n")
+        self.file("math.py", "staged value\n")
+        self.git("add", "another.md", "math.py")
+        self.file("math.py", "saved value\n")
+        self.file("draft.md", "new draft\n")
+        self.start("all")
+        self.find(".watchRow:visible").click()
+        self.find("#compare").select_option("staged")
+        self.expect(self.find("#changedFiles .fileItem")).to_have_count(2)
+        self.file_item("math.py").click()
+        self.find("#fileQuery").fill("math")
+        self.find("#allFiles").click()
+        self.expect(self.find("#compare")).to_be_hidden()
+        self.expect(self.find("#changedFiles .fileItem")).to_have_count(5)
+        self.file_item("math.py").click()
+        self.expect_source("saved value")
+        self.file_item("draft.md").click()
+        self.expect_source("new draft")
+        self.find("#fileQuery").fill("util")
+        self.expect(self.find("#changedFiles .fileItem")).to_have_count(1)
+        self.file_item("util.py").click()
+        self.expect_source("return abs(x)")
+
+        self.find("#changesView").click()
+        self.expect(self.find("#compare")).to_have_value("staged")
+        self.expect(self.find("#fileQuery")).to_have_value("math")
+        self.expect(self.find("#fileName")).to_have_text("math.py")
+        self.expect(self.find(".sourceLine.change.after code")).to_contain_text("staged value")
+        self.expect(self.find("#viewFlag")).to_have_attribute("aria-pressed", "false")
+
+    def test_pinned_slices_and_commits_do_not_offer_live_files(self):
+        self.app.stories.add(Checkout.locate(self.repo), title="Checkpoint", commit="HEAD")
+        self.start("repos")
+        self.find(".repoCard").click()
+        self.find(".commitRow").first.click()
+        self.expect(self.find("#status")).to_have_text("Commit")
+        self.expect(self.find("#allFiles")).to_be_hidden()
+        self.expect(self.find("#changesView")).to_be_hidden()
+        self.find("#backHome").click()
+        self.find("#browseStories").click()
+        self.find(".sliceOpen").click()
+        self.expect(self.find("#status")).to_have_text("Pinned")
+        self.expect(self.find("#allFiles")).to_be_hidden()
+        self.expect(self.find("#changesView")).to_be_hidden()
+
+    def test_repository_shortcut_search_paging_and_browser_history(self):
+        self.start("repos")
+        self.find(".repoCard").click()
+        self.find("#filesTab").click()
+        self.find("#fileQuery").fill("util")
+        self.find("#fileQuery").press("Enter")
+        self.expect_source("return abs(x)")
+        self.expect(self.find(".reader")).to_be_focused()
+        self.page.keyboard.press("Control+f")
+        self.find("#findQuery").fill("normalize")
+        self.expect(self.find(".activeHit")).to_have_text("normalize")
+        self.page.keyboard.press("Escape")
+        self.page.keyboard.press("Control+g")
+        self.expect(self.find("#jumpSide")).to_be_hidden()
+        self.find("#jumpNumber").fill("4")
+        self.find("#jumpNumber").press("Enter")
+        self.expect(self.find("#fileRange")).to_have_text("Ln 4")
+
+        self.page.go_back()
+        self.expect(self.find("#filesTab")).to_be_focused()
+        self.page.go_forward()
+        self.expect(self.find("#fileQuery")).to_have_value("util")
+        self.expect_source("return abs(x)")
+        self.expect(self.find("#fileRange")).to_have_text("Ln 4")
+        self.find("#fileQuery").fill("preview")
+        (self.repo / "preview.dat").write_bytes(b"\0" * 4096 + b"end")
+        self.file_item("preview.dat").click()
+        self.expect(self.find("#meta")).to_contain_text("Hex preview")
+        self.find("#sourceNext").click()
+        self.expect_source("00001000  65 6e 64")
+        self.find("#sourcePage").fill("1")
+        self.find("#sourcePage").press("Enter")
+        self.expect_source("00000000  00")
+        self.file("preview.dat", "plain text\n")
+        self.expect_source("plain text")
+        self.expect(self.find("#sourcePages")).to_be_hidden()

@@ -21,6 +21,7 @@ from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
 from stories import StoryStore, StoryReader, StorySummaries, recent_commits, require_review, saved_checkout
 from local_watch import ChangeHint, count_current
 from worktrees import Worktrees
+from worktree_files import browse
 from local_git import ReviewError
 import graph
 
@@ -84,6 +85,50 @@ class Preferences:
         return True
 
 
+class FileBrowser:
+    """One foreground watch. Cache only file inventory and version stamps."""
+    def __init__(self, notifications, readers):
+        self.notifications = notifications
+        self.readers = readers
+        self.lock = threading.Lock()
+        self.watch = self.record = self.last = None
+        self.memo = {}
+
+    def close(self):
+        if self.watch:
+            self.watch.close()
+        self.watch = self.record = self.last = None
+        self.memo.clear()
+
+    def read(self, record, file_id, page, known, force):
+        with self.lock, self.readers:
+            checkout = saved_checkout(record)
+            if self.record != record:
+                self.close()
+                self.watch = self.notifications.submit(ChangeHint, record).result()
+                self.record = record
+            # Never use a quiet watch to authorize a new file or page. On
+            # systems without notifications, changes() requests a fresh scan.
+            changes = self.notifications.submit(self.watch.changes).result()
+            if not force and changes == set() and self.last == (file_id, page, known):
+                return dict(unchanged=True)
+            self.last = None
+            inventory, _, content = known.partition(".")
+            result = browse(checkout, file_id, page, branch=record.get("branch"), known=inventory,
+                            memo=self.memo, changes=None if force else changes)
+            saved_checkout(record)
+            source = result["source"]
+            version = result["version"]
+            if source:
+                version += "." + source["version"]
+                if source["version"] == content:
+                    del result["source"]
+            # A file lock can be released without a filesystem notification.
+            if source or not file_id:
+                self.last = file_id, page, version
+            return result
+
+
 class Dashboard(ThreadingMixIn, TCPServer):
     """Read Git only on authenticated demand. Cache small summaries, never source."""
     request_queue_size = 16
@@ -121,6 +166,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
+        self.file_browser = FileBrowser(self.notifications, self.readers)
         self.checks = LiveChecks()
         self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None,
                                   config=self.trees.config)
@@ -139,6 +185,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         if self.updates:
             self.updates.close()
         self.story_reader.close()
+        self.file_browser.close()
         self.story_summaries.close()
         self.stories.close()
         for watch in self.watches.values():
@@ -398,6 +445,20 @@ class Dashboard(ThreadingMixIn, TCPServer):
         groups, _, version = self.stories.index()
         return dict(stories=groups, result=result, version=version)
 
+    def files(self, collection, key, file_id, page, known, force):
+        if collection == "stories":
+            item = self.stories.get(key)
+            if not item:
+                return None
+            record, _ = item
+            if record["tip"]:
+                raise ReviewError("Choose a live slice to browse saved files.")
+        else:
+            record = self.trees.get(key)
+            if not record:
+                return None
+        return self.file_browser.read(record, file_id, page, known, force)
+
     def page(self, collection, key, scope, page):
         # Resolve a version in a fresh, authenticated comparison. Never accept
         # a file path, a Git object ID or a revision from the browser here.
@@ -628,6 +689,21 @@ class Request(BaseHTTPRequestHandler):
                 return self.reply(400, dict(error=str(exc)))
             except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
                 return self.reply(400, dict(error="Cannot read local history. Refresh the graph."))
+        files = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/files(?:/([0-9a-f]{32})/([0-9]{1,10}))?", self.path)
+        if self.command == "GET" and files:
+            collection, key, file_id, number = files.groups()
+            known = self.headers.get("X-PeekCub-Version", "")
+            if (len(key) != (16 if collection == "stories" else 32)
+                    or known and not re.fullmatch(r"[0-9a-f]{64}(?:\.[0-9a-f]{64})?", known)):
+                return self.reply(400)
+            try:
+                result = server.files(collection, key, file_id, int(number or 0), known,
+                                      self.headers.get("X-PeekCub-Refresh") == "1")
+            except ReviewError as exc:
+                result = dict(reason=str(exc))
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                result = dict(reason="Cannot read this checkout. Retrying…")
+            return self.reply(200 if result is not None else 404, result)
         wait = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/wait", self.path)
         if self.command == "GET" and wait:
             collection, key = wait.groups()
