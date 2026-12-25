@@ -18,6 +18,7 @@
   let preparedStories=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, listing=false, disconnected=false, selection=0;
+  let files=null;
   const menu=applicationMenu();
   const hasModal=()=>!!document.querySelector('dialog[open]');
   document.title='PeekCub';
@@ -138,6 +139,7 @@
     row.latest.title=['Open latest commit',row.subject,row.oid].join('\n');
     row.latest.setAttribute('aria-label','Open latest commit on '+branch+' · '+row.hash.textContent+' · '+row.heading.textContent);
     row.add.setAttribute('aria-label','Add '+row.project+' · '+branch+' to story');
+    row.browse.setAttribute('aria-label','Browse all files in '+row.project+' · '+branch);
     row.node.title='Open worktree\n'+row.location;
     row.node.setAttribute('aria-label',['Open worktree',row.project,branch,row.location,row.count.textContent,
       row.delta.hidden?'':row.summary.added+' additions, '+row.summary.removed+' deletions',
@@ -161,7 +163,7 @@
     const key=(current.key??0)+(push?1:0);
     pendingOpen=null;
     current={key,view,mode:repoModes.get(view),tree:active?.graph||active?.commit?null:active?.id,
-      graph:active?.graph?active.group:null,parent};
+      graph:active?.graph?active.group:null,files:active?.scope==='files',parent};
     history[push?'pushState':'replaceState']({peekcub:token,managed,route:current},'', '/');
     if(push){
       // A new branch of history drops Forward entries. Release their controls
@@ -191,6 +193,7 @@
     const history=showingCommits();
     dashboard.dataset.mode=history?'commits':'trees';
     $('repoViews').hidden=!repo;
+    $('filesTab').hidden=repo?.members.length!==1;
     $('commitsTab').setAttribute('aria-pressed',String(history));
     $('treesTab').setAttribute('aria-pressed',String(!history));
     $('liveHeading').hidden=!history;
@@ -390,6 +393,10 @@
   }
   $('commitsTab').onclick=()=>chooseMode('commits');
   $('treesTab').onclick=()=>chooseMode('trees');
+  $('filesTab').onclick=()=>{
+    const members=repos.get(view)?.members;
+    if(members?.length===1)openWorktree(members[0],true,$('filesTab'),true);
+  };
   $('expandLive').onclick=()=>{
     if(expandedLive.has(view))expandedLive.delete(view);
     else expandedLive.add(view);
@@ -478,7 +485,13 @@
     row.add.title='Add to story';
     row.add.append(icon('addStory'),el('span','','Add to story'));
     row.add.onclick=()=>stories.add(row);
-    row.entry.append(row.node,row.add,row.latest);
+    row.browse=el('button','tool browseFiles');
+    row.browse.title='Browse all files in this worktree';
+    row.browse.append(icon('folder'),el('span','','All files'));
+    row.browse.onclick=()=>openWorktree(row,true,row.browse,true);
+    const actions=el('div','treeActions');
+    actions.append(row.add,row.browse);
+    row.entry.append(row.node,actions,row.latest);
     $('watchList').append(row.entry);
     rows.set(item.id,row);
     paintRow(row,{state:'checking'});
@@ -515,9 +528,11 @@
   $('previousResult').onclick=()=>step(-1);
   $('nextResult').onclick=()=>step(1);
 
-  function openWorktree(row,push=true,origin=row.node){
+  function openWorktree(row,push=true,origin=row.node,browseFiles=false){
     const switching=active?.slice&&row.slice||active?.graph&&row.graph||active&&sequence.includes(row);
     if(stopped||active&&!switching)return;
+    const browsing=!row.tip&&!row.graph&&!row.commit&&(browseFiles||(!push&&current.files)||
+      (switching&&active.scope==='files'&&row.slice));
     clearTimeout(searchTimer);
     if(switching){
       if(Diff.hasData())active.savedViews.set(active.scope,Diff.memory());
@@ -529,7 +544,7 @@
       }
     }else{
       if(push)rememberList(origin);
-      if(showingCommits()&&!row.graph){
+      if(showingCommits()&&!row.graph&&!browsing){
         collectResults(row);
         commits.ready().then(ready=>{
           if(ready&&active===row)collectResults(row);
@@ -538,15 +553,14 @@
     }
     if(row.commit)commits.prepare(row);
     active=row;
-    if(push)route(!switching,switching?current.parent:view);
     selection++;
     const historyScope=push?null:visits.get(current.key)?.scope;
-    row.scope=(row.graph||switching?row.scope:historyScope)||'saved';
+    row.scope=browsing?'files':(row.graph||switching?row.scope:historyScope)||'saved';
+    if(!browsing&&row.scope==='files')row.scope='saved';
+    if(push)route(!switching,switching?current.parent:view);
     row.savedViews??=new Map();
     row.version='';
-    $('compare').hidden=true;
-    $('compare').value=row.scope;
-    waiting('Opening diff…','Reading saved files');
+    showScope(row);
     liveTitle(row);
     const from=view==='stories'?'Stories':view==='repos'?'Repositories':view==='all'?'All worktrees':showingCommits()?'Commits':'Worktrees';
     text($('backHome').lastElementChild,from);
@@ -573,6 +587,8 @@
     if(Diff.hasData())row.savedViews.set(row.scope,Diff.memory());
     if(row.graph)graph().close();
     active=null;
+    files=null;
+    $('worktreeViews').hidden=true;
     stories.bar(null);
     Diff.reset();
     setMode('home');
@@ -596,25 +612,42 @@
     if(!stopped)poll();
   }
 
+  function showScope(row){
+    const browsing=row.scope==='files';
+    $('worktreeViews').hidden=!!(row.tip||row.graph||row.commit);
+    $('changesView').setAttribute('aria-pressed',String(!browsing));
+    $('allFiles').setAttribute('aria-pressed',String(browsing));
+    $('compare').hidden=true;
+    $('compare').value=browsing?'saved':row.scope;
+    const visit=selection;
+    files=browsing?worktreeFiles(row,{request,home,state,message,
+      current:()=>active===row&&selection===visit&&!stopped&&!hasModal()}):null;
+    waiting(browsing?'Opening files…':'Opening diff…','Reading saved files');
+  }
+
   function changeScope(scope){
     if(!active||scope===active.scope)return;
+    const wasFiles=active.scope==='files',browsing=scope==='files';
+    if(browsing)active.comparison=active.scope;
     const previous=Diff.hasData()?Diff.memory():null;
     if(previous){
       active.savedViews.set(active.scope,previous);
       if(!active.savedViews.has(scope)){
-        const {path,listOpen,grouped,hideTests}=previous;
-        active.savedViews.set(scope,{path,listOpen,grouped,hideTests});
+        const {path,listOpen,grouped,hideTests,hideDeleted}=previous;
+        active.savedViews.set(scope,browsing||wasFiles?{path}:{path,listOpen,grouped,hideTests,hideDeleted});
       }
     }
     selection++;
     active.scope=scope;
     active.version='';
     if(active.slice)stories.bar(active);
-    $('compare').value=scope;
     Diff.reset();
-    waiting('Opening diff…','Reading comparison');
+    showScope(active);
+    if(browsing||wasFiles)route(false,current.parent);
     details(active);
   }
+  $('allFiles').onclick=()=>changeScope('files');
+  $('changesView').onclick=()=>changeScope(active.comparison||'saved');
   $('compare').onchange=()=>changeScope($('compare').value);
 
   // A notification wakes the open diff between ticks. The ordinary refresh
@@ -641,6 +674,7 @@
   // the last selection without queuing full Git diffs for every stop.
   let readingSelection=false;
   async function details(row,force=false){
+    if(row.scope==='files')return files.refresh(force);
     const queued=row.slice||row.graph||row.commit||sequence.length;
     const immutable=row.commit||row.graph&&row.tip;
     const paused=()=>hasModal()&&!immutable;

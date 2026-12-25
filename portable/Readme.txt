@@ -1,4 +1,4 @@
-PeekCub   /   A local Git diff viewer for Windows
+PeekCub   /   A local Git project viewer for Windows
 
 Extract this ZIP into a folder you plan to keep. Double-click PeekCub.pyzw
 to open the app. Windows may show the name as just PeekCub.
@@ -66,6 +66,17 @@ Browse commits
   Drag the divider under the graph or use its up and down arrows to move
   it one row at a time. Double-click the grip to reset. With the divider
   focused, Up and Down adjust the height and Enter resets it.
+
+Follow a live project
+  Open a live Story slice or worktree. Changes shows the diff. All files
+  shows the saved project, including unchanged files and new files Git
+  does not ignore. Both views refresh on save, even before the first
+  commit. Switch back to Changes to resume your review.
+
+  Press / to filter paths. Large files open in pages. Find and line
+  numbers apply to the current page. Linked files, nested repositories
+  and deleted paths stay out of All files. In Changes, use Hide deleted
+  and Hide tests to narrow the list without changing the review totals.
 
 Review a change
   Select a worktree. The full file is scrollable, including unchanged lines.

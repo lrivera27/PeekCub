@@ -140,7 +140,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
 .worktreeEntry .tool{width:calc(100% - 12px);font-size:13px;font-weight:540;justify-content:flex-start;padding:0 10px;gap:8px}
 .worktreeEntry .tool i{color:var(--accent)}
 .worktreeEntry .tool:hover{background:var(--deep);color:var(--sel-ink)}
-.addToStory{grid-area:1/2/3/3;align-self:center}
+.treeActions{grid-area:1/2/3/3;align-self:center;display:flex;flex-direction:column;gap:2px;padding-block:5px}
 .watchRow:hover,.watchRow:focus-visible{background:var(--hover);outline-offset:-2px}
 .watchRow:hover .treeBranch,.watchRow:hover>i{color:var(--accent)}
 .watchRow>i{color:var(--dim)}
@@ -244,7 +244,8 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
  .sort select{width:100%}
  .worktreeEntry{grid-template-columns:minmax(0,1fr);padding-bottom:8px}
  .worktreeEntry .tool{width:calc(100% - 20px);margin:0 10px;min-height:37px;justify-content:center;font-size:13px;background:var(--field)}
- .worktreeEntry .addToStory{grid-area:3/1}
+ .treeActions{grid-area:3/1;flex-direction:row;gap:8px;padding:0 10px}
+ .treeActions .tool{flex:1;width:auto;margin:0}
  .worktreeEntry .watchRow,.worktreeEntry:has(.treeCommit[hidden]) .watchRow{grid-area:1/1;grid-template-columns:minmax(0,1fr) 12px;gap:7px;padding:14px 14px 9px}
  .watchIcon{display:none}
  .watchRow>i{grid-column:2;grid-row:1/3}
