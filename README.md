@@ -88,7 +88,7 @@ Choose **Add to story** beside a commit to pin that exact revision, including a 
 | **Pin commit** | One change is ready for review | The selected local commit compared with its first parent. A first commit starts from the empty tree. |
 | **Choose a different base** | One slice covers several commits | A comparison starting from the local revision you choose. A live base must be an ancestor of the current checkout. |
 
-For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. Use **Base to index** and **Unstaged** to inspect the two steps in a live slice. Return to **All changes** to mark the slice reviewed. **Slice reviewed** records progress across restarts and clears when the live comparison changes, including a restage or a change to binary content. **Viewed** applies to one file during this session.
+For a stack, pin each finished step in order and keep the unfinished step live. Use the arrows or **Shift+Left / Shift+Right** to step through one story. The selector jumps to any slice in any story. Use **Base to index** and **Unstaged** to inspect the two steps in a live slice. Return to **All changes** to mark the slice reviewed. **Slice reviewed** records progress across restarts and clears when the live comparison changes, including a restage or a change to binary content.
 
 Click a commit hash in **Stories** or in an open slice to change the comparison. Choose a recent commit or **Other local revision…** to enter a hash, branch, tag or revision such as `HEAD~1`. For a live slice, change the starting commit. For a pinned slice, change either end or choose **First parent of ending commit** to review one commit. **Save** updates the same slice and clears its reviewed mark if the comparison changed.
 
@@ -154,21 +154,25 @@ Stories are local to your user account and span sessions and repositories, inclu
 
 ## Update PeekCub
 
-Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes while the app is running. A temporary bare Git directory keeps this separate from your checkouts. Select **Update available** to see the commit and a link to the changes. **Update and restart** installs the displayed revision and reopens the viewer. If a newer commit appears in the meantime, choose **Check now** to review it first.
+Open **Updates** in the toolbar or **Menu → PeekCub updates**, then choose **Check now**. The toolbar shows **Update available** when there’s a newer version. **Update and restart** installs the displayed revision and reopens the viewer. If a newer commit appears in the meantime, choose **Check now** to review it first.
+
+Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes. A temporary bare Git directory keeps this separate from your checkouts. You can turn off automatic checks in the dialog and still check manually. A check never installs code.
 
 - A portable update builds a replacement archive from the verified Git revision, then swaps it into the same folder. Keep the app in a writable location.
 - When you run from source, only PeekCub’s own clean, primary `main` checkout can advance. Local edits, another branch or a Git operation in progress stop the update. Linked development worktrees stay untouched.
 - The app keeps settings and Stories. Sessions started with a fixed port or `--no-browser` offer **Update** and need a manual restart.
 
-Automatic checks never install code. Choose **Menu → PeekCub updates** to change the automatic check setting or use **Check now** even with automatic checks turned off.
+If a portable app shows **Unknown version**, **Check now** compares it locally with recent official builds. An exact match lets PeekCub check for a newer revision. A modified or unidentified copy stays untouched. If an older app has no Updates option at all, close it and replace `PeekCub.pyzw` once with the current Windows build. Your Stories and settings live separately.
 
-For a fully offline session, add `--no-update-check` when launching. You can also turn off automatic checks in the update dialog. The viewer keeps working if GitHub is blocked.
+For a fully offline session, add `--no-update-check` when launching. The Updates dialog explains how to re-enable checks. The viewer keeps working if GitHub is blocked.
 
 ## Build the portable Windows app
 
 ```sh
 python -I -S -B scripts/build_app.py --windows dist
 ```
+
+Build from the official Git checkout to include its revision and enable automatic checks. If Git metadata is missing, the builder reports that the app needs a manual version check.
 
 The ZIP contains the windowed archive and its guide. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
 

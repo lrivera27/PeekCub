@@ -1,5 +1,6 @@
 """Install a user-selected official PeekCub revision. Never use the project being reviewed."""
 from hashlib import sha256
+from io import BytesIO
 import os
 from pathlib import Path
 import re
@@ -8,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 from threading import Timer
+import time
 from zipfile import BadZipFile, ZipFile
+import zlib
 
 from app_updates import InstallError, WINDOW, _command, _environment, _fetch, _local, source_build
 from build_app import package
@@ -148,6 +151,48 @@ class UpdateTarget:
                 self.identity = _archive_id(self.entry)
             except (OSError, ValueError, InstallError, ReviewError):
                 pass
+
+    def identify(self, directory, latest, cancelled):
+        """Match an unstamped portable build against recent snapshots of verified main."""
+        if (self.kind != "archive" or not self.identity or cancelled.is_set()
+                or not re.fullmatch("[0-9a-f]{40}", latest)):
+            return None
+        try:
+            local_directory(self.entry.parent)
+            if _archive_id(self.entry) != self.identity:
+                return None
+            with ZipFile(self.entry) as app:
+                names = set(app.namelist())
+                marker = "_peekcub_version.py"
+                if (len(names) != len(app.infolist()) or any(i.orig_filename != i.filename for i in app.infolist())
+                        or sum(i.file_size for i in app.infolist()) > 16 * 1024 * 1024
+                        or app.read(marker) != b"BUILD = None\n"):
+                    return None
+                files = {name: app.read(name) for name in names if name != marker}
+
+            # Work newest first so a build identical to the tip is already current.
+            deadline = time.monotonic() + 5
+            history = _local(directory, "rev-list", "--first-parent", "--max-count=32", latest)
+            for revision in history.splitlines():
+                if cancelled.is_set() or time.monotonic() >= deadline:
+                    break
+                candidate = BytesIO()
+                try:
+                    _candidate(directory, revision, candidate)
+                except InstallError:
+                    continue  # Older commits can predate the current package format.
+                with ZipFile(candidate) as expected:
+                    if names != set(expected.namelist()) or any(
+                            expected.read(name) != data for name, data in files.items()):
+                        continue
+                local_directory(self.entry.parent)
+                if not cancelled.is_set() and _archive_id(self.entry) == self.identity:
+                    return revision
+                break
+        except (OSError, ValueError, ReviewError, InstallError, BadZipFile, KeyError,
+                EOFError, zlib.error, RuntimeError, subprocess.SubprocessError):
+            pass
+        return None
 
     def apply(self, current, latest, cancelled):
         _require(current != latest and all(re.fullmatch("[0-9a-f]{40}", oid) for oid in (current, latest)),

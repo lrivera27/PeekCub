@@ -37,7 +37,7 @@
       <button class="tool" id="nextResult" aria-label="Next result" title="Next result (Shift+↓)"><i data-icon="down"></i></button>
     </div>
     <span id="status" role="status" data-state="checking">Connecting</span>
-    <button id="updateBtn" class="tool" aria-label="PeekCub updates" aria-haspopup="dialog" title="PeekCub updates" hidden><i data-icon="update"></i><span>Update available</span></button>
+    <button id="updateBtn" class="tool" aria-label="PeekCub updates" aria-haspopup="dialog" title="PeekCub updates" hidden><i data-icon="update"></i><span>Updates</span></button>
     <button id="refresh" class="tool" aria-label="Refresh" title="Refresh (R)"><i data-icon="refresh"></i></button>
     <div class="menuAnchor">
       <button id="menuButton" type="button" aria-label="PeekCub menu" aria-controls="appMenu" aria-expanded="false" aria-haspopup="menu" title="PeekCub menu"><i data-icon="menu"></i><span>Menu</span></button>
@@ -48,7 +48,6 @@
         <button id="menuFind" role="menuitem" tabindex="-1" hidden><i data-icon="search"></i>Find in file<kbd>Ctrl F</kbd></button>
         <button id="menuJump" role="menuitem" tabindex="-1" hidden><i data-icon="jump"></i>Go to line…<kbd>Ctrl G</kbd></button>
         <button id="menuCopy" role="menuitem" tabindex="-1" hidden><i data-icon="copy"></i>Copy relative path</button>
-        <button id="menuNext" role="menuitem" tabindex="-1" hidden><i data-icon="right"></i>Next unviewed file</button>
         <hr id="menuDivider" hidden>
         <button id="theme" role="menuitem" tabindex="-1"><i data-icon="sun"></i><span>Use light theme</span></button>
         <button id="aboutBtn" role="menuitem" tabindex="-1" aria-haspopup="dialog"><i data-icon="keys"></i>Keyboard shortcuts<kbd>?</kbd></button>
@@ -192,10 +191,6 @@
       </div>
       <div id="changedFiles" role="tree" aria-label="Changed files"></div>
       <div class="noFiles" id="noFiles" hidden><span role="status" id="noFilesReason"></span><button id="clearFiles">Clear filter</button></div>
-      <div id="progress">
-        <div><span id="viewCount" role="status"></span><button id="nextUnread">Next unviewed <i data-icon="right"></i></button></div>
-        <progress id="viewProgress" max="1" value="0" aria-label="Files reviewed"></progress>
-      </div>
     </aside>
     <div id="resizeFiles" role="separator" aria-label="Resize changed files" aria-orientation="vertical" tabindex="0" aria-valuemin="196" aria-valuemax="520" aria-valuenow="294"></div>
     <section id="fileContent" aria-label="Full file diff">
@@ -209,7 +204,6 @@
           <div class="fileTitle"><button id="fileName" type="button" title="Reveal current file"></button><button class="tool" id="copyPath" aria-label="Copy relative path" title="Copy relative path"><i data-icon="copy"></i></button></div>
           <span id="fileStats" class="numstat"></span>
           <div class="rightTools">
-            <button id="viewFlag" class="smallButton" title="Mark this file viewed (V)" aria-pressed="false"><i data-icon="check"></i><span>Viewed</span></button>
             <div class="diffStyle" role="group" aria-label="Layout">
               <button id="oneSide" aria-pressed="true" title="Inline diff"><i data-icon="inline"></i>Inline</button>
               <button id="sideBySide" aria-pressed="false" title="Side by side"><i data-icon="split"></i>Split</button>
@@ -346,7 +340,6 @@
       <h3>Review files</h3>
       <div><span>Previous / next file</span><kbd>←</kbd><kbd>→</kbd></div>
       <div><span>Previous / next change</span><kbd>↑</kbd><kbd>↓</kbd></div>
-      <div><span>Mark viewed or unviewed</span><kbd>V</kbd></div>
       <div><span>Switch inline / split</span><kbd>S</kbd></div>
       <div><span>Wrap long lines</span><kbd>W</kbd></div>
     </section>

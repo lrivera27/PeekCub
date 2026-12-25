@@ -164,8 +164,10 @@ def main():
             build = None if args.no_update_check else installed_build()
             if args.resume_window and (not sys.stdout or not build or build[0] != args.resume_window):
                 return 1
-            if build:
-                entry = getattr(__loader__, "archive", None) or __file__
+            archive = getattr(__loader__, "archive", None)
+            server.offline = args.no_update_check
+            if build or (archive and not server.offline):
+                entry = archive or __file__
                 target = UpdateTarget(entry, restart=not (args.port or args.no_browser), roots=roots if args.repos else ())
                 server.updates = AppUpdates(build, server.preferences.values.get("updates") != "off", target)
             if os.name == "nt" and find_spec("_tkinter") and find_spec("tkinter"):

@@ -53,20 +53,10 @@
 .statusGlyph{display:inline-grid;place-items:center;flex:none;width:18px;height:18px;border-radius:5px;color:var(--gold);font:600 11px var(--mono);background:color-mix(in srgb,var(--gold) 11%,transparent)}
 .fileItem[data-kind=A] .statusGlyph{color:var(--plus);background:color-mix(in srgb,var(--plus) 12%,transparent)}
 .fileItem[data-kind=D] .statusGlyph{color:var(--minus);background:color-mix(in srgb,var(--minus) 12%,transparent)}
-.fileItem.viewed .statusGlyph{background:var(--deep);color:var(--accent);font-size:13px}
-.fileItem.viewed:not([aria-current=true]) .baseName{color:var(--muted)}
 .fileItem .numstat{margin-left:auto;font-size:11.5px;gap:6px}
 .fileDir{color:var(--muted);font-size:11.5px;margin-left:5px}
 .noFiles{flex:1;text-align:center;color:var(--muted);margin-block:24px;font-size:13px;overflow:auto}
 .noFiles button{display:block;margin:6px auto;color:var(--accent);padding:6px 10px}
-#progress{border-top:1px solid var(--line);padding:13px 14px 14px;background:var(--top)}
-#progress>div{font-size:12px;gap:6px;color:var(--muted);justify-content:space-between;flex-wrap:wrap}
-#nextUnread{color:var(--accent);gap:4px;font-size:12.5px;min-height:26px}
-#nextUnread i svg{width:13px;height:13px}
-#viewProgress{margin-top:10px;display:block;border:0;border-radius:4px;overflow:hidden;width:100%;height:4px;appearance:none;background:var(--track);color:var(--accent)}
-#viewProgress::-webkit-progress-bar{background:var(--track)}
-#viewProgress::-webkit-progress-value{background:var(--accent);border-radius:4px;transition:width 150ms}
-#viewProgress::-moz-progress-bar{background:var(--accent)}
 #fileContent{background:var(--code-bg);container-type:inline-size;position:relative}
 #readerControls{flex:none}
 #fileBar,#diffTools,#diffStatus,#sideNames{flex:none;min-width:0;padding-inline:14px}
@@ -229,7 +219,7 @@ dialog::backdrop{background:#060c14a3}
  #ending{display:none}
 }
 @container (max-width:660px){
- #fileStats,.fileKind,#copyPath,.smallButton span,#wrapLines span{display:none}
+ #fileStats,.fileKind,#copyPath,#wrapLines span{display:none}
  .diffStyle button{padding-inline:6px}
  .changeButtons{padding-left:5px;gap:0}
  #meta{gap:4px}
@@ -242,11 +232,6 @@ dialog::backdrop{background:#060c14a3}
  .reader:not(.unified) .gutter,.gutter:has(>span:only-of-type){width:54px}
 }
 @container (max-width:520px){
- #fileBar{flex-wrap:wrap;row-gap:0;padding-block:6px}
- .fileTitle{min-width:calc(100% - 100px)}
- .rightTools{width:100%;justify-content:flex-end}
- .rightTools #viewFlag{margin-right:auto;gap:5px}
- #viewFlag span{display:inline}
  #meta span:not(.fileKind),#meta i[data-icon=arrow],#filePosition{display:none}
  #meta code{max-width:6ch}
  #fileRange{flex:none}
@@ -272,12 +257,14 @@ dialog::backdrop{background:#060c14a3}
   .changeButtons{padding-left:0;border-left:0}
   #diffTools{padding-inline:5px;gap:2px}
   .changeButtons .tool{width:26px}
-  #hunkPosition{max-width:108px;overflow:hidden;text-overflow:ellipsis}
 }
 /* Keep both editable revisions visible. Split view already puts them above each pane. */
 @container(max-width:660px){
   #readerControls.editableRange #meta code{max-width:none;overflow:visible}
   #meta .storyCommit{min-height:28px}
+  #hunkPosition{max-width:120px;overflow:hidden;text-overflow:ellipsis}
+}
+@container(max-width:760px){
   #diffTools:has(#deletedFilter:not([hidden])){
     display:grid;grid-template-columns:1fr auto auto;row-gap:0;
     grid-template-areas:"range jump jump" "wrap tests deleted";
@@ -289,34 +276,31 @@ dialog::backdrop{background:#060c14a3}
   }
 }
 @container(max-width:520px){
-  #readerControls.editableRange:not(.paired){
-    display:grid;grid-template-columns:auto minmax(32px,1fr) auto auto 32px;
-    grid-template-areas:"step file file file find" "view wrap tests mode mode" "range range jump jump jump";
+  #diff:not([data-files]) #readerControls:has(#fileBar:not([hidden])){
+    display:grid;grid-template-columns:32px auto minmax(0,1fr) auto auto 32px;
+    grid-template-areas:"step step file file file find" "wrap tests tests deleted mode mode" "range range range jump jump jump";
     align-items:center;gap:4px 6px;padding:5px 9px;border-bottom:1px solid var(--line);background:var(--panel);
     #fileBar,.rightTools,#diffTools{display:contents}
     .fileActions{grid-area:step}
-    .fileTitle{grid-area:file;min-width:0}
+    .fileTitle{grid-area:file}
     #findBtn{grid-area:find}
-    #viewFlag{grid-area:view}
     #wrapLines{grid-area:wrap;justify-self:start}
     #testFilter{grid-area:tests;justify-self:end}
-    &:has(#deletedFilter:not([hidden])){
-      grid-template-areas:"step file file file find" "view wrap wrap mode mode" "tests tests deleted deleted deleted" "range range jump jump jump";
-      #deletedFilter{justify-self:start}
-    }
+    #deletedFilter{grid-area:deleted}
     .diffStyle{grid-area:mode;justify-self:end}
     #meta{grid-area:range;display:flex;color:var(--sub);font-size:12px}
-    #meta span:not(.fileKind),#meta i[data-icon=arrow]{display:flex}
+    &.editableRange:not(.paired) :is(#meta span:not(.fileKind),#meta i[data-icon=arrow]){display:flex}
     #meta i[data-icon=commit]{display:none}
     .changeButtons{grid-area:jump;justify-self:end;border:0;padding:0}
   }
 }
 @container(max-width:385px){
-  #readerControls.editableRange:not(.paired){gap:4px;padding-inline:5px}
+  #diff:not([data-files]) #readerControls:has(#fileBar:not([hidden])){gap:4px;padding-inline:5px}
+  #testFilter,#deletedFilter{gap:5px}
   #meta .storyCommit{max-width:8ch;overflow:hidden;font-size:11.5px;white-space:nowrap}
 }
 @media(prefers-reduced-motion:no-preference){
-  #viewFlag[aria-pressed=true] i,#reviewSlice[aria-pressed=true] i{animation:checked .16s ease-out}
+  #reviewSlice[aria-pressed=true] i{animation:checked .16s ease-out}
   @keyframes checked{from{transform:scale(.75)}65%{transform:scale(1.15)}}
 }
 @media(max-width:900px) and (prefers-reduced-motion:no-preference){

@@ -97,7 +97,7 @@ Review a change
 
   In the diff, use the arrow keys to switch files (left/right) or changes (up/down).
   Press Ctrl+F to find text or Ctrl+G to go to a line. S toggles split view,
-  W wraps lines, V marks a file viewed, R refreshes, and ? shows shortcuts.
+  W wraps lines, R refreshes, and ? shows shortcuts.
 
 Follow a story
   To follow an agent, ask it to use PeekCub for the task. Open the Story
@@ -164,15 +164,17 @@ Optional terminal commands
   Keep that address private. Use only launch methods permitted on your PC.
 
 Update PeekCub
-  Official builds check github.com/lrivera27/PeekCub on launch and every
-  10 minutes while PeekCub is running. The check uses git fetch for main in
-  a separate temporary directory. The Update available pill opens a summary
-  and a link to the changes. Choose Update and restart to install that
-  version and reopen the viewer. Use a writable folder for PeekCub.pyzw.
+  Open Updates in the toolbar or Menu > PeekCub updates. Choose Check now
+  to check manually. Official builds also check github.com/lrivera27/PeekCub
+  on launch and every 10 minutes using a separate temporary Git directory.
+  When Update available appears, open it and choose Update and restart to
+  install the displayed version. Use a writable folder for PeekCub.pyzw.
   Stories and preferences stay in place. A check never installs an update.
   With --no-browser or a fixed port, click Update, then restart manually.
-  Use --no-update-check to start offline. Menu > PeekCub updates lets you
-  turn off automatic checks or check once on demand.
+  If the app says Unknown version, Check now looks for an exact match
+  among recent official builds. If an older copy has no Updates option,
+  close it and replace PeekCub.pyzw once with the current Windows build.
+  Use --no-update-check to disable all network checks for the session.
 
 What stays local
   The viewer listens on 127.0.0.1. It never stages, commits, fetches in,
@@ -183,8 +185,8 @@ What stays local
   update preference are saved in %LOCALAPPDATA%\PeekCub\preferences.json.
   Stories span sessions and repositories. Names, checkout paths, commit
   IDs, order and review fingerprints stay in %LOCALAPPDATA%\PeekCub\stories.sqlite3.
-  No file contents or patches are saved. File positions, individual file
-  viewed marks and folders opened from the picker last for the session.
+  No file contents or patches are saved. File positions and folders
+  opened from the picker last for the session.
 
 Review coverage
   Use a complete local checkout with a commit. Network drives, redirected

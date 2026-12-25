@@ -52,6 +52,54 @@ class InstallTests(DashboardCase):
                            cwd=directory, env=env, check=True, timeout=12)
         return self.latest
 
+    def official_history(self):
+        directory = self.home / "official.git"
+        directory.mkdir()
+        self.download(directory, "main", self.cancel, full=True)
+        return directory
+
+    def test_identify_matches_only_the_complete_portable_build_without_writing(self):
+        directory = self.official_history()
+        for revision, suffix in ((self.original, ".pyzw"), (self.latest, ".pyz")):
+            with self.subTest(revision=revision):
+                snapshot = self.home / "source.zip"
+                self.git("archive", "--format=zip", "--output=" + str(snapshot), revision)
+                path = self.app.with_suffix(suffix)
+                with ZipFile(snapshot) as source:
+                    package(path, source.read, None)
+                before = path.read_bytes()
+                self.assertEqual(UpdateTarget(path).identify(directory, self.latest, self.cancel), revision)
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_identify_rejects_edits_to_any_part_of_the_package(self):
+        directory = self.official_history()
+        package(self.app, lambda name: (self.repo / name).read_bytes(), None)
+        with ZipFile(self.app) as source:
+            files = {name: source.read(name) for name in source.namelist()}
+        for changed in ("viewer.html", "__main__.py", "viewer.py", "peekcub/SKILL.md",
+                        "_peekcub_version.py", "extra.py"):
+            with self.subTest(changed=changed):
+                with ZipFile(self.app, "w") as edited:
+                    for name, data in {**files, changed: files.get(changed, b"") + b" "}.items():
+                        edited.writestr(name, data)
+                self.assertIsNone(UpdateTarget(self.app).identify(directory, self.latest, self.cancel))
+
+    def test_identify_skips_stamped_changed_unsupported_and_cancelled_targets(self):
+        stamped = UpdateTarget(self.app)
+        unsupported = self.app.with_suffix(".zip")
+        package(unsupported, lambda name: (self.repo / name).read_bytes(), None)
+        with patch("install_update._local") as probe:
+            self.assertIsNone(stamped.identify(self.home, self.latest, self.cancel))
+            self.assertIsNone(UpdateTarget(unsupported).identify(self.home, self.latest, self.cancel))
+            self.app.write_bytes(unsupported.read_bytes())
+            self.assertIsNone(stamped.identify(self.home, self.latest, self.cancel))
+            self.app.write_bytes(b"not a Python archive")
+            self.assertIsNone(UpdateTarget(self.app).identify(self.home, self.latest, self.cancel))
+            self.app.write_bytes(unsupported.read_bytes())
+            self.cancel.set()
+            self.assertIsNone(UpdateTarget(self.app).identify(self.home, self.latest, self.cancel))
+            probe.assert_not_called()
+
     def test_portable_replaces_only_requested_archive_and_preserves_data(self):
         (self.home / "preferences.json").write_bytes(b"preferences")
         (self.home / "stories.sqlite3").write_bytes(b"stories")
@@ -221,6 +269,17 @@ class InstallTests(DashboardCase):
             target.apply.assert_called_once_with(self.original, self.latest, updates.cancelled)
 
     def test_browser_click_installs_restarts_and_returns_to_story(self):
+        self.check_browser_update(unstamped=False)
+
+    def test_unstamped_app_can_be_identified_and_updated_from_all_files(self):
+        snapshot = self.home / "source.zip"
+        self.git("archive", "--format=zip", "--output=" + str(snapshot), self.original)
+        with ZipFile(snapshot) as source:
+            package(self.app, source.read, None)
+        self.file("draft.txt", "saved before restart\n")
+        self.check_browser_update(unstamped=True)
+
+    def check_browser_update(self, *, unstamped):
         expect, sync_playwright, binary = self.browser_tools()
         from live_git import Checkout
         target = UpdateTarget(self.app, restart=True, roots=[self.repo])
@@ -236,14 +295,20 @@ class InstallTests(DashboardCase):
 
         with patch("install_update.subprocess.Popen", side_effect=capture), \
                 patch.dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home)), \
+                patch("app_updates._fetch", side_effect=self.download) as identify, \
                 patch("install_update._fetch", side_effect=self.download), \
                 running(Dashboard(roots=[self.repo], preferences=prefs)) as app, sync_playwright() as pw:
             app.preferences.update("updates", "off")
             app.preferences.update("theme", "light")
             app.preferences.update("landing", "stories")
-            app.stories.add(Checkout.locate(self.repo), title="Open story", commit="HEAD")
-            app.updates = AppUpdates((self.original, "main"), enabled=False, target=target)
-            app.updates.result = dict(state="available", latest=self.latest, subject="Update PeekCub window")
+            app.stories.add(Checkout.locate(self.repo), title="Open story", commit=None if unstamped else "HEAD")
+            if unstamped:
+                app.updates = AppUpdates(None, target=target)
+                self.assertEqual(fetch(app, "updates/on", "POST")[0], 409)
+                self.assertFalse(app.updates.status()["enabled"])
+            else:
+                app.updates = AppUpdates((self.original, "main"), enabled=False, target=target)
+                app.updates.result = dict(state="available", latest=self.latest, subject="Update PeekCub window")
             browser = pw.chromium.launch(executable_path=binary)
             try:
                 page = browser.new_page(viewport=dict(width=1200, height=820))
@@ -254,12 +319,28 @@ class InstallTests(DashboardCase):
                 find = page.locator
                 find(".sliceOpen").click()
                 expect(find(".reader")).to_be_visible()
-                find("#updateBtn").click()
+                if unstamped:
+                    find("#allFiles").click()
+                    expect(find(".reader")).to_contain_text("saved before restart")
+                    find("#menuButton").click()
+                    find("#menuUpdate").click()
+                    expect(find("#buildId")).to_contain_text("Unknown version")
+                    expect(find("#autoUpdate")).to_be_hidden()
+                    expect(find("#installUpdate")).to_be_hidden()
+                    identify.assert_not_called()
+                    find("#checkUpdate").click()
+                    expect(find("#buildId")).to_contain_text(self.original[:8])
+                    identify.assert_called_once()
+                else:
+                    find("#updateBtn").click()
                 expect(find("#installUpdate")).to_have_text("Update and restart")
+                expect(find("#installUpdate")).to_be_visible()
                 find("#installUpdate").click()
                 expect(find("html")).to_have_attribute("data-release", "new", timeout=25000)
                 expect(find("#readingStory")).to_have_text("Open story")
                 expect(find(".reader")).to_be_visible()
+                if unstamped:
+                    expect(find("#allFiles")).to_have_attribute("aria-pressed", "true")
                 expect(find("html")).to_have_attribute("data-theme", "light")
                 self.assertNotIn("#", page.url)
                 find("#menuButton").click()

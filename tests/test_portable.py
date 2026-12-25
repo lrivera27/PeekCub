@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import http.client
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -106,6 +107,41 @@ class Portable(DashboardCase):
                                     cwd=folder, capture_output=True, timeout=10, encoding="utf8")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(app).replace("'", "''") + "' story watch", result.stdout)
+
+    def test_build_without_git_reports_manual_checks_and_serves_the_updater(self):
+        source = self.home.parent / "download"
+        root = Path(__file__).resolve().parents[1]
+        for name in ("scripts", "assets", "peekcub", "portable"):
+            shutil.copytree(root / name, source / name, ignore=shutil.ignore_patterns("__pycache__"))
+        python = [sys.executable, "-I", "-S", "-B"]
+        result = subprocess.run([*python, "scripts/build_app.py", "--windows", "dist"], cwd=source,
+                                check=True, capture_output=True, timeout=15)
+        self.assertIn(b"Updates > Check now", result.stderr)
+        env = dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home))
+        args = [*python, "dist/PeekCub.pyzw", "--no-browser", str(self.repo)]
+        with subprocess.Popen(args, cwd=source, env=env, stdout=subprocess.PIPE, text=True) as process:
+            try:
+                self.assertIn("Private local session", process.stdout.readline())
+                origin, token = process.stdout.readline().strip().split("/#")
+                headers = {"Origin": origin, "Authorization": "Bearer " + token}
+                conn = http.client.HTTPConnection(origin.removeprefix("http://"), timeout=5)
+                try:
+                    conn.request("GET", "/api/preferences", headers=headers)
+                    with conn.getresponse() as response:
+                        status = json.loads(response.read())["appUpdate"]
+                    self.assertTrue(status["manualOnly"])
+                    self.assertIsNone(status["version"])
+                    self.assertEqual(status["target"], "archive")
+                    self.assertFalse(status["enabled"])
+                    conn.request("POST", "/api/stop", headers=headers)
+                    with conn.getresponse() as response:
+                        self.assertEqual(response.status, 200)
+                    self.assertEqual(process.wait(timeout=5), 0)
+                finally:
+                    conn.close()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
 
     def test_same_file_edit_keeps_base_and_other_files(self):
         server = self.dashboard()
@@ -592,13 +628,14 @@ class Portable(DashboardCase):
                 query.fill("middle")
                 expect(right.locator(".activeHit")).to_have_text("middle")
                 page.keyboard.press("Escape")
-                page.locator("#viewFlag").click()
-                self.file("util.py", "print(12345)\n")
-                expect(page.locator('#viewFlag')).to_have_attribute("aria-pressed", "true")
+                original = right.element_handle()
+                self.file("util.py", "print(12345)\nprint(67890)\n")
+                expect(page.locator('.fileItem[aria-label="util.py"] .added')).to_have_text("+2", timeout=8000)
+                self.assertTrue(original.evaluate("e=>e.isConnected"))
                 lines[8000] = "    int revised = 9000;"
                 self.file(path, "\n".join(lines)+"\n")
                 expect(page.locator("#diffPanes")).to_contain_text("revised = 9000;", timeout=8000)
-                expect(page.locator("#viewFlag")).to_have_attribute("aria-pressed", "false")
+                expect(page.locator("#fileName")).to_have_text(path)
                 self.assertLess(page.locator(".sourceLine").count(), 180)
                 page.locator("#menuButton").click()
                 page.locator("#theme").click()
