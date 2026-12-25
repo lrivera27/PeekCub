@@ -80,8 +80,9 @@ Follow a live project
 
 Review a change
   Select a worktree. The full file is scrollable, including unchanged lines.
-  Drag the bar at the right edge to scroll both panes together. Click a
-  colored marker to jump to that change.
+  In Split, drag either bottom scrollbar to move both panes horizontally.
+  Drag the bar on the right to scroll vertically. Click a colored marker
+  to jump to that change.
   All changes lists changes to saved files and the index. A file that
   matches HEAD on disk but differs in the index is labeled Staged. When
   both versions differ, choose Staged to compare HEAD to the index or

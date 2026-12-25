@@ -1,4 +1,4 @@
-"""Exercise continuous scrolling with the diff overview thumb held down."""
+"""Exercise the bottom scrollbars and the draggable diff overview."""
 from contextlib import ExitStack
 
 from test_dashboard import DashboardCase
@@ -16,6 +16,8 @@ class ScrollDragTests(DashboardCase):
         self.commit("Numbered rows")
         # Keep the two changes far from the intermediate drag positions.
         rows[0], rows[-1] = "Changed first\n", "Changed last\n"
+        # Only After has a line wide enough for a horizontal scrollbar.
+        rows[1] = "Long row " + "abcdefghij " * 30 + "far end\n"
         self.file("rows.txt", "".join(rows))
         app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
         app.preferences.values["landing"] = "stories"
@@ -32,6 +34,29 @@ class ScrollDragTests(DashboardCase):
         self.page.locator(".sliceOpen").click()
         self.panes = self.page.locator(".reader")
         self.expect(self.panes.last.get_by_text("Changed first", exact=True)).to_be_in_viewport()
+
+    def test_either_bottom_scrollbar_moves_both_panes_and_keeps_the_column_between_rows(self):
+        page, panes = self.page, self.panes
+        page.locator("#sideBySide").click()
+        self.expect(panes).to_have_count(2)
+        for pane, left in [(panes.last, 720), (panes.first, 260)]:
+            pane.evaluate("(r, x) => r.scrollLeft = x", left)
+            page.wait_for_function("""x => [...document.querySelectorAll('.reader')]
+                .every(r => Math.abs(r.scrollLeft - x) < 1)""", arg=left)
+        # Replace the mounted window with short lines on both sides.
+        panes.first.evaluate("r => r.scrollTop = 8000")
+        self.expect(panes.last.get_by_text("Long row", exact=False)).to_have_count(0)
+        self.assertEqual(panes.evaluate_all("vs => vs.map(r => [r.scrollTop, r.scrollLeft])"),
+                         [[8000, 260], [8000, 260]])
+        page.locator("#findBtn").click()
+        page.locator("#findQuery").fill("far end")
+        self.expect(panes.last.locator(".activeHit")).to_be_in_viewport()
+        before, after = panes.evaluate_all("vs => vs.map(r => r.scrollLeft)")
+        self.assertGreater(after, 720)
+        self.assertAlmostEqual(before, after, delta=1)
+        page.keyboard.press("Escape")
+        page.locator("#wrapLines").click()
+        self.assertEqual(panes.evaluate_all("vs => vs.map(r => r.scrollWidth - r.clientWidth)"), [0, 0])
 
     def test_overview_drag_paints_both_panes_before_release_without_snapping_to_a_change(self):
         page, panes = self.page, self.panes
