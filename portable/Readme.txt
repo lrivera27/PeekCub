@@ -86,8 +86,10 @@ Review a change
   All changes lists changes to saved files and the index. A file that
   matches HEAD on disk but differs in the index is labeled Staged. When
   both versions differ, choose Staged to compare HEAD to the index or
-  Unstaged to compare the index to saved files. New files that Git does
-  not ignore appear in All changes and Unstaged.
+  Unstaged to compare the index to saved files. All changes and Unstaged
+  skip untracked files under bin/ and obj/ at any depth, even without a
+  .gitignore. All files still lists them if Git allows them. Tracked and
+  staged changes remain visible.
   Large files and patches open in pages. Enter a page number and press
   Enter to jump. Binary and non-UTF-8 files show bytes before and after.
   Next difference jumps to the next page containing a changed byte.

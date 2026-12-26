@@ -175,7 +175,7 @@ def untracked_paths(repo, guard):
         excludes = tuple(exclusion(name) for name in sorted(blocked))
         require(sum(len(arg) + 1 for arg in excludes) <= MAX_EXCLUDE_LENGTH,
                 "Too many unsafe directories to check untracked files.")
-        repo.untracked_args = (*repo.untracked_args, *excludes)
+        repo.untracked_args = (*LiveRepo.all_untracked_args, *excludes)
         return repo.untracked()
     except (OSError, ReviewError, UnicodeError):
         return None
@@ -307,7 +307,7 @@ def reusable(repo, catalog, stamp, known, file_id, changes):
     try:
         check_ignore(repo.common / "info" / "exclude")
         repo.guard_selection([name])
-        repo.untracked_args = (*LiveRepo.untracked_args, "--", name)
+        repo.untracked_args = (*LiveRepo.all_untracked_args, "--", name)
         return repo.untracked() == [name]
     except (OSError, ReviewError, UnicodeError):
         return False

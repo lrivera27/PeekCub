@@ -60,7 +60,9 @@ In **Split**, drag either bottom scrollbar to move **Before** and **After** to t
 
 In the file tree, **Home** and **End** reach the first and last visible rows. **Page Up** and **Page Down** move by a screenful. Even for a large review, filtering and keyboard navigation cover the full list while the browser renders only the rows near the viewport and the keyboard focus.
 
-**All changes** lists every path changed on disk or in the index, including new files Git does not ignore. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
+**Changes** skips untracked files under `bin/` and `obj/` at any depth, even without a `.gitignore`. They stay out of live file and line counts. **All files** still lists them if Git allows them. Tracked and staged changes remain visible.
+
+**All changes** combines saved files and the index. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
 
 On Windows, PeekCub listens for saves while a live diff is open. When the same files are still in the review, it can update just the edited files. Changes to the index, branch or file list trigger a full check. Press **R** to request a full check at any time. If notifications are unavailable, the viewer polls Git.
 
@@ -104,7 +106,7 @@ Live slices pause if the branch or checkout changes unexpectedly. A pinned compa
 
 ### Optional commands and `peekcub` skill
 
-To watch a coding session, ask the agent to **use PeekCub** and give the task a name. Before its first edit, it registers the checkout and tells you which slice to open in **Stories**. Open it while it says **Watching**. The first save and later changes appear automatically, including new files Git does not ignore. No staging or commit is needed.
+To watch a coding session, ask the agent to **use PeekCub** and give the task a name. Before its first edit, it registers the checkout and tells you which slice to open in **Stories**. Open it while it says **Watching**. The first save and later changes appear automatically under the same rules as [Changes](#review-changes). No staging or commit is needed.
 
 The Stories tab counts live slices across projects, even with **Hide clean** on. A dot replaces the count on small screens. A registration stays in Stories until you remove it, even after the agent stops. The count includes paused slices.
 

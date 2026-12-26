@@ -109,7 +109,10 @@ def standard_excludes(repo):
 
 
 class LiveRepo(Repository):
-    untracked_args = ("ls-files", "--others", "--exclude-standard", "-z")
+    all_untracked_args = ("ls-files", "--others", "--exclude-standard", "-z")
+    # Changes skips build directories at any depth before counting or reading
+    # untracked files. Git still reports edits to tracked or staged paths.
+    untracked_args = (*all_untracked_args, "--exclude=[Bb][Ii][Nn]/", "--exclude=[Oo][Bb][Jj]/")
 
     def __init__(self, checkout, memo=None):
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
