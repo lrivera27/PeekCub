@@ -32,7 +32,7 @@ def render(read=local_file, recipe=None):
     def bundle(kind):
         return "\n".join(asset(name + "." + kind) for name in recipe[kind])
 
-    logo = "data:image/svg+xml;base64," + base64.b64encode(asset("cub.svg").encode("utf8")).decode()
+    logo = "data:image/png;base64," + base64.b64encode(read("assets/cub.png")).decode()
     html = asset("dashboard.html")
     css, js = bundle("css"), bundle("js")
     digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
