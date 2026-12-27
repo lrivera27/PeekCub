@@ -182,8 +182,6 @@ python -I -S -B scripts/build_app.py --windows dist
 
 Build from the official Git checkout to include its revision and enable automatic checks. If Git metadata is missing, the builder reports that the app needs a manual version check.
 
-The ZIP contains the windowed archive and its guide. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
+The ZIP contains only `PeekCub.pyzw`. To build a standalone console archive instead, run `python -I -S -B scripts/build_app.py PeekCub.pyz`.
 
 See the [portable guide](portable/Readme.txt) for discovery locations, shortcuts, preferences, and how PeekCub handles large changes.
-
-For development, see the [performance benchmarks](benchmarks/README.md) to compare repository discovery, live saves and rendering across checkouts.
