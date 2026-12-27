@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
 import shlex
-from textwrap import dedent
 from zipimport import zipimporter
 
 from contracts import Failure, Result, Success
@@ -47,13 +46,8 @@ class ExportSkillUseCase:
     def _packaged_skill(self, loader: zipimporter) -> str:
         try:
             return loader.get_data("peekcub/SKILL.md").decode("utf8")
-        except OSError:
-            # The pre-rename updater can only include the template at its historical path.
-            legacy = loader.get_data("peekclub/SKILL.md").decode("utf8")
-            template = dedent(legacy.partition("\n\n")[2])
-            if not template.startswith("---\nname: peekcub\n"):
-                raise ReviewError("This app is missing its PeekCub skill. Install the latest update.")
-            return template
+        except OSError as error:
+            raise ReviewError("This app is missing its PeekCub skill. Install the latest update.") from error
 
     def _save(self, output: Path, data: bytes) -> None:
         output.parent.mkdir(parents=True, exist_ok=True)
