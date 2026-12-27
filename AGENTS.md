@@ -64,7 +64,7 @@
 - [TEST-01] Do not create or run benchmarks or evals. Use deterministic local Git fixtures - Keep verification repeatable.
 - [TEST-02] Isolate settings, stories, update targets and repositories in temporary directories. Cover success, failure and recovery - Protect real user data.
 - [TEST-03] Mirror the feature under test. Label `# Arrange`, `# Act`, `# Assert` with blank lines between stages. Exercise one behavior per test. Name the operation under test `sut`. Keep iteration and branching out of the test body, and use fixture helpers for shared preparation - Make failures attributable to a single behavior.
-- [TEST-04] Run `python -I -S -B lint.py --strict`, `python -I -S -B -m unittest discover -s tests` and `python -I -S -B scripts/build_app.py --windows <temporary-folder>`. Repeat strict lint with `--archive <temporary-folder>/PeekCub.pyzw` and again with `--archive <temporary-folder>/PeekCub-Windows.zip`. Smoke-test with --no-update-check - Verify the standalone product.
+- [TEST-04] Run `python -I -S -B -m unittest discover -s tests` and `python -I -S -B scripts/build_app.py --windows <temporary-folder>`. Smoke-test with `--no-update-check`. When the local linter is present, run `python -I -S -B lint.py --strict` and repeat with `--archive` for each of `PeekCub.pyzw` and `PeekCub-Windows.zip`. Keep lint tooling local and ignored - Verify the standalone product from a clean checkout.
 
 ## Refactoring
 
