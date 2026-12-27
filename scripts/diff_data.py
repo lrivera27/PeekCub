@@ -1,19 +1,28 @@
 """Diff-only transport. The browser holds source; the server retains identities only."""
+from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from hashlib import sha256
 import os
 import tempfile
 from threading import Lock
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Final, Iterable, Mapping, NamedTuple, Sequence, TypeAlias, TypedDict
 
 from file_content import fingerprint, new_file
 from local_git import ReviewError, ReviewLimit, safe_path
 from local_watch import CountStamp
-from snapshot import parse_inventory, parse_patch
+from snapshot import Change, Changes, parse_inventory, parse_patch
+
+if TYPE_CHECKING:
+    from live_git import LiveRepo, Memo
+    from stories import SliceReference
+
+Index: TypeAlias = dict[str, list[str]]
+Counts: TypeAlias = dict[str, tuple[int, int]]
+Payload: TypeAlias = dict[str, object]
 
 
-def open_saved(repo, base, numstat):
+def open_saved(repo: LiveRepo, base: str, numstat: bytes | None) -> Changes:
     """Avoid a second Git line count when opening an unchanged worktree from the list."""
     if not numstat:
         return tracked(repo, base)
@@ -24,20 +33,22 @@ def open_saved(repo, base, numstat):
         patch = saved_patch(repo, base, numstat)
     except ReviewLimit:
         patch = None
+    files = None
     if patch and len(numstat) <= repo.remaining:
         try:
             files = parse_patch(patch, numstat=numstat)
         except (ReviewError, KeyError, ValueError):
             files = None
-        if files and all(change["hunks"] for change in files.values()):
-            repo.remaining -= len(numstat)
-            return files
+    if files and all(change["hunks"] for change in files.values()):
+        repo.remaining -= len(numstat)
+        return files
     # A race, non-text entry or changed size budget needs the complete query.
     repo.remaining, repo.lines_left = budget
     return tracked(repo, base)
 
 
-def tracked(repo, base, *, staged=False, end=None, index_file=None, paths=()):
+def tracked(repo: LiveRepo, base: str | None, *, staged: bool = False, end: str | None = None,
+            index_file: str | None = None, paths: Iterable[str] = ()) -> Changes:
     """Keep all paths when a patch is too large to send as a single response."""
     try:
         patch = repo.patch(base, staged=staged, end=end, index_file=index_file, paths=paths)
@@ -58,38 +69,39 @@ def tracked(repo, base, *, staged=False, end=None, index_file=None, paths=()):
     return changes
 
 
-def line_counts(change):
+def line_counts(change: Change) -> tuple[int, int]:
     if "counts" in change:
         return change["counts"]
     hunks = change["hunks"]
     return sum(len(new) for _, (_, new) in hunks), sum(len(old) for _, (old, _) in hunks)
 
 
-def reconcile_untracked(repo, files, index, names, *, count_only=False):
-    # Git reports a staged deletion and a separate untracked file at the
-    # same path. Compare that file to its original blob in the saved view.
+def _restored(files: Mapping[str, object], index: Index, names: list[str]) -> dict[str, tuple[str, str]]:
+    # A staged deletion can coexist with a new file at the same path.
     restored = {}
     for name in names:
-        if name in files and name in index:
-            mode, _, oid, _, kind = index[name]
-            if kind == "D" and mode in ("100644", "100755"):
-                restored[name] = mode, oid
+        if name not in files or name not in index:
+            continue
+        mode, _, oid, _, kind = index[name]
+        if kind == "D" and mode in ("100644", "100755"):
+            restored[name] = mode, oid
+    return restored
+
+
+def reconcile_untracked(repo: LiveRepo, files: Changes, index: Index, names: list[str]) -> tuple[Changes, list[str]]:
+    restored = _restored(files, index, names)
     if not restored:
-        return names
+        return files, names
+
     with repo.recreated_index(restored) as index_file:
-        if count_only:
-            changes = _counts(repo, None, index_file=index_file)
-        else:
-            changes = tracked(repo, None, index_file=index_file)
-            for name, change in changes.items():
-                change["recreated"] = restored[name]
-    for name in restored:
-        del files[name]
-    files.update(changes)
-    return [name for name in names if name not in restored]
+        changes = tracked(repo, None, index_file=index_file)
+    for name, change in changes.items():
+        change["recreated"] = restored[name]
+    saved = {name: change for name, change in files.items() if name not in restored}
+    return saved | changes, [name for name in names if name not in restored]
 
 
-def numstat(entries):
+def numstat(entries: Iterable[bytes]) -> Counts:
     # With -z a filename is always literal, and --no-renames gives exactly
     # one NUL-delimited record per path.
     result = {}
@@ -102,13 +114,13 @@ def numstat(entries):
 
 # The extra inventory read pays off only for many edits. Allow one large
 # worktree at a time to use extra Git processes across all dashboard readers.
-MIN_PARALLEL_PATHS = 1024
-READ_JOBS = 4
-MAX_READ_JOBS = 8
-_large_read = Lock()
+MIN_PARALLEL_PATHS: Final = 1024
+READ_JOBS: Final = 4
+MAX_READ_JOBS: Final = 8
+_large_read: Final = Lock()
 
 
-def path_groups(paths):
+def path_groups(paths: list[bytes]) -> list[list[str]]:
     """Keep Git order and use a directory only when it fits in one group."""
     jobs = READ_JOBS
     # Double the pool only when each group has at least one full batch
@@ -137,7 +149,7 @@ def path_groups(paths):
     return groups
 
 
-def saved_patch(repo, base, counts):
+def saved_patch(repo: LiveRepo, base: str, counts: bytes) -> bytes | None:
     """Read the saved comparison in groups, validating against a fresh unfiltered inventory."""
     if counts.count(b"\0") < MIN_PARALLEL_PATHS or not _large_read.acquire(blocking=False):
         return repo.patch(base, numstat=False)
@@ -147,7 +159,7 @@ def saved_patch(repo, base, counts):
         if not groups:
             return repo.patch(base, numstat=False)
 
-        def read(names):
+        def read(names: list[str]) -> tuple[bytes, bytes, bytes]:
             reader = copy(repo)
             reader.remaining //= len(groups)
             reader.lines_left //= len(groups)
@@ -174,7 +186,7 @@ def saved_patch(repo, base, counts):
         _large_read.release()
 
 
-def large_counts(repo, base, args):
+def large_counts(repo: LiveRepo, base: str | None, args: Sequence[str]) -> bytes | None:
     if len(repo.recent_writes) < MIN_PARALLEL_PATHS or not _large_read.acquire(blocking=False):
         return None
     try:
@@ -184,7 +196,7 @@ def large_counts(repo, base, args):
         if not groups:
             return None
 
-        def count(names):
+        def count(names: list[str]) -> bytes:
             reader = copy(repo)
             reader.metadata_left //= 2 * len(groups)
             return reader.read(*args, *names)
@@ -210,7 +222,8 @@ def large_counts(repo, base, args):
         _large_read.release()
 
 
-def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None, raw=None):
+def _counts(repo: LiveRepo, tip: str | None, staged: bool = False, end: str | None = None, *,
+            index_file: str | None = None, memo: Memo | None = None, raw: bytes | None = None) -> Counts:
     args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
     if raw is None and memo is not None:
         raw = large_counts(repo, tip, args)
@@ -223,16 +236,16 @@ def _counts(repo, tip, staged=False, end=None, *, index_file=None, memo=None, ra
     return result
 
 
-def totals(counts):
+def totals(counts: Counts) -> Payload:
     return dict(state="changed" if counts else "clean", count=len(counts),
                 added=sum(v[0] for v in counts.values()), removed=sum(v[1] for v in counts.values()))
 
 
-def commit_summary(repo, base, end):
+def commit_summary(repo: LiveRepo, base: str, end: str) -> Payload:
     return totals(_counts(repo, base, end=end))
 
 
-def commit_summaries(repo, records):
+def commit_summaries(repo: LiveRepo, records: Mapping[str, SliceReference]) -> dict[str, Payload]:
     """Compare explicit parents in one Git invocation, including empty comparisons."""
     # diff-tree --stdin remembers a substituted parent on the commit object.
     # Read roots before a backward range can assign them a temporary parent.
@@ -241,13 +254,13 @@ def commit_summaries(repo, records):
     return _tree_counts(repo, pairs)
 
 
-def first_parent_counts(repo, bases):
+def first_parent_counts(repo: LiveRepo, bases: Mapping[str, str | None]) -> dict[str, Payload]:
     # Without an explicit merge mode diff-tree silently skips merge diffs.
     pairs = [(tip, tip, base) for tip, base in bases.items()]
     return _tree_counts(repo, pairs, "--diff-merges=first-parent")
 
 
-def _tree_counts(repo, pairs, *options):
+def _tree_counts(repo: LiveRepo, pairs: Sequence[tuple[str, str, str | None]], *options: str) -> dict[str, Payload]:
     with tempfile.TemporaryFile() as requests:
         for _, tip, base in pairs:
             # A root has no parent commit. --root compares it to the empty tree.
@@ -275,10 +288,16 @@ def _tree_counts(repo, pairs, *options):
     return results
 
 
-def summary(repo, tip, binding, index, names, links, memo=None, raw=None):
+def summary(repo: LiveRepo, tip: str, binding: str, index: Index, names: list[str], links: Changes,
+            memo: Memo | None = None, raw: bytes | None = None) -> Payload:
     """Count changes without building a patch, decoding context or rendering source."""
     counts = _counts(repo, tip, memo=memo, raw=raw)
-    names = reconcile_untracked(repo, counts, index, names, count_only=True)
+    restored = _restored(counts, index, names)
+    if restored:
+        with repo.recreated_index(restored) as index_file:
+            updates = _counts(repo, None, index_file=index_file)
+        counts = {name: count for name, count in counts.items() if name not in restored} | updates
+        names = [name for name in names if name not in restored]
     counts.update((name, line_counts(change)) for name, change in links.items())
     blocked = sum(bool(change.get("blocked")) for change in links.values())
     for name in names:
@@ -287,12 +306,11 @@ def summary(repo, tip, binding, index, names, links, memo=None, raw=None):
         counts[change["path"]] = line_counts(change)
     index_only = not counts and bool(index)
     missing = index.keys() - counts.keys()
-    if missing:
-        staged = _counts(repo, tip, staged=True)
-        for path in missing:
-            if path not in staged:
-                raise ReviewError("Index changed during refresh. Retrying.")
-            counts[path] = staged[path]
+    staged = _counts(repo, tip, staged=True) if missing else {}
+    for path in missing:
+        if path not in staged:
+            raise ReviewError("Index changed during refresh. Retrying.")
+        counts[path] = staged[path]
     if repo.branch() != binding:
         raise ReviewError("Branch changed during refresh. Retrying.")
     if memo is not None and not blocked:
@@ -312,7 +330,23 @@ class FileState(NamedTuple):
     untracked: bool
 
 
-def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
+class Model(TypedDict, total=False):
+    labels: list[str]
+    diff: list[Payload]
+    partial: bool
+    pathPrefix: str
+
+
+class Retained(TypedDict, total=False):
+    base: str
+    files: dict[str, FileState]
+    budget: tuple[int, int]
+    index: tuple[int, int, int] | None
+    summary: Payload
+
+
+def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], previous: Retained,
+         index_only: bool, *, unstaged: bool = False) -> tuple[Model, Retained]:
     """Transmit a base once per path and HEAD, and only changed hunks on later saves.
 
     Reuse is allowed only if the caller supplied the exact previous version.
@@ -331,16 +365,15 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
             continue
         hunks = change["hunks"]
         added, removed = line_counts(change)
-        item = dict(path=path, version=version, kind=kind, note=change["note"], added=added, removed=removed)
+        item: Payload = dict(path=path, version=version, kind=kind, note=change["note"], added=added, removed=removed)
         for key in ("noNewline", "crlf", "target", "mode", "size", "view", "blocked", "gitlink"):
             if key in change:
                 item[key] = change[key]
         modified = kind == "M" and bool(hunks) and not item["note"]
-        if modified:
-            if old and old.has_base and old.version[:len(base)] == version[:len(base)]:
-                item["reuseBase"] = True
-            else:
-                need_base[path] = item
+        if modified and old and old.has_base and old.version[:len(base)] == version[:len(base)]:
+            item["reuseBase"] = True
+        elif modified:
+            need_base[path] = item
         if not item["note"]:
             # A modified file's removed text is already in its immutable base.
             # Deletions and additions are fully represented by the patch.
@@ -365,5 +398,5 @@ def pack(repo, base, files, versions, previous, index_only, *, unstaged=False):
             if a-1 > len(lines) or lines[a-1:a-1+len(old)] != old:
                 raise ReviewError("Source differs from Git diff.")
         item["base"] = lines
-    model = dict(labels=["Index" if unstaged else base[:10], "Index" if index_only else "Worktree"], diff=diff)
-    return model, dict(base=base, files=retained)
+    model = Model(labels=["Index" if unstaged else base[:10], "Index" if index_only else "Worktree"], diff=diff)
+    return model, Retained(base=base, files=retained)

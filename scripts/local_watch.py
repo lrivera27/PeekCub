@@ -1,4 +1,8 @@
 """Local invalidation hints. Missing or ambiguous evidence always requests a full scan."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import Future
 from itertools import chain, islice
 import os
 from pathlib import Path
@@ -6,10 +10,27 @@ import stat
 import struct
 from threading import Lock
 import time
+from typing import TYPE_CHECKING, Final, TypeAlias, TypedDict
 
 from local_git import ReviewError, link, local_directory, safe_path
 
-_kernel = None
+if TYPE_CHECKING:
+    from live_git import Checkout
+
+
+FileStamp: TypeAlias = tuple[int, int, int, int, int]
+IndexStamp: TypeAlias = tuple[int, int, int]
+PathInventory: TypeAlias = tuple[tuple[str, IndexStamp | None], float, list[str], dict[str, str]]
+Snapshot: TypeAlias = tuple[str, str]
+Notification: TypeAlias = tuple[int, str]
+
+
+class WatchTarget(TypedDict):
+    root: str
+    store: str
+
+
+_kernel: ctypes.WinDLL | None = None
 if os.name == "nt":
     try:
         import ctypes
@@ -28,7 +49,7 @@ if os.name == "nt":
         class FileIdInformation(ctypes.Structure):
             _fields_ = [("volume", ctypes.c_uint64), ("file_id", ctypes.c_ubyte * 16)]
 
-        lib = ctypes.WinDLL("kernel32", use_last_error=True)
+        lib: ctypes.WinDLL = ctypes.WinDLL("kernel32", use_last_error=True)
         lib.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
         lib.CreateFileW.restype = wintypes.HANDLE
@@ -52,16 +73,20 @@ if os.name == "nt":
         pass
 
 
-ADDED, REMOVED, MODIFIED, RENAMED_FROM, RENAMED_TO = range(1, 6)
+ADDED: Final = 1
+REMOVED: Final = 2
+MODIFIED: Final = 3
+RENAMED_FROM: Final = 4
+RENAMED_TO: Final = 5
 
 
 class CountStamp:
     """A second reason to discard a count when a Windows notification is still pending."""
 
-    max_files = 32
-    max_entries = 64
+    max_files: Final = 32
+    max_entries: Final = 64
 
-    def __init__(self, root, names, inventory):
+    def __init__(self, root: Path, names: Iterable[str], inventory: PathInventory | None) -> None:
         self.root = root
         # Keep list reuse cheap even on very large worktrees. Native watches
         # and periodic scans still cover every file, including newly added ones.
@@ -80,7 +105,7 @@ class CountStamp:
         self.paths = sorted(selected)
         self.before = self.read()
 
-    def read(self, checkout=None):
+    def read(self, checkout: Checkout | None = None) -> list[FileStamp | None] | None:
         # Check parents before descendants and never follow a newly linked
         # directory. Keep metadata only, including absence for deletions.
         try:
@@ -90,7 +115,7 @@ class CountStamp:
             elif checkout.root != self.root:
                 return None
             prefix = str(self.root) + os.sep
-            result = []
+            result: list[FileStamp | None] = []
             for name in self.paths:
                 try:
                     entry = os.lstat(prefix + name if name else self.root)
@@ -105,20 +130,24 @@ class CountStamp:
             return None
 
 
-def count_current(memo, checkout=None):
+def count_current(memo: Mapping[str, object] | None, checkout: Checkout | None = None) -> bool:
     """A stamp can veto reuse, never override a notification or a forced check."""
     stamp = memo.get("count_stamp") if memo else None
-    return stamp is None or stamp.before is not None and stamp.read(checkout) == stamp.before
+    if stamp is None:
+        return True
+    return isinstance(stamp, CountStamp) and stamp.before is not None and stamp.read(checkout) == stamp.before
 
 
-def metadata_handle(path):
+def metadata_handle(path: Path) -> int | None:
     """Open just the directory itself, without data access or following a reparse point."""
     backup_semantics, open_reparse_point = 0x02000000, 0x00200000
-    handle = _kernel.CreateFileW(str(path), 0, 7, None, 3, backup_semantics | open_reparse_point, None)
+    if not _kernel:
+        return None
+    handle: int | None = _kernel.CreateFileW(str(path), 0, 7, None, 3, backup_semantics | open_reparse_point, None)
     return None if handle in (None, ctypes.c_void_p(-1).value) else handle
 
 
-def directory_ids(path):
+def directory_ids(path: Path) -> tuple[list[int], list[int]] | None:
     """Windows Python versions use two different volume and file ID formats."""
     if not _kernel:
         return None
@@ -141,15 +170,16 @@ def directory_ids(path):
             return [info.volume, index], [extended.volume, file_id]
     finally:
         _kernel.CloseHandle(handle)
+    return None
 
 
-def prepare_directories(root, common):
+def prepare_directories(root: Path, common: Path) -> None:
     # On Windows a directory's first access can signal LAST_WRITE even when
     # only its access time changed. Let that happen before the watch starts,
     # never dismiss a notification once Git can be reading the checkout.
-    def visit(path):
+    def visit(path: Path) -> None:
         handle = metadata_handle(path)
-        if handle is not None:
+        if handle is not None and _kernel:
             _kernel.CloseHandle(handle)
 
     try:
@@ -159,7 +189,7 @@ def prepare_directories(root, common):
     except (OSError, ReviewError):
         pass
 
-    def folders(parent):
+    def folders(parent: Path) -> Iterator[Path]:
         try:
             local_directory(parent)
             with os.scandir(parent) as entries:
@@ -181,9 +211,9 @@ def prepare_directories(root, common):
         visit(folder)
 
 
-def notifications(data):
+def notifications(data: bytes) -> list[Notification] | None:
     """Decode one FILE_NOTIFY_INFORMATION buffer. Zero bytes means overflow."""
-    events = []
+    events: list[Notification] = []
     offset = 0
     while offset + 12 <= len(data):
         step, action, length = struct.unpack_from("<III", data, offset)
@@ -203,15 +233,15 @@ def notifications(data):
     return None
 
 
-def modified_paths(*batches):
+def modified_paths(*batches: bytes) -> set[str] | None:
     """Recognize writes and complete sibling replacements, never partial renames."""
-    events = []
+    events: list[Notification] = []
     for data in batches:
         batch = notifications(data)
         if not batch:
             return None
         events.extend(batch)
-    names = set()
+    names: set[str] = set()
     i = 0
     while i < len(events):
         action, path = events[i]
@@ -244,16 +274,20 @@ def modified_paths(*batches):
 
 class DirectoryWatch:
     """One pending read per handle. The OS queues later writes until the next read."""
-    def __init__(self, directory):
+    def __init__(self, directory: Path) -> None:
         local_directory(directory)
+        if not _kernel:
+            raise OSError("Directory notifications unavailable.")
+        self.kernel = _kernel
         self.buffer = ctypes.create_string_buffer(16 * 1024)
         # FILE_LIST_DIRECTORY, share read/write/delete, OPEN_EXISTING,
         # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED
-        self.handle = _kernel.CreateFileW(str(directory), 1, 7, None, 3, 0x42000000, None)
-        if self.handle in (None, ctypes.c_void_p(-1).value):
+        handle: int | None = self.kernel.CreateFileW(str(directory), 1, 7, None, 3, 0x42000000, None)
+        if handle is None or handle == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
-        self.event = _kernel.CreateEventW(None, True, False, None)
-        self.pending = None
+        self.handle = handle
+        self.event: int | None = self.kernel.CreateEventW(None, True, False, None)
+        self.pending: Overlapped | None = None
         try:
             if not self.event:
                 raise ctypes.WinError(ctypes.get_last_error())
@@ -262,55 +296,63 @@ class DirectoryWatch:
             self.close()
             raise
 
-    def arm(self):
+    def arm(self) -> None:
         request = Overlapped(hEvent=self.event)
         # File/dir names, attributes, size, last write, creation and permissions
-        if not _kernel.ReadDirectoryChangesW(self.handle, self.buffer, len(self.buffer), True, 0x15F,
-                                             None, ctypes.byref(request), None):
+        if not self.kernel.ReadDirectoryChangesW(self.handle, self.buffer, len(self.buffer), True, 0x15F,
+                                                 None, ctypes.byref(request), None):
             raise ctypes.WinError(ctypes.get_last_error())
         self.pending = request
 
-    def changes(self):
-        batches = []
-        size = wintypes.DWORD()
-        # Drain bursts before scanning. Never monopolize the notification
-        # thread when a build keeps writing to the same directory.
+    def changes(self) -> set[str] | None:
+        batches: list[bytes] = []
+        # Drain bursts without monopolizing the notification thread.
         for _ in range(8):
-            if not _kernel.GetOverlappedResult(self.handle, ctypes.byref(self.pending), ctypes.byref(size), False):
-                error = ctypes.get_last_error()
-                if error == 996:  # ERROR_IO_INCOMPLETE
-                    return modified_paths(*batches)
-                raise ctypes.WinError(error)
-            self.pending = None
-            batches.append(self.buffer[:size.value])
+            batch = self._completed_read()
+            if batch is None:
+                return modified_paths(*batches)
+            batches.append(batch)
             self.arm()
         return None
 
-    def cancel(self):
+    def _completed_read(self) -> bytes | None:
+        # An empty completed read signals overflow, distinct from pending I/O.
+        if self.pending is None:
+            raise OSError("Directory watch is not armed.")
+        size = wintypes.DWORD()
+        if self.kernel.GetOverlappedResult(self.handle, ctypes.byref(self.pending), ctypes.byref(size), False):
+            self.pending = None
+            return self.buffer[:size.value]
+        error = ctypes.get_last_error()
+        if error == 996:  # ERROR_IO_INCOMPLETE
+            return None
+        raise ctypes.WinError(error)
+
+    def cancel(self) -> None:
         if self.pending:
             # Cancellation is asynchronous. Keep both the buffer and the
             # OVERLAPPED alive until Windows has finished with them.
             request = ctypes.byref(self.pending)
-            _kernel.CancelIoEx(self.handle, request)
-            _kernel.GetOverlappedResult(self.handle, request, ctypes.byref(wintypes.DWORD()), True)
+            self.kernel.CancelIoEx(self.handle, request)
+            self.kernel.GetOverlappedResult(self.handle, request, ctypes.byref(wintypes.DWORD()), True)
             self.pending = None
 
-    def close(self):
+    def close(self) -> None:
         self.cancel()
         if self.event:
-            _kernel.CloseHandle(self.event)
-        _kernel.CloseHandle(self.handle)
+            self.kernel.CloseHandle(self.event)
+        self.kernel.CloseHandle(self.handle)
 
 
 class ChangeHint:
     """Per-tree handles. Use the normal scan if watches are unavailable or unhealthy."""
-    def __init__(self, record):
-        self.handles = []
+    def __init__(self, record: WatchTarget) -> None:
+        self.handles: list[DirectoryWatch] = []
         self.waiting = Lock()
-        self.deadline = 0
+        self.deadline = 0.0
         self.generation = object()
-        self.verification = None
-        self.versions = set()
+        self.verification: Future[Snapshot | None] | None = None
+        self.versions: set[Snapshot | None] = set()
         if not _kernel:
             return
         root, store = Path(record["root"]), Path(record["store"])
@@ -325,7 +367,8 @@ class ChangeHint:
         except (OSError, ReviewError):
             self.close()
 
-    def changes(self, version=None, verify=None):
+    def changes(self, version: Snapshot | None = None,
+                verify: Callable[[], Future[Snapshot | None] | None] | None = None) -> set[str] | None:
         """An empty set is idle. None means we must rediscover all changes."""
         if not self.handles:
             return None
@@ -336,18 +379,8 @@ class ChangeHint:
         except OSError:
             self.close()
             return None
-        if self.verification:
-            # A full scan can overlap several saves. It must match one of
-            # the actual snapshots observed while it was running.
-            if version is None:
-                names = None
-            else:
-                self.versions.add(version)
-            if self.verification.done():
-                if self.verification.result() not in self.versions:
-                    names = None
-                self.verification = None
-                self.versions.clear()
+        if not self._matches_verification(version):
+            names = None
         fresh = time.monotonic() < self.deadline
         if names != set() or not fresh:
             self.generation = object()
@@ -367,26 +400,40 @@ class ChangeHint:
         self.versions.add(version)
         return names
 
-    def changed(self):
+    def _matches_verification(self, version: Snapshot | None) -> bool:
+        # A full scan can overlap several saves. It must match one of
+        # the actual snapshots observed while it was running.
+        if self.verification is None:
+            return True
+        if version is not None:
+            self.versions.add(version)
+        if not self.verification.done():
+            return version is not None
+        matched = self.verification.result() in self.versions
+        self.verification = None
+        self.versions.clear()
+        return version is not None and matched
+
+    def changed(self) -> bool:
         return self.changes() != set()
 
-    def unchanged(self):
+    def unchanged(self) -> bool:
         """Check a shared count without taking events away from the worktree reader."""
-        if not self.handles or self.verification or time.monotonic() >= self.deadline:
+        if not _kernel or not self.handles or self.verification or time.monotonic() >= self.deadline:
             return False
         events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
         return _kernel.WaitForMultipleObjects(len(events), events, False, 0) == 258  # WAIT_TIMEOUT
 
-    def token(self):
+    def token(self) -> object | None:
         # A different reader may consume events between two checks.
         return self.generation if self.unchanged() else None
 
-    def wait(self):
+    def wait(self) -> bool | None:
         """Wake a visible reader without consuming the events needed by its next scan."""
         if not self.waiting.acquire(blocking=False):
             return None
         try:
-            if not self.handles:
+            if not _kernel or not self.handles:
                 return None
             delay = self.deadline - time.monotonic()
             if delay <= 0:
@@ -400,7 +447,7 @@ class ChangeHint:
         finally:
             self.waiting.release()
 
-    def close(self):
+    def close(self) -> None:
         for handle in self.handles:
             handle.cancel()
         # Cancellation wakes any waiter. Keep its event handles valid until it exits.

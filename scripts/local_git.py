@@ -1,4 +1,5 @@
 """Read a worktree with local Git, bounded input and no checkout writes."""
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 import filecmp
 from functools import lru_cache
@@ -12,10 +13,11 @@ import stat
 import subprocess
 import tempfile
 from threading import Lock, Timer
+from typing import BinaryIO, Final, TypedDict
 
 # Bound both text and line counts before expanding a patch into Python and DOM objects.
-MAX_INPUT = 32 * 1024 * 1024
-MAX_LINES = 200_000
+MAX_INPUT: Final = 32 * 1024 * 1024
+MAX_LINES: Final = 200_000
 
 
 class ReviewError(Exception):
@@ -26,7 +28,7 @@ class ReviewLimit(ReviewError):
     """Switch to a bounded view without losing the list of changed paths."""
 
 
-def read_bounded(stream, limit):
+def read_bounded(stream: BinaryIO, limit: int) -> bytes:
     """Read through the first excess byte without allocating the entire budget."""
     # Windows can touch all pages of a requested pipe buffer, even for a
     # 40-byte object ID. Keep the temporary read to a conventional 64 KiB.
@@ -39,7 +41,7 @@ def read_bounded(stream, limit):
     return output.getvalue()
 
 
-def safe_path(name):
+def safe_path(name: object) -> None:
     if not (isinstance(name, str) and name and len(name) <= 4096
             and not re.search(r"[:\\\x00-\x1f]", name)
             and all(part and part.casefold() != ".git" and not part.endswith((".", " "))
@@ -47,28 +49,32 @@ def safe_path(name):
         raise ReviewError("Expected a repository-relative file name.")
 
 
-def link(entry):
-    return stat.S_ISLNK(entry.st_mode) or (
+def link(entry: os.stat_result) -> bool:
+    return stat.S_ISLNK(entry.st_mode) or bool(
         getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
     )
 
 
-def local_directory(root):
+def local_directory(root: Path) -> None:
     """Reject remote drives and links before following any supplied directory."""
     if not root.is_absolute() or ".." in root.parts:
         raise ReviewError("Use an absolute local directory.")
     if os.name == "nt":
-        import ctypes
-        if (root.drive.startswith("\\\\") or any(":" in s or s.endswith((" ", ".")) for s in root.parts[1:])
-                or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3):
-            raise ReviewError("Use a local fixed drive.")
+        _check_fixed_drive(root)
     for path in [*reversed(root.parents), root]:
         entry = path.lstat()
         if link(entry) or not stat.S_ISDIR(entry.st_mode):
             raise ReviewError("Use a local directory without links.")
 
 
-def git_environment():
+def _check_fixed_drive(root: Path) -> None:
+    import ctypes
+    if (root.drive.startswith("\\\\") or any(":" in s or s.endswith((" ", ".")) for s in root.parts[1:])
+            or ctypes.windll.kernel32.GetDriveTypeW(root.anchor) != 3):
+        raise ReviewError("Use a local fixed drive.")
+
+
+def git_environment() -> dict[str, str]:
     # In particular, discard inherited GIT_CONFIG_*, GIT_TRACE*, GIT_DIR and proxies.
     env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR") if key in os.environ}
     env.update(GIT_ALLOW_PROTOCOL="", GIT_PROTOCOL_FROM_USER="0",
@@ -78,18 +84,18 @@ def git_environment():
     return env
 
 
-_probe_lock = Lock()
+_probe_lock: Final = Lock()
 
 
 @lru_cache(maxsize=4)
-def git_exec_path(launcher):
+def git_exec_path(launcher: Path) -> Path:
     raw = subprocess.check_output([launcher, "--exec-path"], cwd=launcher.parent, env=git_environment(),
                                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return Path(raw.decode("utf8").strip())
 
 
-def windows_git(launcher, checkouts):
+def windows_git(launcher: Path, checkouts: Iterable[Path]) -> Path:
     """Skip the extra launcher process only for a matching Git for Windows installation."""
     home = launcher.parent.parent
     if (launcher.name.lower() != "git.exe" or launcher.parent.name.lower() not in ("cmd", "bin") or
@@ -116,16 +122,23 @@ def windows_git(launcher, checkouts):
     return launcher
 
 
-class Repository:
-    source_limit = 8_000_000
+class Configuration(TypedDict, total=False):
+    config: bytes
+    excludes: bool
+    autocrlf: bool
+    filters: bool
 
-    def __init__(self, store, *, root, common, memo=None):
+
+class Repository:
+    source_limit: int = 8_000_000
+
+    def __init__(self, store: Path, *, root: Path, common: Path, memo: Configuration | None = None) -> None:
         self.store = store
         self.root = root
         self.remaining = MAX_INPUT
         self.lines_left = MAX_LINES
         self.metadata_left = MAX_INPUT
-        self.options = []
+        self.options: list[str] = []
         installed = shutil.which("git")
         launcher = Path(installed).resolve() if installed else None
         checkouts = self.root, common.parent
@@ -164,15 +177,10 @@ class Repository:
         if memo is None:
             memo = {}
         if memo.get("config") != config_id.digest():
-            keys = self.read("config", "--no-includes", "--name-only", "-z", "--list").lower().split(b"\0")
-            if any(k.endswith((b".partialclone", b".promisor", b".partialclonefilter")) for k in keys):
-                raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+            flags = self._configuration(config_id.digest())
             memo.clear()
-            memo.update(config=config_id.digest(), excludes=b"core.excludesfile" in keys,
-                        autocrlf=b"core.autocrlf" in keys,
-                        filters=any(k.startswith(b"filter.") and k.endswith((b".clean", b".process"))
-                                    for k in keys))
-        self.custom_excludes = memo["excludes"]
+            memo.update(flags)
+        self.custom_excludes = bool(memo["excludes"])
         self.options.extend(("-c", "core.excludesFile=" + os.devnull))
         if os.name == "nt" and not memo["autocrlf"]:
             # Global config is isolated. Keep Windows checkouts from reporting every CRLF as an edit.
@@ -183,8 +191,16 @@ class Repository:
         if memo["filters"]:
             raise ReviewError("Live review unavailable with Git clean or process filters.")
 
+    def _configuration(self, digest: bytes) -> Configuration:
+        keys = self.read("config", "--no-includes", "--name-only", "-z", "--list").lower().split(b"\0")
+        if any(k.endswith((b".partialclone", b".promisor", b".partialclonefilter")) for k in keys):
+            raise ReviewError("A complete local checkout is required. Partial clones are unsupported.")
+        return Configuration(config=digest, excludes=b"core.excludesfile" in keys, autocrlf=b"core.autocrlf" in keys,
+                    filters=any(k.startswith(b"filter.") and k.endswith((b".clean", b".process")) for k in keys))
+
     @contextmanager
-    def stream(self, *args, stdin=subprocess.DEVNULL, objects_only=False, index_file=None):
+    def stream(self, *args: str, stdin: int | BinaryIO = subprocess.DEVNULL, objects_only: bool = False,
+               index_file: str | None = None) -> Iterator[BinaryIO]:
         cmd = [self.git, "--no-pager", "--no-replace-objects", "--git-dir=" + str(self.store),
                "--bare" if objects_only else "--work-tree=" + str(self.root), "--literal-pathspecs",
                "-c", "protocol.allow=never", "-c", "core.fsmonitor=false",
@@ -201,6 +217,7 @@ class Repository:
             deadline = Timer(30, child.kill)
             deadline.start()
             try:
+                assert child.stdout is not None
                 yield child.stdout
                 if child.wait():
                     raise ReviewError("Cannot read the requested local Git data. Check both revisions and the checkout.")
@@ -209,14 +226,14 @@ class Repository:
                 if child.poll() is None:
                     child.kill()
 
-    def metadata(self, stream):
+    def metadata(self, stream: BinaryIO) -> bytes:
         data = read_bounded(stream, self.metadata_left)
         if len(data) > self.metadata_left:
             raise ReviewError("Git returned more metadata than can be verified in one scan.")
         self.metadata_left -= len(data)
         return data
 
-    def read_together(self, **commands):
+    def read_together(self, **commands: Sequence[str]) -> dict[str, bytes]:
         # Independent, read-only Git queries can start together. Each writes
         # to its own bounded pipe. Drain in order against one shared budget
         # and check every exit code before the caller sees any results.
@@ -224,27 +241,28 @@ class Repository:
             outputs = {name: stack.enter_context(self.stream(*args)) for name, args in commands.items()}
             return {name: self.metadata(stream) for name, stream in outputs.items()}
 
-    def read(self, *args, stdin=subprocess.DEVNULL, objects_only=False, content=False, index_file=None):
+    def read(self, *args: str, stdin: int | BinaryIO = subprocess.DEVNULL, objects_only: bool = False,
+             content: bool = False, index_file: str | None = None) -> bytes:
         # Filling the inline view must never consume the space needed to list
         # paths, read staged metadata, or verify HEAD at the end of a scan.
         with self.stream(*args, stdin=stdin, objects_only=objects_only, index_file=index_file) as output:
             if not content:
                 return self.metadata(output)
             data = read_bounded(output, self.remaining)
-            lines = data.count(b"\n")
-            if len(data) > self.remaining or lines > self.lines_left:
-                raise ReviewLimit("This content needs a paged view.")
-            self.remaining -= len(data)
-            self.lines_left -= lines
+            self._charge(len(data), data.count(b"\n"))
         return data
 
-    def head(self):
-        value = self.read("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip()
-        if not re.fullmatch(b"[a-f0-9]{40}(?:[a-f0-9]{24})?", value):
-            raise ReviewError("Cannot resolve a local commit.")
-        return value.decode("ascii")
+    def _charge(self, size: int, lines: int) -> None:
+        if size > self.remaining or lines > self.lines_left:
+            raise ReviewLimit("This content needs a paged view.")
+        self.remaining -= size
+        self.lines_left -= lines
 
-    def resolve_commit(self, ref):
+    def head(self) -> str:
+        value = self.read("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip()
+        return self._commit_id(value)
+
+    def resolve_commit(self, ref: object) -> str:
         if (not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./@+~^\-]{0,199}", ref)
                 or ".." in ref):
             raise ReviewError("Enter a local commit ID, branch, tag, or HEAD revision.")
@@ -252,26 +270,36 @@ class Repository:
             value = self.read("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
         except ReviewError as exc:
             raise ReviewError("Cannot find that commit locally. Check the revision and worktree.") from exc
+        return self._commit_id(value)
+
+    @staticmethod
+    def _commit_id(value: bytes) -> str:
         if not re.fullmatch(b"[a-f0-9]{40}(?:[a-f0-9]{24})?", value):
             raise ReviewError("Cannot resolve a local commit.")
         return value.decode("ascii")
 
-    def diff_options(self):
+    def diff_options(self) -> tuple[str, ...]:
         # Cancel diff.orderFile, which can otherwise name an unrelated path or share.
         return ("-O" + os.devnull, "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
                 "--no-abbrev", "--full-index", "--no-relative", "--submodule=short")
 
-    def diff_args(self, base, *options, staged=False, end=None):
-        if end is not None:
+    def diff_args(self, base: str | None, *options: str, staged: bool = False,
+                  end: str | None = None) -> tuple[str, ...]:
+        if base is None and (end is not None or staged):
+            raise ReviewError("Choose a starting revision for this comparison.")
+        refs: tuple[str, ...]
+        if base is None:
+            refs = ("--ignore-submodules=all",)
+        elif end is not None:
             refs = ("--ignore-submodules=none", base, end)
         elif staged:
             refs = ("--cached", "--ignore-submodules=dirty", base)
         else:
-            refs = ("--ignore-submodules=all",) if base is None else ("--ignore-submodules=all", base)
+            refs = ("--ignore-submodules=all", base)
         return ("diff", *self.diff_options(), *options, *refs, "--")
 
     @contextmanager
-    def recreated_index(self, replacements):
+    def recreated_index(self, replacements: Mapping[str, tuple[str, str]]) -> Iterator[str | None]:
         """Restore deleted baseline entries only in a disposable index, including for later pages."""
         if not replacements:
             yield None
@@ -286,20 +314,21 @@ class Repository:
                       stdin=entries, index_file=index)
             yield index
 
-    def patch(self, base, *, staged=False, end=None, index_file=None, paths=(), numstat=True):
+    def patch(self, base: str | None, *, staged: bool = False, end: str | None = None,
+              index_file: str | None = None, paths: Iterable[str] = (), numstat: bool = True) -> bytes:
         counts = ("--numstat",) if numstat else ()
         args = self.diff_args(base, "--raw", *counts, "-z", "--unified=0", "--inter-hunk-context=0",
                               staged=staged, end=end)
         return self.read(*args, *paths, objects_only=end is not None, content=True, index_file=index_file)
 
-    def base_files(self, objects):
+    def base_files(self, objects: Mapping[str, str]) -> dict[str, list[str] | None]:
         """Read immutable text in one bounded Git process per worktree refresh."""
         if not objects:
             return {}
         # --raw already resolved the exact source blob on both tree and index
         # comparisons. Never walk the tree again for every path or reread a
         # moving index. A seekable input also avoids blocking on two full pipes.
-        copies = {}
+        copies: dict[str, int] = {}
         for path, oid in objects.items():
             safe_path(path)
             if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
@@ -310,7 +339,7 @@ class Repository:
                 names.write((oid + "\n").encode("ascii"))
             names.seek(0)
             data = self.read("cat-file", "--batch", "--buffer", stdin=names, content=True)
-        blobs = {}
+        blobs: dict[str, list[str] | None] = {}
         offset = 0
         for oid, count in copies.items():
             start = data.index(b"\n", offset) + 1
@@ -326,10 +355,7 @@ class Repository:
             if count > 1:
                 extra = (count - 1) * (end + 1 - offset)
                 lines = (count - 1) * data.count(b"\n", offset, end + 1)
-                if extra > self.remaining or lines > self.lines_left:
-                    raise ReviewLimit("This content needs a paged view.")
-                self.remaining -= extra
-                self.lines_left -= lines
+                self._charge(extra, lines)
             if end-start > self.source_limit:
                 blobs[oid] = None
             else:
@@ -343,7 +369,7 @@ class Repository:
         return {path: blobs[oid] for path, oid in objects.items()}
 
     @staticmethod
-    def text_lines(blob):
+    def text_lines(blob: bytes) -> list[str] | None:
         if b"\0" in blob:
             return None
         if not blob:

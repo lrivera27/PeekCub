@@ -1,19 +1,48 @@
 """Parse Git's zero-context diff into file changes and line coordinates."""
 from hashlib import sha256
 import re
+from typing import TypeAlias, TypedDict
 
 from local_git import ReviewError
 
 
-def require(condition, message):
+Hunk: TypeAlias = tuple[tuple[int, int], tuple[list[str], list[str]]]
+
+
+class Change(TypedDict, total=False):
+    path: str
+    kind: str
+    note: str | None
+    objects: list[str]
+    mode: str
+    view: str
+    counts: tuple[int, int]
+    hunks: list[Hunk]
+    patch: str
+    digest: str
+    target: str
+    blocked: bool
+    gitlink: list[str]
+    noNewline: list[bool]
+    crlf: list[list[int]]
+    size: int
+    untracked: bool
+    recreated: tuple[str, str]
+    index: list[str]
+
+
+Changes: TypeAlias = dict[str, Change]
+
+
+def require(condition: object, message: str) -> None:
     if not condition:
         raise ReviewError(message)
 
 
-def change_record(header, path):
+def change_record(header: bytes, path: bytes) -> Change:
     old_mode, new_mode, old_id, new_id, kind = header[1:].decode("ascii").split()
     name = path.decode("utf8")
-    change = dict(path=name, kind=kind, objects=[old_id, new_id], hunks=[], note=None)
+    change = Change(path=name, kind=kind, objects=[old_id, new_id], hunks=[], note=None)
     if old_mode != new_mode and "000000" not in (old_mode, new_mode):
         change["mode"] = f"{old_mode} → {new_mode}"
     elif "100755" in (old_mode, new_mode):
@@ -29,7 +58,7 @@ def change_record(header, path):
     return change
 
 
-def parse_inventory(raw, *, paged=False):
+def parse_inventory(raw: bytes, *, paged: bool = False) -> Changes:
     """Git writes all raw entries followed by numstat in the same invocation."""
     fields = iter(raw.split(b"\0"))
     candidates, files = {}, {}
@@ -37,15 +66,17 @@ def parse_inventory(raw, *, paged=False):
         if entry.startswith(b":"):
             change = change_record(entry, next(fields, b""))
             candidates[change["path"]] = change
-        elif entry:
-            plus, minus, path = entry.split(b"\t", 2)
-            change = candidates.pop(path.decode("utf8"))
-            files[change["path"]] = change
-            binary = plus == b"-"
-            change["counts"] = (0, 0) if binary else (int(plus), int(minus))
-            if not change["note"] and (binary or paged):
-                change["note"] = "Binary file" if binary else "Large diff"
-                change["view"] = "bytes" if binary else "patch"
+            continue
+        if not entry:
+            continue
+        plus, minus, path = entry.split(b"\t", 2)
+        change = candidates.pop(path.decode("utf8"))
+        files[change["path"]] = change
+        binary = plus == b"-"
+        change["counts"] = (0, 0) if binary else (int(plus), int(minus))
+        if not change["note"] and (binary or paged):
+            change["note"] = "Binary file" if binary else "Large diff"
+            change["view"] = "bytes" if binary else "patch"
     # With index refresh disabled, --raw also reports timestamp changes.
     # Only numstat and the patch compare actual contents in that case.
     require(all(f["kind"] == "M" and not f["objects"][1].strip("0") for f in candidates.values()),
@@ -53,7 +84,7 @@ def parse_inventory(raw, *, paged=False):
     return files
 
 
-def parse_patch(raw, *, numstat=None):
+def parse_patch(raw: bytes, *, numstat: bytes | None = None) -> Changes:
     require(raw, "The two commits have no differences.")
     metadata, sep, patch = raw.partition(b"\0\0")
     if numstat:
@@ -86,31 +117,37 @@ def parse_patch(raw, *, numstat=None):
         except UnicodeDecodeError:
             change.update(note="Non-UTF-8 file", view="bytes")
             continue
-        parse_text(change, part)
+        files[change["path"]] = parse_text(change, part)
     return files
 
 
-def parse_text(change, part):
+def parse_text(change: Change, part: bytes) -> Change:
+    change = change.copy()
+    hunks: list[Hunk] = []
+    change["hunks"] = hunks
     missing_newline = [False, False]
-    carriage_returns = [[], []]
+    carriage_returns: list[list[int]] = [[], []]
     counts = [0, 0]
     for chunk in re.split(rb"(?m)^@@ ", part)[1:]:
         label, _, body = chunk.partition(b"\n")
         match = re.match(rb"-(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", label)
-        require(match, "Unsupported Git hunk.")
+        if not match:
+            raise ReviewError("Unsupported Git hunk.")
         a, removed, b, added = (int(n or b"1") for n in match.groups())
         # Git numbers empty ranges by the preceding line.
         start = (a + (removed == 0), b + (added == 0))
-        rows = [[], []]
+        rows: tuple[list[str], list[str]] = ([], [])
         side = None
         for line in body.split(b"\n"):
-            if line.startswith((b"+", b"-")):
-                side = 1 if line.startswith(b"+") else 0
-                if line.endswith(b"\r"):
-                    carriage_returns[side].append(start[side] + len(rows[side]))
-                rows[side].append(line[1:].removesuffix(b"\r").decode("utf-8"))
-            elif line.startswith(b"\\ ") and side is not None:
+            if line.startswith(b"\\ ") and side is not None:
                 missing_newline[side] = True
+                continue
+            if not line.startswith((b"+", b"-")):
+                continue
+            side = 1 if line.startswith(b"+") else 0
+            if line.endswith(b"\r"):
+                carriage_returns[side].append(start[side] + len(rows[side]))
+            rows[side].append(line[1:].removesuffix(b"\r").decode("utf-8"))
         require([len(x) for x in rows] == [removed, added], "Git hunk size mismatch.")
         counts[0] += added
         counts[1] += removed
@@ -123,3 +160,4 @@ def parse_text(change, part):
     # Normalizing line endings for display must not hide a CRLF/LF edit.
     if 0 < sum(map(len, carriage_returns)) < sum(counts):
         change["crlf"] = carriage_returns
+    return change

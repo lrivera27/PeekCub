@@ -1,5 +1,10 @@
 """Loopback HTTP server for the read-only worktree viewer."""
+from __future__ import annotations
+
+from _thread import LockType
 import argparse
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hmac
@@ -8,25 +13,52 @@ import json
 from pathlib import Path
 import re
 import secrets
-import tempfile
 import socket
 from socketserver import TCPServer, ThreadingMixIn
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING, TypeAlias
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
-from stories import StoryStore, StoryReader, StorySummaries, recent_commits, require_review, saved_checkout
+from stories import StoryStore, StoryReader, StorySummaries, require_review, saved_checkout
 from local_watch import ChangeHint, count_current
-from worktrees import Worktrees
-from worktree_files import browse
+from worktrees import Record, WorktreeRow, Worktrees
 from local_git import ReviewError
-import graph
+from contracts import Failure
+from review.files_orchestrator import FilesOrchestrator
+from review.open_files import FileBrowser, OpenFilesUseCase
+from review.preferences import Preferences
+from review.processor import ReviewProcessor
+from review.read_story import ReadStoryUseCase
+from review.resolve_target import ResolveTargetUseCase, Target
+
+if TYPE_CHECKING:
+    from app_updates import AppUpdates
 
 
-def port_number(value):
+Payload: TypeAlias = dict[str, object]
+Counts: TypeAlias = dict[str, Payload]
+Address: TypeAlias = tuple[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    row: Payload
+    valid: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PinPreview:
+    tree: str
+    generation: object
+    refs: dict[str, Record]
+    counts: Counts
+
+
+def port_number(value: str) -> int:
     try:
         port = int(value)
     except ValueError:
@@ -34,99 +66,6 @@ def port_number(value):
     if not 0 <= port <= 65535:
         raise argparse.ArgumentTypeError("port must be an integer from 0 to 65535")
     return port
-
-
-CHOICES = {
-    "sort": ("newest", "oldest", "commit", "repo"),
-    "landing": ("repos", "all", "stories"),
-    "startup": ("recent", "stories"),
-    "layout": ("split", "inline"),
-    "theme": ("dark", "light"),
-    "wrap": ("on", "off"),
-    "updates": ("on", "off"),
-}
-
-
-class Preferences:
-    """Store display settings and the update preference, never checkout contents."""
-    def __init__(self, path=None):
-        self.path = path
-        self.lock = threading.Lock()
-        self.values = dict(sort="newest", hideClean=True)
-        if path is not None:
-            try:
-                with path.open("rb") as stream:
-                    saved = json.loads(stream.read(1024))
-                if isinstance(saved, dict):
-                    for name, options in CHOICES.items():
-                        if saved.get(name) in options:
-                            self.values[name] = saved[name]
-                    if isinstance(saved.get("hideClean"), bool):
-                        self.values["hideClean"] = saved["hideClean"]
-            except (OSError, ValueError):
-                pass
-
-    def update(self, field, value):
-        if field == "hideClean" and value in ("0", "1"):
-            value = value == "1"
-        elif value not in CHOICES.get(field, ()):
-            return False
-        with self.lock:
-            self.values = {**self.values, field: value}
-            if self.path is not None:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as stream:
-                    temp = Path(stream.name)
-                try:
-                    temp.write_text(json.dumps(self.values), encoding="utf8")
-                    temp.replace(self.path)
-                finally:
-                    temp.unlink(missing_ok=True)
-        return True
-
-
-class FileBrowser:
-    """One foreground watch. Cache only file inventory and version stamps."""
-    def __init__(self, notifications, readers):
-        self.notifications = notifications
-        self.readers = readers
-        self.lock = threading.Lock()
-        self.watch = self.record = self.last = None
-        self.memo = {}
-
-    def close(self):
-        if self.watch:
-            self.watch.close()
-        self.watch = self.record = self.last = None
-        self.memo.clear()
-
-    def read(self, record, file_id, page, known, force):
-        with self.lock, self.readers:
-            checkout = saved_checkout(record)
-            if self.record != record:
-                self.close()
-                self.watch = self.notifications.submit(ChangeHint, record).result()
-                self.record = record
-            # Never use a quiet watch to authorize a new file or page. On
-            # systems without notifications, changes() requests a fresh scan.
-            changes = self.notifications.submit(self.watch.changes).result()
-            if not force and changes == set() and self.last == (file_id, page, known):
-                return dict(unchanged=True)
-            self.last = None
-            inventory, _, content = known.partition(".")
-            result = browse(checkout, file_id, page, branch=record.get("branch"), known=inventory,
-                            memo=self.memo, changes=None if force else changes)
-            saved_checkout(record)
-            source = result["source"]
-            version = result["version"]
-            if source:
-                version += "." + source["version"]
-                if source["version"] == content:
-                    del result["source"]
-            # A file lock can be released without a filesystem notification.
-            if source or not file_id:
-                self.last = file_id, page, version
-            return result
 
 
 class Dashboard(ThreadingMixIn, TCPServer):
@@ -138,10 +77,11 @@ class Dashboard(ThreadingMixIn, TCPServer):
     # Rebind after a restart on Unix without weakening Windows exclusive binding.
     allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
-    def __init__(self, port=0, roots=(), preferences=None):
+    def __init__(self, port: int = 0, roots: Iterable[Path] | Callable[[], Iterable[Path]] = (),
+                 preferences: Path | None = None) -> None:
         self.preferences = Preferences(preferences)
-        self.choose_checkout = None
-        self.updates = None
+        self.choose_checkout: Callable[[], Path | None] | None = None
+        self.updates: AppUpdates | None = None
         self.offline = False
         self.picker_lock = threading.Lock()
         self.trees = Worktrees(roots)
@@ -151,37 +91,41 @@ class Dashboard(ThreadingMixIn, TCPServer):
             from viewer import render
             self.shell = b"<!doctype html>\n" + render()
         self.token = secrets.token_urlsafe(32)
-        self.open_ticket = None
+        self.open_ticket: str | None = None
         self.session_lock = threading.Lock()
-        self.window_id = None
-        self.close_at = None
+        self.window_id: str | None = None
+        self.close_at: float | None = None
         # Use the full first byte of the worktree ID. A busy checkout should
         # rarely hold up a different one or prevent sharing its Story count.
         self.lanes = [threading.Lock() for _ in range(256)]
         self.clients = threading.BoundedSemaphore(12)
         self.readers = threading.BoundedSemaphore(self.reader_limit)
         self.waiters = threading.BoundedSemaphore(3)
-        self.cache = {}
-        self.hints = {}
-        self.watches = {}
+        self.cache: Counts = {}
+        self.hints: dict[str, Payload] = {}
+        self.watches: dict[str, ChangeHint] = {}
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
         self.notifications = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-changes")
-        self.file_browser = FileBrowser(self.notifications, self.readers)
+        self.file_browser = FileBrowser(self.notifications)
         self.checks = LiveChecks()
         self.stories = StoryStore(preferences.with_name("stories.sqlite3") if preferences else None,
                                   config=self.trees.config)
         self.story_summaries = StorySummaries(self.stories, self.notifications, self.story_hints,
                                               self.live_story_count)
         self.story_reader = StoryReader(self.stories, self.notifications, self.checks, self.story_summaries.open_hints)
+        self.resolve_target = ResolveTargetUseCase(self.trees, self.stories)
+        files_orchestrator = FilesOrchestrator(self.resolve_target, OpenFilesUseCase(self.file_browser, self.readers))
+        self.reviews = ReviewProcessor(files_orchestrator, ReadStoryUseCase(
+            self.story_reader, self.story_summaries, self.readers))
         self.pin_reader = threading.Lock()
-        self.pin_preview = None
+        self.pin_preview: PinPreview | None = None
         self.stopping = threading.Event()
         super().__init__(("127.0.0.1", port), Request)
         self.authority = "127.0.0.1:" + str(self.server_address[1])
         self.origin = "http://" + self.authority
 
-    def server_close(self):
+    def server_close(self) -> None:
         super().server_close()
         if self.updates:
             self.updates.close()
@@ -195,26 +139,25 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.notifications.shutdown(wait=True)
         self.checks.close()
 
-    def worktree_lock(self, key):
+    def worktree_lock(self, key: str) -> LockType:
         return self.lanes[int(key[:2], 16)]
 
-    def watch(self, key, record):
+    def watch(self, key: str, record: Record) -> ChangeHint:
         if key not in self.watches:
             self.watches[key] = self.notifications.submit(ChangeHint, record).result()
         return self.watches[key]
 
-    def fill_summary(self, row):
-        """Add counts if fresh. Return whether the worktree listing itself is still valid."""
-        # Never block the list on a diff that is still being calculated.
-        row["stale"] = True
+    def _summary(self, row: WorktreeRow) -> Summary:
+        # Never block discovery on a diff still being calculated.
+        stale = {**row, "stale": True}
         key = row["id"]
         lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
-            return False
+            return Summary(stale, False)
         try:
             record = self.trees.get(key)
             if not record:
-                return False
+                return Summary(stale, False)
             watch = self.watch(key, record)
             changes = self.notifications.submit(watch.changes).result()
             cached = self.cache.get(key)
@@ -222,40 +165,49 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 row["oid"] != cached["head"] or row["binding"] != cached.get("binding"))
             if (changes == set() and cached and not moved and cached["state"] in ("clean", "changed")
                     and cached.get("scope", "saved") == "saved" and count_current(self.hints.get(key))):
-                del row["stale"]
-                row["summary"] = cached
-                return True
+                return Summary({**row, "summary": cached}, True)
+
             self.cache.pop(key, None)
-            # Hidden rows need no summary yet. A source edit invalidates
-            # counts, but only Git metadata can change the branch or tip.
-            return (not moved and changes is not None
-                    and all(path.partition("/")[0].lower() != ".git" for path in changes))
+            # Only Git metadata can invalidate the branch or tip.
+            valid = (not moved and changes is not None
+                     and all(path.partition("/")[0].lower() != ".git" for path in changes))
+            return Summary(stale, valid)
         finally:
             lane.release()
 
-    def list_trees(self, compact=False, force=False):
-        # Inventory and counts have different lifetimes. Recheck discovery
-        # on metadata changes, new locations, expiry or a manual refresh.
-        if compact and not force:
-            recent = self.trees.recent()
-            if recent and all(self.fill_summary(row) for row in recent):
-                return recent
+    def _recent(self) -> list[Payload] | None:
+        recent = self.trees.recent()
+        if not recent:
+            return None
+        rows: list[Payload] = []
+        for row in recent:
+            summary = self._summary(row)
+            if not summary.valid:
+                return None
+            rows.append(summary.row)
+        return rows
+
+    def list_trees(self, compact: bool = False, force: bool = False) -> list[Payload] | list[WorktreeRow]:
+        # Inventory and counts have different lifetimes.
+        recent = self._recent() if compact and not force else None
+        if recent is not None:
+            return recent
         items = self.trees.public()
         existing = {item["id"] for item in items}
         for identity in set(self.watches) - existing:
             with self.worktree_lock(identity):
-                if self.trees.get(identity) is None:
-                    watch = self.watches.pop(identity, None)
-                    if watch:
-                        watch.close()
-                    self.cache.pop(identity, None)
-                    self.hints.pop(identity, None)
+                if self.trees.get(identity) is not None:
+                    continue
+                watch = self.watches.pop(identity, None)
+                if watch:
+                    watch.close()
+                self.cache.pop(identity, None)
+                self.hints.pop(identity, None)
         if compact:
-            for row in items:
-                self.fill_summary(row)
+            return [self._summary(row).row for row in items]
         return items
 
-    def selected_checkout(self, identity):
+    def selected_checkout(self, identity: object) -> Checkout:
         if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity):
             raise ReviewError("Choose a worktree from the list.")
         record = self.trees.get(identity)
@@ -266,7 +218,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             raise ReviewError("Worktree replaced. Refresh the list.")
         return checkout
 
-    def story_hints(self, ref, *, opening=False, force=False):
+    def story_hints(self, ref: Record, *, opening: bool = False, force: bool = False) -> Payload:
         """Share checked config and inventory hints, including counts for an open.
 
         LiveRepo checks the config bytes, base and index stamp before reuse
@@ -280,22 +232,24 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self.cache.pop(key, None)
             return {}
         lane = self.worktree_lock(key)
-        if not ref["tip"] and lane.acquire(blocking=False):
-            try:
-                memo = self.hints.get(key)
-                if memo:
-                    hints = {k: memo[k] for k in ("config", "excludes", "autocrlf", "filters", "paths", "index")
-                             if k in memo}
-                    watch = self.watches.get(key)
-                    if (opening and key in self.cache and "numstat" in memo and memo["numstat"][0] == ref["baseline"]
-                            and watch and watch.unchanged()):
-                        hints["numstat"] = memo["numstat"]
-                    return hints
-            finally:
-                lane.release()
-        return self.trees.config(key)
+        if ref["tip"] or not lane.acquire(blocking=False):
+            return self.trees.config(key)
+        try:
+            memo = self.hints.get(key)
+            if not memo:
+                return self.trees.config(key)
+            hints = {k: memo[k] for k in ("config", "excludes", "autocrlf", "filters", "paths", "index")
+                     if k in memo}
+            watch = self.watches.get(key)
+            numstat = memo.get("numstat")
+            if (opening and key in self.cache and isinstance(numstat, tuple) and numstat[0] == ref["baseline"]
+                    and watch and watch.unchanged()):
+                hints["numstat"] = numstat
+            return hints
+        finally:
+            lane.release()
 
-    def live_story_count(self, ref):
+    def live_story_count(self, ref: Record) -> Payload | None:
         """A live slice starting at HEAD can share the matching All changes count."""
         if not self.cache:
             return None
@@ -317,7 +271,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             lane.release()
 
-    def watch_token(self, key):
+    def watch_token(self, key: str) -> object | None:
         lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
             return None
@@ -328,7 +282,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             lane.release()
 
-    def prepare_pins(self, visible):
+    def prepare_pins(self, visible: object) -> None:
         """One optional Git read for pins in a project already on screen."""
         if (not isinstance(visible, list) or not 1 <= len(visible) <= 24 or
                 not all(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key) for key in visible)):
@@ -350,26 +304,25 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 generation = watch.generation
                 refs = {key: ref for key, ref in pins.items() if projects[key] == tree}
                 counts = pinned_counts(refs, self.trees.config(tree))
-                self.pin_preview = tree, generation, refs, counts
+                self.pin_preview = PinPreview(tree, generation, refs, counts)
             finally:
                 self.pin_reader.release()
         except (ReviewError, OSError, ValueError, KeyError, TypeError):
             return  # Read-ahead is optional. Visible rows still have a normal request.
 
-    def prepared_counts(self, targets):
+    def prepared_counts(self, targets: dict[str, Record]) -> Counts:
         preview = self.pin_preview
         if not preview:
             return {}
-        tree, generation, refs, counts = preview
-        if generation is not self.watch_token(tree):
+        if preview.generation is not self.watch_token(preview.tree):
             return {}
         try:
-            saved_checkout(next(iter(refs.values())))
+            saved_checkout(next(iter(preview.refs.values())))
         except (ReviewError, OSError, ValueError, KeyError, TypeError):
             return {}
-        return {key: counts[key] for key, ref in refs.items() if targets.get(key) == ref}
+        return {key: preview.counts[key] for key, ref in preview.refs.items() if targets.get(key) == ref}
 
-    def story_index(self, known="", *, counts=True):
+    def story_index(self, known: str = "", *, counts: bool = True) -> Payload:
         groups, targets, version = self.stories.index(known)
         if not counts:
             return dict(stories=groups, version=version)
@@ -388,7 +341,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
         return dict(stories=groups, counts=ready, version=version)
 
     @contextmanager
-    def pin_slot(self):
+    def pin_slot(self) -> Iterator[None]:
         # One metadata-only batch can overlap the live counts. Other
         # repositories share the normal pool instead of queuing behind it.
         if not self.pin_reader.acquire(blocking=False):
@@ -400,9 +353,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             self.pin_reader.release()
 
-    def story_counts(self, items):
-        ready = {}
-        pins = {}
+    def story_counts(self, items: object) -> Counts:
+        ready: Counts = {}
+        pins: dict[str, dict[str, Record]] = {}
         for key, ref in self.stories.selected(items).items():
             if ref["tip"]:
                 identity = self.trees.story_key(ref)
@@ -415,91 +368,84 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 continue  # Isolate missing commits and oversized batches on the normal path.
         return ready
 
-    def edit_stories(self, data, known=""):
+    def edit_stories(self, data: object, known: str = "") -> Payload:
         if not isinstance(data, dict):
             raise ReviewError("Expected a story action.")
         action = data.get("action")
-        result = {}
-        changed = None
         if action == "add":
-            if data.keys() - {"action", "tree", "story", "title", "name", "commit", "base", "displayed"}:
-                raise ReviewError("Choose a known worktree.")
+            return self._add_story(data)
+
+        key, value = data.get("id"), data.get("value")
+        if action == "review" and value is not None:
+            self._verify_review(key, value)
+
+        if action == "edit-slice":
             with self.readers:
-                result = self.stories.add(self.selected_checkout(data.get("tree")),
-                                          title=data.get("title"), story=data.get("story"),
-                                          name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
-                                          displayed=data.get("displayed"))
-        elif action == "edit-slice":
-            with self.readers:
-                changed = self.stories.edit(action, data.get("id"), data.get("value"), known=known)
+                changed = self.stories.edit(action, key, value, known=known)
         else:
-            if action == "review" and data.get("value") is not None:
-                key, version = data.get("id"), data.get("value")
-                if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{16}", key):
-                    raise ReviewError("Choose an existing slice.")
-                with self.readers:
-                    current = self.story_reader.view(key, version, force=True)
-                require_review(current, version)
-            changed = self.stories.edit(action, data.get("id"), data.get("value"), known=known)
+            changed = self.stories.edit(action, key, value, known=known)
         if changed:
-            return dict(changed, result=result)
+            return dict(changed, result={})
+        return self._story_snapshot({})
+
+    def _verify_review(self, key: object, version: object) -> None:
+        if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{16}", key):
+            raise ReviewError("Choose an existing slice.")
+        with self.readers:
+            current = self.story_reader.view(key, version, force=True)
+        require_review(current, version)
+
+    def _add_story(self, data: Payload) -> Payload:
+        if data.keys() - {"action", "tree", "story", "title", "name", "commit", "base", "displayed"}:
+            raise ReviewError("Choose a known worktree.")
+        with self.readers:
+            result = self.stories.add(self.selected_checkout(data.get("tree")),
+                                      title=data.get("title"), story=data.get("story"),
+                                      name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
+                                      displayed=data.get("displayed"))
+        return self._story_snapshot(result)
+
+    def _story_snapshot(self, result: Payload) -> Payload:
         groups, _, version = self.stories.index()
         return dict(stories=groups, result=result, version=version)
 
-    def files(self, collection, key, file_id, page, known, force):
-        if collection == "stories":
-            item = self.stories.get(key)
-            if not item:
-                return None
-            record, _ = item
-            if record["tip"]:
-                raise ReviewError("Choose a live slice to browse saved files.")
-        else:
-            record = self.trees.get(key)
-            if not record:
-                return None
-        return self.file_browser.read(record, file_id, page, known, force)
-
-    def page(self, collection, key, scope, page):
-        # Resolve a version in a fresh, authenticated comparison. Never accept
-        # a file path, a Git object ID or a revision from the browser here.
+    def page(self, collection: str, key: str, scope: str, page: tuple[str, int]) -> Payload | None:
+        # Resolve a version in a fresh comparison, never a client-provided path or revision.
         with self.readers:
-            if collection == "stories":
-                item = self.stories.get(key)
-                if not item:
-                    return None
-                record, _ = item
-                if record["tip"]:
-                    return pinned(record, {}, page=page)
-            else:
-                record = self.trees.get(key)
-                if not record:
-                    return None
-            return scan(record, scope=scope, page=page)
+            target = Target(collection, key)
+            # Require the same registration used by the foreground file browser.
+            resolved = self.resolve_target.Execute(target)
+            if isinstance(resolved, Failure):
+                raise resolved.cause or ReviewError(resolved.reason)
+            if resolved.value is None:
+                return None
+            if resolved.value.get("tip"):
+                return pinned(resolved.value, {}, page=page)
+            return scan(resolved.value, scope=scope, page=page)
 
-    def server_bind(self):
+    def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def process_request(self, request, address):
+    def process_request(self, request: socket.socket, address: Address) -> None:
         if not self.clients.acquire(blocking=False):
             self.shutdown_request(request)
             return
         request.settimeout(5)
         super().process_request(request, address)
 
-    def process_request_thread(self, request, address):
+    def process_request_thread(self, request: socket.socket, address: Address) -> None:
         try:
             super().process_request_thread(request, address)
         finally:
             self.clients.release()
 
-    def handle_error(self, request, address):
+    def handle_error(self, request: socket.socket, address: Address) -> None:
         # Never print request paths, headers or source in a terminal traceback.
         pass
 
-    def run(self):
+    def run(self) -> None:
         while not self.stopping.is_set():
             self.handle_request()
             if self.updates and self.close_at is None and self.window_id != "" and not self.stopping.is_set():
@@ -509,15 +455,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 self.stopping.set()
         self.stopping.set()
 
-    def wait_for_change(self, collection, key, version):
+    def wait_for_change(self, collection: str, key: str, version: str) -> bool | None:
         # Hold neither a Git reader nor a worktree lock while the browser
         # waits. A timeout or a tab change must not delay another selection.
         if collection == "stories":
             reader = self.story_reader
             with reader.lock:
-                if reader.item != key:
-                    return None
-                watch, cached = reader.watch, reader.summary
+                watch = reader.watch if reader.item == key else None
+                cached = reader.summary
         else:
             watch, cached = self.watches.get(key), self.cache.get(key)
         if not watch:
@@ -531,7 +476,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             self.waiters.release()
 
-    def current(self, identity, detail, known=None, *, force=False, scope="saved", partial=False):
+    def current(self, identity: str, detail: bool, known: str | None = None, *, force: bool = False,
+                scope: str = "saved", partial: bool = False) -> Payload | None:
         with self.worktree_lock(identity):
             record = self.trees.get(identity)
             if not record:
@@ -542,10 +488,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
             changes = self.notifications.submit(self.checks.poll, watch, record, cached, active, scope).result()
             if changes == set() and cached and not count_current(self.hints.get(identity)):
                 changes = None
-            if not force and changes == set() and cached and cached.get("scope", "saved") == scope:
-                matches = cached["state"] == "changed" and (not detail or cached["version"] == known)
-                if cached["state"] == "clean" or matches:
-                    return cached
+            if not force and changes == set() and cached and self._matches(cached, detail, known, scope):
+                return cached
             if identity not in self.hints:
                 self.hints[identity] = self.trees.config(identity)
             with self.readers:
@@ -567,13 +511,23 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self.cache[identity] = {k:v for k,v in result.items() if k != "model"}
             return result
 
+    @staticmethod
+    def _matches(cached: Payload, detail: bool, known: str | None, scope: str) -> bool:
+        if cached.get("scope", "saved") != scope:
+            return False
+        if cached["state"] == "clean":
+            return True
+        return cached["state"] == "changed" and (not detail or cached["version"] == known)
+
 
 class Request(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    server: Dashboard
+
+    def log_message(self, *args: object) -> None:
         pass
 
-    def reply(self, status, data=None, html=False):
-        body = data if html else json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
+    def reply(self, status: int, data: object = None, html: bool = False) -> None:
+        body = data if html and isinstance(data, bytes) else json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
         self.send_response_only(status)
         self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -586,10 +540,10 @@ class Request(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_error(self, code, message=None, explain=None):
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         self.reply(code)
 
-    def route(self):
+    def route(self) -> None:
         server = self.server
         if self.headers.get_all("Host") != [server.authority]:
             return self.reply(403)
@@ -601,214 +555,94 @@ class Request(BaseHTTPRequestHandler):
             return self.reply(403)
         auth = self.headers.get_all("Authorization") or []
         if self.command == "POST" and self.path == "/api/session":
-            # App launches put a one-use ticket, never the session token, in
-            # the browser command line. Retire it before sending the response.
-            with server.session_lock:
-                if (not server.open_ticket or len(auth) != 1 or
-                        not hmac.compare_digest(auth[0].encode(), b"Bearer " + server.open_ticket.encode())):
-                    return self.reply(403)
-                server.open_ticket = None
-                session = server.token
-            return self.reply(200, dict(token=session))
+            return self._redeem(auth)
         if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), b"Bearer " + server.token.encode()):
             return self.reply(403)
         if server.stopping.is_set():
             return self.reply(503)
         if self.command == "POST" and self.path in ("/api/window/open", "/api/window/close"):
-            key = self.headers.get("X-PeekCub-Window", "")
-            if not re.fullmatch(r"[0-9a-f]{32}", key) or server.window_id is None:
-                return self.reply(400)
-            with server.session_lock:
-                if self.path.endswith("/open"):
-                    server.window_id = key
-                    server.close_at = None
-                elif key == server.window_id:
-                    server.close_at = time.monotonic() + 3
-            return self.reply(200, True)
+            return self._window()
         if self.command == "GET" and self.path == "/api/preferences":
             settings = server.preferences.values
-            if server.choose_checkout:
-                settings = {**settings, "canOpen": True}
+            extra = {"canOpen": True} if server.choose_checkout else {}
             updates = server.updates.status() if server.updates else dict(state="offline" if server.offline else "source")
-            return self.reply(200, {**settings, "appUpdate": updates})
-        if server.updates and self.path == "/api/updates" and self.command in ("GET", "POST"):
-            if self.command == "POST":
-                server.updates.tick(manual=True)
-            return self.reply(200, server.updates.status())
-        install = re.fullmatch(r"/api/updates/install/([a-f0-9]{40})", self.path)
-        if server.updates and self.command == "POST" and install:
-            if not server.updates.install(install[1]):
-                return self.reply(409)
-            return self.reply(202, server.updates.status())
-        if server.updates and self.command == "POST" and self.path in ("/api/updates/on", "/api/updates/off"):
-            value = self.path.rsplit("/", 1)[1]
-            if not server.updates.enable(value == "on"):
-                return self.reply(409)
-            server.preferences.update("updates", value)
-            return self.reply(200, server.updates.status())
+            return self.reply(200, {**settings, **extra, "appUpdate": updates})
+        if server.updates and self.path.startswith("/api/updates"):
+            return self._updates(server.updates)
         if self.command == "POST" and self.path == "/api/open" and server.choose_checkout:
-            if not server.picker_lock.acquire(blocking=False):
-                return self.reply(409)
-            try:
-                chosen = server.choose_checkout()
-                if not chosen or server.stopping.is_set():
-                    return self.reply(200, {})
-                return self.reply(200, server.trees.include(chosen))
-            except ReviewError as exc:
-                return self.reply(200, dict(error=str(exc)))
-            except (OSError, ValueError):
-                return self.reply(200, dict(error="Choose the root folder of a local Git repository or worktree."))
-            finally:
-                server.picker_lock.release()
+            return self._open(server.choose_checkout)
         setting = re.fullmatch(r"/api/preferences/(sort|hideClean|theme|layout|wrap|landing|startup)/([a-z0-9]+)", self.path)
         if setting and self.command == "POST":
-            if server.preferences.update(*setting.groups()):
-                return self.reply(200, True)
-            return self.reply(400)
-        if self.command == "POST" and self.path in ("/api/graph", "/api/graph/diff", "/api/graph/counts"):
-            try:
-                length = self.headers.get("Content-Length", "")
-                if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
-                        not 0 < int(length) <= 8192 or self.headers.get("Transfer-Encoding")):
-                    return self.reply(400, dict(error="Send a small JSON graph request."))
-                data = json.loads(self.rfile.read(int(length)))
-                if not isinstance(data, dict):
-                    raise ReviewError("Expected a graph request.")
-                checkout = server.selected_checkout(data.get("tree"))
-                # These flags are a request-local copy. LiveRepo still checks
-                # the actual configuration bytes on each read.
-                config = server.trees.config(data["tree"])
-                if self.path == "/api/graph/counts":
-                    with server.pin_slot():
-                        result = graph.counts(checkout, data, config=config)
-                    return self.reply(200, result)
-                read = graph.history if self.path == "/api/graph" else graph.compare
-                with server.readers:
-                    result = read(checkout, data, config=config)
-                return self.reply(200, result)
-            except ReviewError as exc:
-                return self.reply(400, dict(error=str(exc)))
-            except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
-                return self.reply(400, dict(error="Cannot read local history. Refresh the graph."))
-        files = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/files(?:/([0-9a-f]{32})/([0-9]{1,10}))?", self.path)
-        if self.command == "GET" and files:
-            collection, key, file_id, number = files.groups()
-            known = self.headers.get("X-PeekCub-Version", "")
-            if (len(key) != (16 if collection == "stories" else 32)
-                    or known and not re.fullmatch(r"[0-9a-f]{64}(?:\.[0-9a-f]{64})?", known)):
-                return self.reply(400)
-            try:
-                result = server.files(collection, key, file_id, int(number or 0), known,
-                                      self.headers.get("X-PeekCub-Refresh") == "1")
-            except ReviewError as exc:
-                result = dict(reason=str(exc))
-            except (OSError, ValueError, TypeError, KeyError, IndexError):
-                result = dict(reason="Cannot read this checkout. Retrying…")
-            return self.reply(200 if result is not None else 404, result)
-        wait = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/wait", self.path)
-        if self.command == "GET" and wait:
-            collection, key = wait.groups()
-            version = self.headers.get("X-PeekCub-Version", "")
-            if len(key) != (16 if collection == "stories" else 32) or not re.fullmatch("[0-9a-f]{64}", version):
-                return self.reply(400)
-            return self.reply(200, server.wait_for_change(collection, key, version))
-        page = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/page/([0-9]{1,10})", self.path)
-        if self.command == "GET" and page:
-            collection, key, number = page.groups()
-            version = self.headers.get("X-PeekCub-Version", "")
-            scope = self.headers.get("X-PeekCub-Scope", "saved")
-            if (len(key) != (16 if collection == "stories" else 32)
-                    or not re.fullmatch(r"[0-9a-f]{104}(?:[0-9a-f]{24})?", version)
-                    or scope not in ("saved", "staged", "unstaged")):
-                return self.reply(400)
-            try:
-                result = server.page(collection, key, scope, (version, int(number)))
-            except ReviewError as exc:
-                result = dict(reason=str(exc))
-            except (OSError, ValueError, TypeError, KeyError, IndexError):
-                result = dict(reason="File unavailable. Refresh the review.")
-            return self.reply(200 if result is not None else 404, result)
-        if self.path == "/api/stories" or self.path.startswith("/api/stories/"):
-            return self.story_route()
-        if self.command == "GET" and self.path == "/api/worktrees":
-            return self.reply(200, server.list_trees(self.headers.get("X-PeekCub-Delta") == "1",
-                                                     self.headers.get("X-PeekCub-Refresh") == "1"))
-        tree = re.fullmatch(r"/api/worktrees/([0-9a-f]{32})(/view)?", self.path)
-        if tree and self.command == "GET":
-            identity, view = tree.groups()
-            scope = self.headers.get("X-PeekCub-Scope", "saved")
-            if scope not in ("saved", "staged", "unstaged") or (not view and scope != "saved"):
-                return self.reply(400)
-            result = server.current(identity, bool(view), self.headers.get("X-PeekCub-Version"),
-                                    force=self.headers.get("X-PeekCub-Refresh") == "1", scope=scope,
-                                    partial=self.headers.get("X-PeekCub-Delta") == "2")
-            return self.reply(200 if result is not None else 404, result)
+            saved = server.preferences.update(*setting.groups())
+            return self.reply(200 if saved else 400, True if saved else None)
         if self.path == "/api/stop" and self.command == "POST":
             server.stopping.set()
             return self.reply(200, True)
-        self.reply(404)
 
-    def story_route(self):
+        # Review requests may access local files only after session checks.
+        server.reviews.Process(self)
+
+    def _redeem(self, auth: list[str]) -> None:
+        # Retire the one-use launch ticket before sending the token.
         server = self.server
-        try:
-            if self.command == "GET" and self.path == "/api/stories/live-count":
-                return self.reply(200, dict(live=server.stories.live_count()))
-            if self.path == "/api/stories" or (self.command == "POST" and
-                                                self.path in ("/api/stories/counts", "/api/stories/prepare")):
-                if self.command == "GET":
-                    mode = self.headers.get("X-PeekCub-Delta")
-                    if mode in ("1", "2"):
-                        known = self.headers.get("X-PeekCub-Version", "")
-                        return self.reply(200, server.story_index(known, counts=mode == "1"))
-                    return self.reply(200, server.stories.list())
-                length = self.headers.get("Content-Length", "")
-                if (self.headers.get_content_type() != "application/json" or not length.isdigit() or
-                        not 0 < int(length) <= 8192 or self.headers.get("Transfer-Encoding")):
-                    return self.reply(400, dict(error="Send a small JSON story action."))
-                data = json.loads(self.rfile.read(int(length)))
-                if self.path == "/api/stories/prepare":
-                    server.prepare_pins(data)
-                    return self.reply(200, True)
-                if self.path == "/api/stories/counts":
-                    return self.reply(200, server.story_counts(data))
-                return self.reply(200, server.edit_stories(data, self.headers.get("X-PeekCub-Version", "")))
-            commits = re.fullmatch(r"/api/stories/commits/([0-9a-f]{32}|[0-9a-f]{16})", self.path)
-            if self.command == "GET" and commits:
-                with server.readers:
-                    key = commits[1]
-                    if len(key) == 16:
-                        items = server.stories.commits(key)
-                    else:
-                        items = recent_commits(server.selected_checkout(key), memo=server.trees.config(key))
-                return self.reply(200, items)
-            item = re.fullmatch(r"/api/stories/([0-9a-f]{16})(/view)?", self.path)
-            if self.command == "GET" and item:
-                key, detail = item.groups()
-                force = self.headers.get("X-PeekCub-Refresh") == "1"
-                try:
-                    if detail:
-                        scope = self.headers.get("X-PeekCub-Scope", "saved")
-                        if scope not in ("saved", "staged", "unstaged"):
-                            return self.reply(400)
-                        # StoryReader already serializes the foreground diff.
-                        # Don't make it wait behind the list's background scans.
-                        data = server.story_reader.view(key, self.headers.get("X-PeekCub-Version"), force, scope,
-                                                        partial=self.headers.get("X-PeekCub-Delta") == "2")
-                    else:
-                        with server.readers:
-                            data = server.story_summaries.read(key, force)
-                except ReviewError as exc:
-                    data = dict(state="unavailable", reason=str(exc))
-                except (OSError, ValueError, KeyError, TypeError, IndexError):
-                    data = dict(state="unavailable", reason="Restore the original repository to resume this slice.")
-                return self.reply(200 if data is not None else 404, data)
-            return self.reply(404)
-        except ReviewError as exc:
-            return self.reply(400, dict(error=str(exc)))
-        except (ValueError, OSError, KeyError, TypeError, RecursionError):
-            return self.reply(400, dict(error="Check the story, worktree and local revision."))
+        with server.session_lock:
+            if (not server.open_ticket or len(auth) != 1 or
+                    not hmac.compare_digest(auth[0].encode(), b"Bearer " + server.open_ticket.encode())):
+                return self.reply(403)
+            server.open_ticket = None
+            session = server.token
+        return self.reply(200, dict(token=session))
 
-    def handle_api(self):
+    def _window(self) -> None:
+        server = self.server
+        key = self.headers.get("X-PeekCub-Window", "")
+        if not re.fullmatch(r"[0-9a-f]{32}", key) or server.window_id is None:
+            return self.reply(400)
+        with server.session_lock:
+            if self.path.endswith("/open"):
+                server.window_id = key
+                server.close_at = None
+            elif key == server.window_id:
+                server.close_at = time.monotonic() + 3
+        return self.reply(200, True)
+
+    def _updates(self, updates: AppUpdates) -> None:
+        if self.path == "/api/updates" and self.command == "POST":
+            updates.tick(manual=True)
+        if self.path == "/api/updates":
+            return self.reply(200, updates.status())
+        if self.command != "POST":
+            return self.reply(404)
+        install = re.fullmatch(r"/api/updates/install/([a-f0-9]{40})", self.path)
+        if install and not updates.install(install[1]):
+            return self.reply(409)
+        if install:
+            return self.reply(202, updates.status())
+        if self.path not in ("/api/updates/on", "/api/updates/off"):
+            return self.reply(404)
+        value = self.path.rsplit("/", 1)[1]
+        if not updates.enable(value == "on"):
+            return self.reply(409)
+        self.server.preferences.update("updates", value)
+        return self.reply(200, updates.status())
+
+    def _open(self, choose_checkout: Callable[[], Path | None]) -> None:
+        server = self.server
+        if not server.picker_lock.acquire(blocking=False):
+            return self.reply(409)
+        try:
+            chosen = choose_checkout()
+            if not chosen or server.stopping.is_set():
+                return self.reply(200, {})
+            return self.reply(200, server.trees.include(chosen))
+        except ReviewError as exc:
+            return self.reply(200, dict(error=str(exc)))
+        except (OSError, ValueError):
+            return self.reply(200, dict(error="Choose the root folder of a local Git repository or worktree."))
+        finally:
+            server.picker_lock.release()
+
+    def handle_api(self) -> None:
         try:
             self.route()
         except (OSError, ReviewError, ValueError, TypeError):

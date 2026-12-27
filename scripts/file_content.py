@@ -6,33 +6,49 @@ from io import BytesIO
 from itertools import zip_longest
 import os
 import stat
+from pathlib import Path
+from typing import BinaryIO, ContextManager, Final, Iterator, TypedDict
 
-from local_git import ReviewError, link, local_directory, safe_path
-from snapshot import require
+from local_git import Repository, ReviewError, link, local_directory, safe_path
+from snapshot import Change, require
+
+
+class Page(TypedDict, total=False):
+    view: str
+    pages: int
+    text: str
+    sizes: list[int]
+    offset: int
+    before: str
+    after: str
+    previousChange: int
+    nextChange: int
+    number: int
+
 
 # Text is paged by decoded characters, so a multibyte character is never split.
-TEXT_PAGE = 65536
-BYTE_PAGE = 4096
+TEXT_PAGE: Final = 65536
+BYTE_PAGE: Final = 4096
 
 
-def file_entry(path):
+def file_entry(path: Path) -> os.stat_result:
     local_directory(path.parent)
     return path.lstat()
 
 
-def require_regular(entry):
+def require_regular(entry: os.stat_result) -> None:
     require(stat.S_ISREG(entry.st_mode) and not link(entry) and entry.st_nlink == 1,
             "The file is linked or not a regular file.")
 
 
-def saved_file(repo, name):
+def saved_file(repo: Repository, name: str) -> ContextManager[BinaryIO]:
     safe_path(name)
     path = repo.root / name
     return open_checked(path, file_entry(path))
 
 
 @contextmanager
-def open_checked(path, entry):
+def open_checked(path: Path, entry: os.stat_result) -> Iterator[BinaryIO]:
     require_regular(entry)
     with path.open("rb") as source:
         require(os.path.samestat(entry, os.fstat(source.fileno())), "File replaced. Refresh the review.")
@@ -43,9 +59,9 @@ def open_checked(path, entry):
                 and entry.st_mtime_ns == after.st_mtime_ns, "File changed during refresh. Retrying.")
 
 
-def new_file(repo, name, *, detail):
+def new_file(repo: Repository, name: str, *, detail: bool) -> Change:
     """Count and fingerprint the entire file even when the inline buffer fills up."""
-    change = dict(path=name, kind="A", hunks=[], note=None, untracked=True)
+    change = Change(path=name, kind="A", hunks=[], note=None, untracked=True)
     if name.endswith("/"):
         return dict(change, path=name[:-1], note="Embedded repository · Open its worktree to review it", blocked=True)
     try:
@@ -67,7 +83,8 @@ def new_file(repo, name, *, detail):
         return dict(change, note=str(exc), blocked=True)
 
 
-def read_added(repo, source, change, detail):
+def read_added(repo: Repository, source: BinaryIO, change: Change, detail: bool) -> Change:
+    change = change.copy()
     digest = sha256() if detail else None
     decoder = codecs.getincrementaldecoder("utf8")()
     size = lines = 0
@@ -114,7 +131,7 @@ def read_added(repo, source, change, detail):
     return change
 
 
-def fingerprint(repo, name):
+def fingerprint(repo: Repository, name: str) -> str:
     digest = sha256()
     with saved_file(repo, name) as source:
         for block in iter(lambda: source.read(65536), b""):
@@ -122,7 +139,7 @@ def fingerprint(repo, name):
     return digest.hexdigest()
 
 
-def text_page(stream, number, view, expected=None):
+def text_page(stream: BinaryIO, number: int, view: str, expected: str | None = None) -> Page:
     start = number * TEXT_PAGE
     stop = start + TEXT_PAGE
     offset = 0
@@ -145,7 +162,7 @@ def text_page(stream, number, view, expected=None):
 
 
 @contextmanager
-def side(repo, change, after):
+def side(repo: Repository, change: Change, after: bool) -> Iterator[BinaryIO]:
     """Only read objects identified by Git or a guarded file in the current review."""
     oid = change.get("objects", ("", ""))[int(after)]
     if oid.strip("0"):
@@ -158,8 +175,8 @@ def side(repo, change, after):
         yield BytesIO()
 
 
-def byte_page(repo, change, number):
-    result = dict(view="bytes", pages=0, sizes=[0, 0], offset=number*BYTE_PAGE)
+def byte_page(repo: Repository, change: Change, number: int) -> Page:
+    result = Page(view="bytes", pages=0, sizes=[0, 0], offset=number*BYTE_PAGE)
     digest = sha256()
     with side(repo, change, False) as before, side(repo, change, True) as after:
         pairs = zip_longest(iter(lambda: before.read(BYTE_PAGE), b""),
@@ -181,7 +198,8 @@ def byte_page(repo, change, number):
     return result
 
 
-def read_page(repo, change, number, base, *, staged, end):
+def read_page(repo: Repository, change: Change, number: int, base: str | None, *, staged: bool,
+              end: str | None) -> Page:
     view = change.get("view", "patch")
     require(not change.get("blocked"), "Cannot open this file safely.")
     if view == "bytes":

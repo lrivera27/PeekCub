@@ -1,36 +1,79 @@
 """List safe files in a live checkout and read pages from one selected file."""
 import codecs
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
 import stat
+from typing import BinaryIO, Final, NotRequired, TypeAlias, TypedDict
 
 from file_content import BYTE_PAGE, require_regular, saved_file
-from live_git import LiveRepo
+from live_git import Checkout, LiveRepo
 from local_git import ReviewError, link, local_directory, safe_path
 from snapshot import require
 
-TEXT_PAGE = 1024 * 1024
-TEXT_EDGE = 4096
+TEXT_PAGE: Final = 1024 * 1024
+TEXT_EDGE: Final = 4096
 # A UTF-8 character can leave three continuation bytes and a CRLF at EOF.
-TEXT_TRAILER = 3 + len(b"\r\n")
-SAMPLE_SIZE = 65536
-MAX_SCAN_ENTRIES = 400_000
-MAX_EXCLUDE_LENGTH = 8192
-UNTRACKED_WARNING = "Untracked files are unavailable because Git ignore rules could not be checked safely."
-STALE_WARNING = "This file is no longer available."
+TEXT_TRAILER: Final = 3 + len(b"\r\n")
+SAMPLE_SIZE: Final = 65536
+MAX_SCAN_ENTRIES: Final = 400_000
+MAX_EXCLUDE_LENGTH: Final = 8192
+UNTRACKED_WARNING: Final = "Untracked files are unavailable because Git ignore rules could not be checked safely."
+STALE_WARNING: Final = "This file is no longer available."
 
 
-def digest(value):
-    data = json.dumps(value, separators=(",", ":")).encode("ascii")
-    return sha256(data)
+InventoryStamp: TypeAlias = tuple[bytes, str, tuple[int, int, int] | None]
+SourceStamp: TypeAlias = tuple[str, int, int, int, int, int]
 
 
-def tracked_paths(repo):
+class FileRow(TypedDict):
+    id: str
+    path: str
+    untracked: NotRequired[bool]
+
+
+class FileSource(TypedDict):
+    id: str
+    path: str
+    version: str
+    size: int
+    lines: list[str]
+    page: int
+    pages: int
+    view: str
+    note: NotRequired[str]
+
+
+class FileListing(TypedDict):
+    version: str
+    branch: str
+    source: FileSource | None
+    pathPrefix: NotRequired[str]
+    files: NotRequired[list[FileRow]]
+    warning: NotRequired[str]
+
+
+@dataclass(frozen=True, slots=True)
+class Catalog:
+    stamp: InventoryStamp
+    files: dict[str, FileRow]
+    modules: set[str]
+    version: str
+    incomplete: bool
+
+
+def _encoded(value: object) -> bytes:
+    return json.dumps(value, separators=(",", ":")).encode("ascii")
+
+
+def tracked_paths(repo: LiveRepo) -> tuple[set[str], set[str]]:
     raw = repo.read("ls-files", "--cached", "--stage", "-z")
     require(raw.count(b"\0") <= MAX_SCAN_ENTRIES, "Checkout is too large.")
-    files, modules = set(), set()
+    files: set[str] = set()
+    modules: set[str] = set()
     for row in raw.split(b"\0"):
         meta, _, path = row.partition(b"\t")
         mode = meta.partition(b" ")[0]
@@ -48,13 +91,13 @@ def tracked_paths(repo):
 class SafePaths:
     """Validate parents before inspecting descendants, including directories Git would traverse."""
 
-    def __init__(self, root, modules):
+    def __init__(self, root: Path, modules: set[str]) -> None:
         local_directory(root)
         self.root = root
         self.modules = modules
-        self.parents = {"": True}
+        self.parents: dict[str, bool] = {"": True}
 
-    def directory(self, folder):
+    def directory(self, folder: str) -> bool:
         if os.path.normcase(folder) in self.modules:
             return False
         path = self.root / folder
@@ -70,7 +113,7 @@ class SafePaths:
         except OSError:
             return False
 
-    def regular(self, name):
+    def regular(self, name: str) -> bool:
         try:
             safe_path(name)
             parent = ""
@@ -85,8 +128,10 @@ class SafePaths:
             return False
         return True
 
-    def blocked_directories(self, repo):
-        blocked, pending, children = set(), [""], []
+    def blocked_directories(self, repo: LiveRepo) -> set[str]:
+        blocked: set[str] = set()
+        pending = [""]
+        children: list[str] = []
         remaining = MAX_SCAN_ENTRIES
         # Batch the first three levels (e.g. node_modules or src/project/bin).
         batches = 3
@@ -121,7 +166,7 @@ class SafePaths:
                 blocked.add(folder)
         return blocked
 
-    def allowed_directory(self, name):
+    def allowed_directory(self, name: str) -> bool:
         try:
             safe_path(name)
         except ReviewError:
@@ -129,7 +174,7 @@ class SafePaths:
         return self.directory(name)
 
 
-def exists(path):
+def exists(path: Path) -> bool:
     try:
         path.lstat()
     except (FileNotFoundError, NotADirectoryError):
@@ -137,7 +182,7 @@ def exists(path):
     return True
 
 
-def check_ignore(path):
+def check_ignore(path: Path) -> None:
     try:
         entry = path.lstat()
     except FileNotFoundError:
@@ -145,11 +190,11 @@ def check_ignore(path):
     require_regular(entry)
 
 
-def exclusion(name):
+def exclusion(name: str) -> str:
     return "--exclude=/" + re.sub(r"([\\\[\]*?])", r"\\\1", name)
 
 
-def ignored_directories(repo, folders, blocked):
+def ignored_directories(repo: LiveRepo, folders: list[str], blocked: set[str]) -> set[str]:
     # Keep skipped directories out of the later ls-files walk even if an
     # ignore rule changes. Fall back if the literal exclusions might not fit.
     if not folders or sum(len(exclusion(name)) + 1 for name in (*blocked, *folders)) > MAX_EXCLUDE_LENGTH:
@@ -166,7 +211,7 @@ def ignored_directories(repo, folders, blocked):
     return {name for name in folders if "./" + name in matches}
 
 
-def untracked_paths(repo, guard):
+def untracked_paths(repo: LiveRepo, guard: SafePaths) -> list[str] | None:
     if repo.custom_excludes:
         return None
     try:
@@ -175,18 +220,27 @@ def untracked_paths(repo, guard):
         excludes = tuple(exclusion(name) for name in sorted(blocked))
         require(sum(len(arg) + 1 for arg in excludes) <= MAX_EXCLUDE_LENGTH,
                 "Too many unsafe directories to check untracked files.")
-        repo.untracked_args = (*LiveRepo.all_untracked_args, *excludes)
-        return repo.untracked()
+        return _untracked(repo, excludes)
     except (OSError, ReviewError, UnicodeError):
         return None
 
 
-def page_number(number, size, capacity):
+def _untracked(repo: LiveRepo, options: tuple[str, ...]) -> list[str] | None:
+    # Keep Git's second pass for user excludes on the same literal selection.
+    original = repo.untracked_args
+    try:
+        repo.untracked_args = (*LiveRepo.all_untracked_args, *options)
+        return repo.untracked()
+    finally:
+        repo.untracked_args = original
+
+
+def page_number(number: int, size: int, capacity: int) -> tuple[int, int]:
     pages = max(1, (size + capacity - 1) // capacity)
     return (number if number < pages else 0), pages
 
 
-def text_boundary(data, offset, eof):
+def text_boundary(data: bytes, offset: int, eof: bool) -> int:
     """Prefer complete lines and always leave multibyte characters intact."""
     if offset == 0 or offset == len(data) or data[offset - 1] == 10:
         return offset
@@ -199,7 +253,7 @@ def text_boundary(data, offset, eof):
     return offset
 
 
-def text_block(source, size, number, pages):
+def text_block(source: BinaryIO, size: int, number: int, pages: int) -> tuple[bytes, int]:
     start = number * TEXT_PAGE
     stop = size if number + 1 == pages else start + TEXT_PAGE
     origin = max(0, start - 1)
@@ -213,7 +267,7 @@ def text_block(source, size, number, pages):
     return data[first:last], origin + first
 
 
-def hex_lines(data, offset):
+def hex_lines(data: bytes, offset: int) -> list[str]:
     lines = []
     for index in range(0, len(data), 16):
         row = data[index:index+16]
@@ -222,7 +276,7 @@ def hex_lines(data, offset):
     return lines
 
 
-def text_sample(data, eof):
+def text_sample(data: bytes, eof: bool) -> bool:
     if b"\0" in data:
         return False
     try:
@@ -232,13 +286,16 @@ def text_sample(data, eof):
     return True
 
 
-def read_source(repo, selected, number, memo):
+def read_source(repo: LiveRepo, selected: FileRow, number: int, binary_hint: object) -> tuple[FileSource,
+                SourceStamp | None]:
     with saved_file(repo, selected["path"]) as source:
         entry = os.fstat(source.fileno())
         size = entry.st_size
         stamp = (selected["id"], entry.st_dev, entry.st_ino, entry.st_mtime_ns, entry.st_ctime_ns, size)
         sample = source.read(SAMPLE_SIZE)
-        binary = memo.get("browse_binary") == stamp or not text_sample(sample, len(sample) == size)
+        binary = binary_hint == stamp or not text_sample(sample, len(sample) == size)
+        discovered: SourceStamp | None = None
+        lines: list[str] | None = None
         if not binary:
             number, pages = page_number(number, size - TEXT_TRAILER, TEXT_PAGE)
             data, offset = text_block(source, size, number, pages)
@@ -246,59 +303,62 @@ def read_source(repo, selected, number, memo):
                 lines = repo.text_lines(data)
             except UnicodeDecodeError:
                 lines = None
-            if lines is None:
-                binary = True
-                memo["browse_binary"] = stamp
-                number = offset // BYTE_PAGE
-        if binary:
+        if not binary and lines is None:
+            discovered = stamp
+            number = offset // BYTE_PAGE
+        if lines is None:
             number, pages = page_number(number, size, BYTE_PAGE)
             offset = number * BYTE_PAGE
             source.seek(offset)
             data = source.read(BYTE_PAGE)
             lines = hex_lines(data, offset)
-        view = "bytes" if binary else "text"
-        version = digest((stamp, view, number))
+            view = "bytes"
+        else:
+            view = "text"
+        version = sha256(_encoded((stamp, view, number)))
         version.update(data)
-        result = dict(id=selected["id"], path=selected["path"], version=version.hexdigest(),
-                      size=size, lines=lines, page=number, pages=pages, view=view)
+        result = FileSource(id=selected["id"], path=selected["path"], version=version.hexdigest(),
+                            size=size, lines=lines, page=number, pages=pages, view=view)
         if not size:
             result["note"] = "Empty file"
-        return result
+        return result, discovered
 
 
-def inventory(repo, identity, stamp):
+def inventory(repo: LiveRepo, identity_data: bytes, stamp: InventoryStamp) -> Catalog:
     tracked, modules = tracked_paths(repo)
     guard = SafePaths(repo.root, modules)
     untracked = untracked_paths(repo, guard)
     paths = tracked | set(untracked or ())
     require(len(paths) <= MAX_SCAN_ENTRIES, "Checkout is too large.")
-    files = {}
-    version = digest(stamp[1])
+    files: dict[str, FileRow] = {}
+    identity = sha256(identity_data)
+    version = sha256(_encoded(stamp[1]))
     for name in sorted(paths):
         if not guard.regular(name):
             continue
         key = identity.copy()
         key.update(name.encode("utf8"))
-        row = dict(id=key.hexdigest()[:32], path=name)
+        row = FileRow(id=key.hexdigest()[:32], path=name)
         if name not in tracked:
             row["untracked"] = True
         files[row["id"]] = row
         version.update(key.digest())
         version.update(b"T" if name in tracked else b"U")
-    return dict(stamp=stamp, files=files, modules=modules, version=version.hexdigest(), incomplete=untracked is None)
+    return Catalog(stamp, files, modules, version.hexdigest(), untracked is None)
 
 
-def reusable(repo, catalog, stamp, known, file_id, changes):
+def reusable(repo: LiveRepo, catalog: Catalog, stamp: InventoryStamp, known: str,
+             file_id: str | None, changes: set[str] | None) -> bool:
     """A quiet native watch can save a full walk when switching files or pages."""
-    if changes is None or not catalog or catalog["stamp"] != stamp or known != catalog["version"]:
+    if changes is None or file_id is None or catalog.stamp != stamp or known != catalog.version:
         return False
-    selected = catalog["files"].get(file_id)
+    selected = catalog.files.get(file_id)
     if not selected:
         return False
     name = selected["path"]
     if changes and (changes != {name} or name.rpartition("/")[2].casefold() == ".gitignore"):
         return False
-    if not SafePaths(repo.root, catalog["modules"]).regular(name):
+    if not SafePaths(repo.root, catalog.modules).regular(name):
         return False
     if not selected.get("untracked"):
         return True
@@ -307,15 +367,13 @@ def reusable(repo, catalog, stamp, known, file_id, changes):
     try:
         check_ignore(repo.common / "info" / "exclude")
         repo.guard_selection([name])
-        repo.untracked_args = (*LiveRepo.all_untracked_args, "--", name)
-        return repo.untracked() == [name]
+        return _untracked(repo, ("--", name)) == [name]
     except (OSError, ReviewError, UnicodeError):
         return False
-    finally:
-        repo.untracked_args = LiveRepo.untracked_args
 
 
-def browse(checkout, file_id=None, page=0, *, branch=None, known="", memo=None, changes=None):
+def browse(checkout: Checkout, file_id: str | None = None, page: int = 0, *, branch: str | None = None,
+           known: str = "", memo: dict[str, object] | None = None, changes: set[str] | None = None) -> FileListing:
     """Return fresh file metadata and optional source for a worktree-bound ID."""
     require(file_id is None or isinstance(file_id, str) and re.fullmatch(r"[0-9a-f]{32}", file_id),
             "Invalid file selection.")
@@ -327,37 +385,44 @@ def browse(checkout, file_id=None, page=0, *, branch=None, known="", memo=None, 
     repo = LiveRepo(checkout, memo=memo)
     binding = repo.branch()
     require(branch is None or binding == branch, "The checked out branch changed. Refresh the worktree list.")
-    identity = digest((str(checkout.root), checkout.identity()))
+    identity = _encoded((str(checkout.root), checkout.identity()))
     index = repo.index_stamp()
-    stamp = identity.digest(), binding, index
+    stamp = sha256(identity).digest(), binding, index
     catalog = memo.pop("catalog", None)
-    if not reusable(repo, catalog, stamp, known, file_id, changes):
+    if not isinstance(catalog, Catalog) or not reusable(repo, catalog, stamp, known, file_id, changes):
         catalog = inventory(repo, identity, stamp)
-    modules = catalog["modules"]
-    selected = catalog["files"].get(file_id)
-    warnings = [UNTRACKED_WARNING] if catalog["incomplete"] else []
+    selected = catalog.files.get(file_id) if file_id is not None else None
+    warnings = [UNTRACKED_WARNING] if catalog.incomplete else []
 
-    source = None
-    if selected is not None:
-        # A nested repo may have appeared since the listing was produced.
-        try:
-            fresh = SafePaths(repo.root, modules)
-            if fresh.regular(selected["path"]):
-                source = read_source(repo, selected, page, memo)
-                if not SafePaths(repo.root, modules).regular(selected["path"]):
-                    source = None
-        except (OSError, ReviewError):
-            pass
+    source, discovered = _selected_source(repo, selected, catalog.modules, page, memo.get("browse_binary"))
+    if discovered is not None:
+        memo["browse_binary"] = discovered
     if file_id is not None and source is None:
         warnings.append(STALE_WARNING)
 
     require(repo.index_stamp() == index, "Index changed during refresh. Retrying.")
     require(repo.branch() == binding, "The checked out branch changed. Refresh the worktree list.")
     memo["catalog"] = catalog
-    result = dict(version=catalog["version"], branch=binding, source=source)
-    if known != catalog["version"]:
+    result = FileListing(version=catalog.version, branch=binding, source=source)
+    if known != catalog.version:
         result["pathPrefix"] = repo.path_prefix
-        result["files"] = list(catalog["files"].values())
+        result["files"] = list(catalog.files.values())
     if warnings:
         result["warning"] = " ".join(warnings)
     return result
+
+
+def _selected_source(repo: LiveRepo, selected: FileRow | None, modules: set[str], page: int,
+                     binary_hint: object) -> tuple[FileSource | None, SourceStamp | None]:
+    if selected is None:
+        return None, None
+    # A nested repo may appear after discovery or during a read.
+    try:
+        if not SafePaths(repo.root, modules).regular(selected["path"]):
+            return None, None
+        source, discovered = read_source(repo, selected, page, binary_hint)
+        if not SafePaths(repo.root, modules).regular(selected["path"]):
+            return None, discovered
+        return source, discovered
+    except (OSError, ReviewError):
+        return None, None

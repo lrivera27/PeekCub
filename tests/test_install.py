@@ -1,4 +1,5 @@
 """Exercise explicit updates against a private two-version Git repository."""
+from contextlib import ExitStack
 from pathlib import Path
 import http.client
 import os
@@ -12,14 +13,14 @@ from zipfile import ZipFile
 from test_dashboard import DashboardCase
 from test_portable import running, fetch
 from app_updates import AppUpdates, InstallError, PROJECT
-from build_app import package
+from updates.archive import package
 from dashboard import Dashboard
 from install_update import UpdateTarget
 from local_git import git_environment
 
 
 class InstallTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.home.mkdir()
         self.git("config", "core.autocrlf", "false")
@@ -40,7 +41,7 @@ class InstallTests(DashboardCase):
         self.latest = self.git("rev-parse", "HEAD").decode().strip()
         self.cancel = threading.Event()
 
-    def download(self, directory, branch, cancelled, *, full):
+    def download(self, directory: Path, branch: str, cancelled: threading.Event, *, full: bool) -> str:
         # Only the network transfer is replaced. Use a real bare Git repository.
         self.assertEqual(branch, "main")
         self.assertTrue(full)
@@ -52,14 +53,20 @@ class InstallTests(DashboardCase):
                            cwd=directory, env=env, check=True, timeout=12)
         return self.latest
 
-    def official_history(self):
+    def official_history(self) -> Path:
         directory = self.home / "official.git"
         directory.mkdir()
         self.download(directory, "main", self.cancel, full=True)
         return directory
 
-    def test_identify_matches_only_the_complete_portable_build_without_writing(self):
-        directory = self.official_history()
+    def _assert_unchanged_builds(self, observed: dict[str, tuple[str | None, bytes, bytes]]) -> None:
+        for revision, (identified, before, after) in observed.items():
+            with self.subTest(revision=revision):
+                self.assertEqual(identified, revision)
+                self.assertEqual(after, before)
+
+    def _identify_builds(self, directory: Path) -> dict[str, tuple[str | None, bytes, bytes]]:
+        observed: dict[str, tuple[str | None, bytes, bytes]] = {}
         for revision, suffix in ((self.original, ".pyzw"), (self.latest, ".pyz")):
             with self.subTest(revision=revision):
                 snapshot = self.home / "source.zip"
@@ -68,23 +75,53 @@ class InstallTests(DashboardCase):
                 with ZipFile(snapshot) as source:
                     package(path, source.read, None)
                 before = path.read_bytes()
-                self.assertEqual(UpdateTarget(path).identify(directory, self.latest, self.cancel), revision)
-                self.assertEqual(path.read_bytes(), before)
+                identified = UpdateTarget(path).identify(directory, self.latest, self.cancel)
+                observed[revision] = identified, before, path.read_bytes()
+        return observed
 
-    def test_identify_rejects_edits_to_any_part_of_the_package(self):
+    def test_identify_matches_only_the_complete_portable_build_without_writing(self) -> None:
+        # Arrange
         directory = self.official_history()
-        package(self.app, lambda name: (self.repo / name).read_bytes(), None)
-        with ZipFile(self.app) as source:
-            files = {name: source.read(name) for name in source.namelist()}
+        sut = self._identify_builds
+
+        # Act
+        observed = sut(directory)
+
+        # Assert
+        self._assert_unchanged_builds(observed)
+
+    def _assert_unrecognized(self, results: dict[str, str | None]) -> None:
+        for member, revision in results.items():
+            with self.subTest(changed=member):
+                self.assertIsNone(revision)
+
+    def _identify_modified_copies(self, files: dict[str, bytes], directory: Path) -> dict[str, str | None]:
+        results: dict[str, str | None] = {}
         for changed in ("viewer.html", "__main__.py", "viewer.py", "peekcub/SKILL.md",
                         "_peekcub_version.py", "extra.py"):
             with self.subTest(changed=changed):
                 with ZipFile(self.app, "w") as edited:
                     for name, data in {**files, changed: files.get(changed, b"") + b" "}.items():
                         edited.writestr(name, data)
-                self.assertIsNone(UpdateTarget(self.app).identify(directory, self.latest, self.cancel))
+                results[changed] = UpdateTarget(self.app).identify(directory, self.latest, self.cancel)
+        return results
 
-    def test_identify_skips_stamped_changed_unsupported_and_cancelled_targets(self):
+    def test_identify_rejects_edits_to_any_part_of_the_package(self) -> None:
+        # Arrange
+        directory = self.official_history()
+        package(self.app, lambda name: (self.repo / name).read_bytes(), None)
+        with ZipFile(self.app) as source:
+            files = {name: source.read(name) for name in source.namelist()}
+        sut = self._identify_modified_copies
+
+        # Act
+        results = sut(files, directory)
+
+        # Assert
+        self._assert_unrecognized(results)
+
+    def test_identify_skips_stamped_changed_unsupported_and_cancelled_targets(self) -> None:
+        # Arrange
         stamped = UpdateTarget(self.app)
         unsupported = self.app.with_suffix(".zip")
         package(unsupported, lambda name: (self.repo / name).read_bytes(), None)
@@ -97,21 +134,37 @@ class InstallTests(DashboardCase):
             self.assertIsNone(UpdateTarget(self.app).identify(self.home, self.latest, self.cancel))
             self.app.write_bytes(unsupported.read_bytes())
             self.cancel.set()
-            self.assertIsNone(UpdateTarget(self.app).identify(self.home, self.latest, self.cancel))
+            sut = UpdateTarget(self.app)
+
+            # Act
+            revision = sut.identify(self.home, self.latest, self.cancel)
+
+            # Assert
+            self.assertIsNone(revision)
             probe.assert_not_called()
 
-    def test_portable_replaces_only_requested_archive_and_preserves_data(self):
+    def _windows_text(self, name: str) -> bytes:
+        raw = (self.repo / name).read_bytes()
+        if name.endswith(".png"):
+            return raw
+        return raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+
+    def test_portable_replaces_only_requested_archive_and_preserves_data(self) -> None:
+        # Arrange
         (self.home / "preferences.json").write_bytes(b"preferences")
         (self.home / "stories.sqlite3").write_bytes(b"stories")
         before = (self.store / "index").read_bytes()
         with patch("install_update._fetch", side_effect=self.download):
-            self.assertIsNone(UpdateTarget(self.app).apply(self.original, self.latest, self.cancel))
+            sut = UpdateTarget(self.app)
+
+            # Act
+            restart = sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
+        self.assertIsNone(restart)
         self.assertNotEqual(self.app.read_bytes(), self.archive)
         expected = self.home / "Fresh.pyzw"
-        def windows_text(name):
-            raw = (self.repo / name).read_bytes()
-            return raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-        package(expected, windows_text, (self.latest, "main"))
+        package(expected, self._windows_text, (self.latest, "main"))
         self.assertEqual(self.app.read_bytes(), expected.read_bytes())
         with ZipFile(self.app) as bundle:
             self.assertIsNone(bundle.testzip())
@@ -125,8 +178,16 @@ class InstallTests(DashboardCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"Windowed application.pyzw", result.stdout)
 
-    def test_pre_rename_updater_can_package_the_current_peekcub_skill(self):
-        def skill():
+    def _copy_legacy_skill(self, source: ZipFile, upgraded: ZipFile, current: str, old: str, payload: bytes) -> None:
+        for name in source.namelist():
+            if name == current:
+                upgraded.writestr(old, payload)
+            else:
+                upgraded.writestr(name, source.read(name))
+
+    def test_pre_rename_updater_can_package_the_current_peekcub_skill(self) -> None:
+        # Arrange
+        def skill() -> str:
             return subprocess.check_output([sys.executable, "-I", "-S", "-B", str(self.app), "story", "skill"],
                                            cwd=self.home, timeout=10, encoding="utf8")
 
@@ -148,57 +209,84 @@ class InstallTests(DashboardCase):
         with ZipFile(fresh) as source, ZipFile(self.app, "w") as upgraded:
             self.assertIn(current, source.namelist())
             self.assertNotIn(old, source.namelist())
-            for name in source.namelist():
-                if name == current:
-                    upgraded.writestr(old, payload)
-                else:
-                    upgraded.writestr(name, source.read(name))
-        self.assertEqual(skill(), expected)
+            self._copy_legacy_skill(source, upgraded, current, old, payload)
+        sut = skill
 
-    def test_missing_update_input_reports_extraction_failure_and_leaves_app_intact(self):
+        # Act
+        actual = sut()
+
+        # Assert
+        self.assertEqual(actual, expected)
+
+    def test_missing_update_input_reports_extraction_failure_and_leaves_app_intact(self) -> None:
+        # Arrange
         self.git("rm", "-q", "peekcub/SKILL.md")
         self.commit("Missing package input")
         self.latest = self.git("rev-parse", "HEAD").decode().strip()
+        sut = UpdateTarget(self.app)
+
+        # Act
         with patch("install_update._fetch", side_effect=self.download), \
                 self.assertRaisesRegex(InstallError, "extract the app files"):
-            UpdateTarget(self.app).apply(self.original, self.latest, self.cancel)
+            sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
         self.assertEqual(self.app.read_bytes(), self.archive)
 
-    def test_failed_portable_restart_restores_the_prior_version(self):
-        target = UpdateTarget(self.app, restart=True)
+    def test_failed_portable_restart_restores_the_prior_version(self) -> None:
+        # Arrange
+        sut = UpdateTarget(self.app, restart=True)
+
+        # Act
         with patch("install_update._fetch", side_effect=self.download), \
                 patch("install_update._handoff", return_value=None), self.assertRaisesRegex(InstallError, "restored"):
-            target.apply(self.original, self.latest, self.cancel)
+            sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
         self.assertEqual(self.app.read_bytes(), self.archive)
         self.assertFalse(list(self.home.glob(".peekcub-*")))
 
-    def test_stale_or_incomplete_downloads_never_replace_app(self):
-        target = UpdateTarget(self.app)
+    def _check_rejected_downloads(self, target: UpdateTarget) -> None:
         for response in (OSError("offline"), "f"*40):
             with patch("install_update._fetch", side_effect=[response]), self.assertRaises(InstallError):
                 target.apply(self.original, self.latest, self.cancel)
             self.assertEqual(self.app.read_bytes(), self.archive)
+
+    def test_stale_or_incomplete_downloads_never_replace_app(self) -> None:
+        # Arrange
+        sut = UpdateTarget(self.app)
+        self._check_rejected_downloads(sut)
         self.file("scripts/server.py", "syntax error !!!")
         self.commit("Damaged release")
         self.latest = self.git("rev-parse", "HEAD").decode().strip()
+
+        # Act
         with patch("install_update._fetch", side_effect=self.download), self.assertRaises(InstallError):
-            target.apply(self.original, self.latest, self.cancel)
+            sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
         self.assertEqual(self.app.read_bytes(), self.archive)
 
-    def test_another_window_and_denied_write_cannot_clobber_archive(self):
-        first = UpdateTarget(self.app)
+    def test_another_window_and_denied_write_cannot_clobber_archive(self) -> None:
+        # Arrange
+        sut = UpdateTarget(self.app)
+
+        # Act
         with patch("install_update._fetch", side_effect=self.download), \
                 patch("install_update.os.replace", side_effect=PermissionError()), self.assertRaises(InstallError):
-            first.apply(self.original, self.latest, self.cancel)
+            sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
         self.assertEqual(self.app.read_bytes(), self.archive)
         self.assertFalse(list(self.home.glob(".peekcub-*")))
         self.app.write_bytes(b"Changed after startup")
         with patch("install_update._fetch") as fetch_release, self.assertRaises(InstallError):
-            first.apply(self.original, self.latest, self.cancel)
+            sut.apply(self.original, self.latest, self.cancel)
         fetch_release.assert_not_called()
         self.assertEqual(self.app.read_bytes(), b"Changed after startup")
 
-    def test_source_only_fast_forwards_clean_official_main(self):
+    def test_source_only_fast_forwards_clean_official_main(self) -> None:
+        # Arrange
         # Retain the newer commit in this disposable repository, simulating
         # the origin while pointing the local branch at the previous release.
         self.git("branch", "release", self.latest)
@@ -211,7 +299,7 @@ class InstallTests(DashboardCase):
         with patch("install_update._fetch") as get, self.assertRaisesRegex(InstallError, "local changes"):
             target.apply(self.original, self.latest, self.cancel)
         get.assert_not_called()
-        self.assertEqual((self.repo / "unsaved.txt").read_text(), "my work")
+        self.assertEqual((self.repo / "unsaved.txt").read_text(encoding="utf-8"), "my work")
         (self.repo / "unsaved.txt").unlink()
         self.git("switch", "-qc", "feature")
         with self.assertRaises(InstallError):
@@ -222,17 +310,28 @@ class InstallTests(DashboardCase):
             target.apply(self.original, self.latest, self.cancel)
         self.git("remote", "set-url", "origin", PROJECT + ".git")
         with patch("install_update._fetch", side_effect=self.download):
-            target.apply(self.original, self.latest, self.cancel)
+            sut = target
+
+            # Act
+            sut.apply(self.original, self.latest, self.cancel)
+
+        # Assert
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), self.latest)
         self.assertEqual(self.git("rev-parse", "origin/main").decode().strip(), self.latest)
         self.assertEqual(self.git("status", "--porcelain"), b"")
         self.assertFalse((self.store / "FETCH_HEAD").exists())
 
-    def test_only_authenticated_click_on_offered_version_can_install(self):
+    def _wait_for_install(self, updates: AppUpdates) -> None:
+        worker = updates.worker
+        if worker:
+            worker.join(5)
+
+    def test_only_authenticated_click_on_offered_version_can_install(self) -> None:
+        # Arrange
         action = "updates/install/" + self.latest
         entered, unblock = threading.Event(), threading.Event()
 
-        def wait(*args):
+        def wait(*args: object) -> None:
             entered.set()
             unblock.wait(6)
         target = Mock(kind="archive", restart=False)
@@ -254,32 +353,49 @@ class InstallTests(DashboardCase):
             finally:
                 client.close()
             target.apply.assert_not_called()
-            try:
-                status, info = fetch(app, action, "POST")
+            sut = fetch
+            with ExitStack() as cleanup:
+                cleanup.callback(unblock.set)
+
+                # Act
+                status, info = sut(app, action, "POST")
+
+                # Assert
                 self.assertEqual(status, 202)
                 self.assertTrue(info["installing"])
                 self.assertTrue(entered.wait(3))
                 self.assertEqual(fetch(app, action, "POST")[0], 409)
-            finally:
-                unblock.set()
-            if updates.worker:
-                updates.worker.join(5)
+            self._wait_for_install(updates)
             self.assertEqual(updates.status()["state"], "installed")
             self.assertEqual(fetch(app, action, "POST")[0], 409)
             target.apply.assert_called_once_with(self.original, self.latest, updates.cancelled)
 
-    def test_browser_click_installs_restarts_and_returns_to_story(self):
-        self.check_browser_update(unstamped=False)
+    def test_browser_click_installs_restarts_and_returns_to_story(self) -> None:
+        # Arrange
+        sut = self._browser_update
 
-    def test_unstamped_app_can_be_identified_and_updated_from_all_files(self):
+        # Act
+        errors = sut(unstamped=False)
+
+        # Assert
+        self.assertFalse(errors, errors)
+
+    def test_unstamped_app_can_be_identified_and_updated_from_all_files(self) -> None:
+        # Arrange
         snapshot = self.home / "source.zip"
         self.git("archive", "--format=zip", "--output=" + str(snapshot), self.original)
         with ZipFile(snapshot) as source:
             package(self.app, source.read, None)
         self.file("draft.txt", "saved before restart\n")
-        self.check_browser_update(unstamped=True)
+        sut = self._browser_update
 
-    def check_browser_update(self, *, unstamped):
+        # Act
+        errors = sut(unstamped=True)
+
+        # Assert
+        self.assertFalse(errors, errors)
+
+    def _browser_update(self, *, unstamped: bool) -> list[str]:
         expect, sync_playwright, binary = self.browser_tools()
         from live_git import Checkout
         target = UpdateTarget(self.app, restart=True, roots=[self.repo])
@@ -287,7 +403,7 @@ class InstallTests(DashboardCase):
         # Wait for the child to release the SQLite file before removing the
         # disposable profile. The UI acknowledges Stop before server_close.
         launch_process = subprocess.Popen
-        def capture(*args, **kwargs):
+        def capture(*args: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
             process = launch_process(*args, **kwargs)
             if args and "--resume-window" in args[0]:
                 self.addCleanup(process.wait, 12)
@@ -355,6 +471,6 @@ class InstallTests(DashboardCase):
                 expect(find("#stopDialog")).to_be_visible()
                 find("#confirmStop").click()
                 expect(find("#status")).to_have_text("Stopped")
-                self.assertFalse(errors, errors)
+                return errors
             finally:
                 browser.close()

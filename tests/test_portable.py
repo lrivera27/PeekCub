@@ -1,10 +1,12 @@
 """The standalone app can be built and exercised with the standard library and Git."""
-from contextlib import contextmanager
+from __future__ import annotations
+from contextlib import contextmanager, closing
 import http.client
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Iterator, TypeAlias
 import secrets
 import shutil
 import subprocess
@@ -15,15 +17,21 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+if TYPE_CHECKING:
+    from test_dashboard import Locator, Page
+
 from test_dashboard import DashboardCase
 from dashboard import Dashboard
 from build_app import build, windows
 from local_git import read_bounded
-from server import launch
+from startup.desktop import launch
+
+
+Versions: TypeAlias = dict[str, tuple[list[str] | None, list[str] | None]]
 
 
 @contextmanager
-def running(dashboard):
+def running(dashboard: Dashboard) -> Iterator[Dashboard]:
     thread = threading.Thread(target=dashboard.run)
     thread.start()
     try:
@@ -34,7 +42,7 @@ def running(dashboard):
         dashboard.server_close()
 
 
-def fetch(dashboard, suffix, method="GET", token=None, **headers):
+def fetch(dashboard: Dashboard, suffix: str, method: str = "GET", token: str | None = None, **headers: str) -> tuple[int, object]:
     conn = http.client.HTTPConnection(*dashboard.server_address, timeout=10)
     headers.update(Authorization="Bearer " + (token or dashboard.token), Origin=dashboard.origin)
     try:
@@ -45,7 +53,7 @@ def fetch(dashboard, suffix, method="GET", token=None, **headers):
         conn.close()
 
 
-def materialize(model, previous=None):
+def materialize(model: dict[str, list[dict[str, object]]], previous: Versions | None = None) -> Versions:
     """Independent protocol consumer. Only keep the immediately preceding version."""
     result = {}
     for file in model["diff"]:
@@ -71,35 +79,58 @@ def materialize(model, previous=None):
     return result
 
 
+class ShortPipe(BytesIO):
+    def read(self, size: int = -1) -> bytes:
+        if not 0 < size <= 65536:
+            raise AssertionError("Unexpected temporary buffer")
+        return super().read(min(size, 5101))
+
+
 class Portable(DashboardCase):
-    def dashboard(self):
+    def dashboard(self) -> Dashboard:
         app = Dashboard(port=0, roots=[self.repo], preferences=self.home / "prefs.json")
         self.addCleanup(app.server_close)
         return app
 
-    def test_git_pipe_is_bounded_and_detects_the_first_excess_byte(self):
-        class ShortPipe(BytesIO):
-            def read(self, size=-1):
-                if not 0 < size <= 65536:
-                    raise AssertionError("Unexpected temporary buffer")
-                return super().read(min(size, 5101))
-        data = bytes(range(256)) * 600
+    def _read_short_pipes(self, data: bytes) -> dict[int, tuple[bytes, int]]:
+        reads: dict[int, tuple[bytes, int]] = {}
         for limit in (0, 31, 65535, 65536, 65537, len(data)-1, len(data), 32*1024*1024):
-            with self.subTest(limit=limit):
-                source = ShortPipe(data)
-                self.assertEqual(read_bounded(source, limit), data[:limit+1])
-                self.assertEqual(source.tell(), min(limit+1, len(data)))
+            source = ShortPipe(data)
+            reads[limit] = read_bounded(source, limit), source.tell()
+        return reads
 
-    def test_windows_release_matches_the_portable_app(self):
+    def _assert_read_limits(self, data: bytes, reads: dict[int, tuple[bytes, int]]) -> None:
+        for limit, (result, consumed) in reads.items():
+            with self.subTest(limit=limit):
+                self.assertEqual(result, data[:limit+1])
+                self.assertEqual(consumed, min(limit+1, len(data)))
+
+    def test_git_pipe_is_bounded_and_detects_the_first_excess_byte(self) -> None:
+        # Arrange
+        data = bytes(range(256)) * 600
+        sut = self._read_short_pipes
+
+        # Act
+        reads = sut(data)
+
+        # Assert
+        self._assert_read_limits(data, reads)
+
+    def test_windows_release_matches_the_portable_app(self) -> None:
+        # Arrange
         with tempfile.TemporaryDirectory() as output:
             folder = Path(output) / "Path with spaces"
-            windows(folder)
+            sut = windows
+
+            # Act
+            sut(folder)
+
+            # Assert
             with ZipFile(folder / "PeekCub-Windows.zip") as bundle:
                 self.assertIsNone(bundle.testzip())
-                self.assertEqual(set(bundle.namelist()), {"PeekCub.pyzw", "Readme.txt"})
+                self.assertEqual(bundle.namelist(), ["PeekCub.pyzw"])
                 app = folder / "PeekCub.pyzw"
                 self.assertEqual(bundle.read(app.name), app.read_bytes())
-                self.assertIn(b"Double-click PeekCub.pyzw", bundle.read("Readme.txt"))
                 self.assertFalse(any(folder.glob("*.cmd")))
             # A windowed archive still supports explicit CLI commands and the
             # generated skill must point to the file the user actually has.
@@ -108,15 +139,7 @@ class Portable(DashboardCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(str(app).replace("'", "''") + "' story watch", result.stdout)
 
-    def test_build_without_git_reports_manual_checks_and_serves_the_updater(self):
-        source = self.home.parent / "download"
-        root = Path(__file__).resolve().parents[1]
-        for name in ("scripts", "assets", "peekcub", "portable"):
-            shutil.copytree(root / name, source / name, ignore=shutil.ignore_patterns("__pycache__"))
-        python = [sys.executable, "-I", "-S", "-B"]
-        result = subprocess.run([*python, "scripts/build_app.py", "--windows", "dist"], cwd=source,
-                                check=True, capture_output=True, timeout=15)
-        self.assertIn(b"Updates > Check now", result.stderr)
+    def _assert_manual_updates(self, source: Path, python: list[str]) -> None:
         env = dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home))
         args = [*python, "dist/PeekCub.pyzw", "--no-browser", str(self.repo)]
         with subprocess.Popen(args, cwd=source, env=env, stdout=subprocess.PIPE, text=True) as process:
@@ -143,7 +166,28 @@ class Portable(DashboardCase):
                 if process.poll() is None:
                     process.terminate()
 
-    def test_same_file_edit_keeps_base_and_other_files(self):
+    def _copy_source_tree(self, root: Path, source: Path) -> None:
+        for name in ("scripts", "assets", "peekcub"):
+            shutil.copytree(root / name, source / name, ignore=shutil.ignore_patterns("__pycache__"))
+
+    def test_build_without_git_reports_manual_checks_and_serves_the_updater(self) -> None:
+        # Arrange
+        source = self.home.parent / "download"
+        root = Path(__file__).resolve().parents[1]
+        self._copy_source_tree(root, source)
+        python = [sys.executable, "-I", "-S", "-B"]
+        sut = subprocess.run
+
+        # Act
+        result = sut([*python, "scripts/build_app.py", "--windows", "dist"], cwd=source,
+                                check=True, capture_output=True, timeout=15)
+
+        # Assert
+        self.assertIn(b"Updates > Check now", result.stderr)
+        self._assert_manual_updates(source, python)
+
+    def test_same_file_edit_keeps_base_and_other_files(self) -> None:
+        # Arrange
         server = self.dashboard()
         key = server.list_trees()[0]["id"]
         self.file("math.py", "def compute(x):\n    return x**2\n")
@@ -151,7 +195,7 @@ class Portable(DashboardCase):
         self.file("added with spaces.py", "new = 3\n")
         (self.repo / "util.py").unlink()
 
-        def view(known=None):
+        def view(known: str | None = None) -> dict[str, object]:
             return server.current(key, True, known=known, force=True)
 
         first = view()
@@ -161,7 +205,12 @@ class Portable(DashboardCase):
         self.assertEqual(initial["util.py"][1], [])
         self.assertNotIn("model", view(first["version"]))
         self.file("math.py", "def compute(x):\n    return x**3\n")
-        second = view(first["version"])
+        sut = view
+
+        # Act
+        second = sut(first["version"])
+
+        # Assert
         items = {entry["path"]: entry for entry in second["model"]["diff"]}
         self.assertTrue(items["new text.txt"]["reuse"])
         self.assertTrue(items["math.py"]["reuseBase"])
@@ -180,62 +229,83 @@ class Portable(DashboardCase):
         self.assertIn("base", moved["model"]["diff"][0])
         self.assertEqual(materialize(moved["model"])["math.py"][0], updated["math.py"][1])
 
-    def test_counts_match_patch_and_staged_only(self):
+    def _read_counts_and_patch(self, server: Dashboard, key: str) -> tuple[dict[str, object], dict[str, object]]:
+        return server.current(key, False), server.current(key, True, force=True)
+
+    def _assert_counts(self, pair: tuple[dict[str, object], dict[str, object]], *, mix: bool) -> None:
+        summary, detail = pair
+        self.assertEqual(summary["indexOnly"], not mix)
+        for field in ("added", "removed", "count", "untracked", "staged", "state", "indexOnly"):
+            self.assertEqual(summary[field], detail[field], field)
+        visible = materialize(detail["model"])
+        self.assertEqual(visible["math.py"][1], ["mixed"] if mix else ["one", "two", "three"])
+        if mix:
+            self.assertEqual(visible["binary.bin"], (None, None))
+
+    def test_counts_match_patch_and_staged_only(self) -> None:
+        # Arrange
         server = self.dashboard()
         key = server.list_trees()[0]["id"]
         original = (self.repo/"math.py").read_bytes()
         self.file("math.py", "one\ntwo\nthree\n")
         self.git("add", "math.py")
         (self.repo/"math.py").write_bytes(original)
-        for mix in (False, True):
-            if mix:
-                self.file("math.py", "mixed\n")
-                self.file("added.md", "new\nno newline")
-                self.file("binary.bin", "\0not text")
-                (self.repo/"util.py").unlink()
-            summary = server.current(key, False)
-            detail = server.current(key, True, force=True)
-            self.assertEqual(summary["indexOnly"], not mix)
-            for field in ("added", "removed", "count", "untracked", "staged", "state", "indexOnly"):
-                self.assertEqual(summary[field], detail[field], field)
-            visible = materialize(detail["model"])
-            self.assertEqual(visible["math.py"][1], ["mixed"] if mix else ["one", "two", "three"])
-            if mix:
-                self.assertEqual(visible["binary.bin"], (None, None))
+        sut = self._read_counts_and_patch
+        initial = sut(server, key)
+        self._assert_counts(initial, mix=False)
+        self.file("math.py", "mixed\n")
+        self.file("added.md", "new\nno newline")
+        self.file("binary.bin", "\0not text")
+        (self.repo/"util.py").unlink()
 
-    def test_saved_recreation_preserves_deletions_and_untracked_files(self):
+        # Act
+        mixed = sut(server, key)
+
+        # Assert
+        self._assert_counts(mixed, mix=True)
+    def _assert_recreated_totals(self, summary: dict[str, object], saved: dict[str, object]) -> None:
+        for result in (summary, saved):
+            self.assertEqual((result["count"], result["added"], result["untracked"]), (3, 2, 1))
+            self.assertEqual(result["removed"], saved["removed"])
+
+    def test_saved_recreation_preserves_deletions_and_untracked_files(self) -> None:
+        # Arrange
         server = self.dashboard()
         key = server.list_trees()[0]["id"]
-        original = (self.repo / "util.py").read_text().splitlines()
+        original = (self.repo / "util.py").read_text(encoding="utf-8").splitlines()
         self.git("rm", "-q", "util.py", "math.py")
         self.file("util.py", "\n".join(original[:-1] + ["replacement"]) + "\n")
         self.file("draft.txt", "new\n")
         index = (self.store / "index").read_bytes()
         summary = server.current(key, False)
-        saved = server.current(key, True, force=True)
+        sut = server
+
+        # Act
+        saved = sut.current(key, True, force=True)
+
+        # Assert
         files = materialize(saved["model"])
         self.assertEqual(files["util.py"], (original, original[:-1] + ["replacement"]))
         self.assertEqual(files["math.py"][1], [])
         self.assertEqual(files["draft.txt"], ([], ["new"]))
-        for result in (summary, saved):
-            self.assertEqual((result["count"], result["added"], result["untracked"]), (3, 2, 1))
-            self.assertEqual(result["removed"], saved["removed"])
+        self._assert_recreated_totals(summary, saved)
         staged = server.current(key, True, force=True, scope="staged")
         self.assertEqual(materialize(staged["model"])["util.py"], (original, []))
         unstaged = server.current(key, True, force=True, scope="unstaged")
         self.assertEqual(materialize(unstaged["model"])["util.py"], ([], files["util.py"][1]))
         self.assertEqual((self.store / "index").read_bytes(), index)
 
-    def test_read_only_staged_unstaged_and_partial_stage(self):
+    def test_read_only_staged_unstaged_and_partial_stage(self) -> None:
+        # Arrange
         server = self.dashboard()
         key = server.list_trees()[0]["id"]
-        original = (self.repo/"math.py").read_text().splitlines()
+        original = (self.repo/"math.py").read_text(encoding="utf-8").splitlines()
         self.file("math.py", "STAGED\ncommon\nline one\n")
         self.git("add", "math.py")
         self.file("math.py", "STAGED\ncommon\nline two\n")
         self.file("draft.py", "fresh\n")
         index = (self.store/"index").read_bytes()
-        def view(scope, known=None):
+        def view(scope: str, known: str | None = None) -> dict[str, object]:
             return server.current(key, True, known=known, force=True, scope=scope)
         saved = materialize(view("saved")["model"])
         staged = materialize(view("staged")["model"])
@@ -252,12 +322,23 @@ class Portable(DashboardCase):
         self.file("math.py", "NEW BASE\ncommon\nline one\n")
         self.git("add", "math.py")
         self.file("math.py", "NEW BASE\ncommon\nline two\n")
-        updated = view("unstaged", current["version"])
+        sut = view
+
+        # Act
+        updated = sut("unstaged", current["version"])
+
+        # Assert
         actual = materialize(updated["model"], unstaged)
         self.assertEqual(actual["math.py"][0], ["NEW BASE", "common", "line one"])
         self.assertEqual(actual["math.py"][1][-1], "line two")
 
-    def test_notification_on_new_thread_or_no_native_notifications(self):
+    def _assert_idle_view(self, server: Dashboard, key: str, url: str, options: dict[str, str]) -> None:
+        if server.watches[key].handles:
+            with patch("dashboard.scan", side_effect=AssertionError("An idle tab should not start Git")):
+                self.assertEqual(fetch(server, url, **options)[1]["state"], "clean")
+
+    def test_notification_on_new_thread_or_no_native_notifications(self) -> None:
+        # Arrange
         server = self.dashboard()
         with running(server):
             key = server.list_trees()[0]["id"]
@@ -265,15 +346,19 @@ class Portable(DashboardCase):
             options = {"X-PeekCub-Delta": "1"}
             status, initial = fetch(server, url, **options)
             self.assertEqual((status, initial["state"]), (200, "clean"))
-            if server.watches[key].handles:
-                with patch("dashboard.scan", side_effect=AssertionError("An idle tab should not start Git")):
-                    self.assertEqual(fetch(server, url, **options)[1]["state"], "clean")
+            self._assert_idle_view(server, key, url, options)
             self.file("math.py", "new value\n")
             self.assertEqual(fetch(server, url, **options)[1]["state"], "changed")
             # No notification support is a performance difference only.
             server.watches[key].close()
             self.file("math.py", "another value\n")
-            self.assertEqual(materialize(fetch(server, url, **options)[1]["model"])["math.py"][1], ["another value"])
+            sut = fetch
+
+            # Act
+            _, fallback = sut(server, url, **options)
+
+            # Assert
+            self.assertEqual(materialize(fallback["model"])["math.py"][1], ["another value"])
             self.assertEqual(fetch(server, "unknown")[0], 404)
             self.assertEqual(fetch(server, "worktrees", token="wrong")[0], 403)
             files = "worktrees/"+key+"/files"
@@ -284,16 +369,26 @@ class Portable(DashboardCase):
             self.assertIsNone(listing["source"])
             self.assertIn("math.py", [row["path"] for row in listing["files"]])
 
-    def test_idle_inventory_does_not_spawn_git_or_hide_a_save(self):
+    def _assert_idle_inventory(self, server: Dashboard, key: str) -> None:
+        if server.watches[key].handles:
+            with patch.object(server.trees, "public", side_effect=AssertionError("Unexpected Git discovery")):
+                self.assertEqual(server.list_trees(compact=True)[0]["summary"]["state"], "clean")
+
+    def test_idle_inventory_does_not_spawn_git_or_hide_a_save(self) -> None:
+        # Arrange
         server = self.dashboard()
         row, = server.list_trees(compact=True)
         key = row["id"]
         self.assertEqual(server.current(key, False)["state"], "clean")
-        if server.watches[key].handles:
-            with patch.object(server.trees, "public", side_effect=AssertionError("Unexpected Git discovery")):
-                self.assertEqual(server.list_trees(compact=True)[0]["summary"]["state"], "clean")
+        self._assert_idle_inventory(server, key)
         self.file("math.py", "notice this save\n")
-        self.assertTrue(server.list_trees(compact=True)[0]["stale"])
+        sut = server
+
+        # Act
+        refreshed = sut.list_trees(compact=True)
+
+        # Assert
+        self.assertTrue(refreshed[0]["stale"])
         self.assertEqual(server.current(key, False)["state"], "changed")
         with patch.object(server.trees, "public", wraps=server.trees.public) as refresh:
             server.list_trees(compact=True, force=True)
@@ -303,20 +398,26 @@ class Portable(DashboardCase):
         self.assertEqual(row["label"], "feature-branch")
         self.assertTrue(row["stale"])
 
-    def test_one_time_launch_and_reload(self):
+    def test_one_time_launch_and_reload(self) -> None:
+        # Arrange
         server = self.dashboard()
-        with running(server), patch("server.open_default", return_value=True) as browser:
+        with running(server), patch("startup.desktop.open_default", return_value=True) as browser:
             timer = launch(server, True)
             self.addCleanup(timer.cancel)
             key = server.open_ticket
             self.assertNotIn(server.token, browser.call_args.args[0])
             self.assertEqual(fetch(server, "session", "POST", token="wrong")[0], 403)
-            status, data = fetch(server, "session", "POST", token=key)
+            sut = fetch
+
+            # Act
+            status, data = sut(server, "session", "POST", token=key)
+
+            # Assert
             self.assertEqual(status, 200)
             self.assertTrue(data["token"] == server.token)
             self.assertEqual(fetch(server, "session", "POST", token=key)[0], 403)
 
-            def send(window, action):
+            def send(window: str, action: str) -> int:
                 return fetch(server, "window/"+action, "POST", **{"X-PeekCub-Window": window})[0]
             old, new = secrets.token_hex(16), secrets.token_hex(16)
             self.assertEqual(send(old, "open"), 200)
@@ -329,10 +430,16 @@ class Portable(DashboardCase):
             self.assertEqual(send(new, "close"), 200)
             self.assertIsNotNone(server.close_at)
 
-    def test_folder_access_uses_native_choice_and_only_lasts_one_session(self):
+    def _pick_folder(self, server: Dashboard) -> dict[str, object]:
+        status, picked = fetch(server, "open", "POST")
+        self.assertEqual((status, picked["project"]), (200, self.repo.name))
+        return picked
+
+    def test_folder_access_uses_native_choice_and_only_lasts_one_session(self) -> None:
+        # Arrange
         with running(Dashboard(port=0)) as server:
             self.assertEqual(fetch(server, "open", "POST")[0], 404)
-            def choose():
+            def choose() -> Path:
                 return self.repo
             server.choose_checkout = choose
             self.assertTrue(fetch(server, "preferences")[1]["canOpen"])
@@ -346,24 +453,36 @@ class Portable(DashboardCase):
             self.assertIn("error", fetch(server, "open", "POST")[1])
             self.assertEqual(fetch(server, "worktrees")[1], [])
             server.choose_checkout = choose
-            for _ in range(2):
-                status, picked = fetch(server, "open", "POST")
-                self.assertEqual((status, picked["project"]), (200, self.repo.name))
+            sut = self._pick_folder
+            sut(server)
+
+            # Act
+            picked = sut(server)
+
+            # Assert
             tree, = fetch(server, "worktrees")[1]
             self.assertEqual(tree["group"], picked["group"])
             self.assertEqual(tree["location"], str(self.repo))
         with Dashboard(port=0) as other:
             self.assertEqual(other.list_trees(), [])
 
-    def test_picker_rejects_empty_git_directory(self):
+    def test_picker_rejects_empty_git_directory(self) -> None:
+        # Arrange
         with tempfile.TemporaryDirectory() as folder, running(Dashboard(0)) as server:
             root = Path(folder)
             (root / ".git").mkdir()
             server.choose_checkout = lambda: root
-            self.assertIn("error", fetch(server, "open", "POST")[1])
+            sut = fetch
+
+            # Act
+            _, result = sut(server, "open", "POST")
+
+            # Assert
+            self.assertIn("error", result)
             self.assertNotIn(root, server.trees.selected)
 
-    def test_repository_identity_and_landing_preference(self):
+    def test_repository_identity_and_landing_preference(self) -> None:
+        # Arrange
         with tempfile.TemporaryDirectory() as folder:
             # Identical name, HEAD and files, with independent Git directories.
             other = Path(folder) / self.repo.name
@@ -375,7 +494,12 @@ class Portable(DashboardCase):
                 self.assertEqual(rows[0]["project"], rows[1]["project"])
                 self.assertNotEqual(rows[0]["group"], rows[1]["group"])
                 server.choose_checkout = lambda: other
-                picked = fetch(server, "open", "POST")[1]
+                sut = fetch
+
+                # Act
+                picked = sut(server, "open", "POST")[1]
+
+                # Assert
                 self.assertEqual(picked["group"], next(r["group"] for r in rows if r["location"] == str(other)))
                 self.assertEqual(fetch(server, "preferences/landing/all", "POST")[0], 200)
                 self.assertEqual(fetch(server, "preferences/landing/invalid", "POST")[0], 400)
@@ -385,16 +509,17 @@ class Portable(DashboardCase):
             with Dashboard(0, preferences=preferences) as reopened:
                 self.assertEqual(reopened.preferences.values, {
                     "landing": "all", "startup": "stories", "sort": "commit", "hideClean": True})
-            self.assertNotIn(str(other), preferences.read_text())
+            self.assertNotIn(str(other), preferences.read_text(encoding="utf-8"))
 
-    def test_browser_repository_drilldown_and_history(self):
+    def test_browser_repository_drilldown_and_history(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         with tempfile.TemporaryDirectory() as folder, sync_playwright() as pw:
             other = Path(folder) / "second-location" / self.repo.name
             shutil.copytree(self.repo, other)
             self.file("math.py", "updated in the first repository\n")
             browser = pw.chromium.launch(executable_path=binary)
-            try:
+            with closing(browser):
                 with running(Dashboard(0, [self.repo, other])) as server:
                     server.choose_checkout = lambda: other
                     page = browser.new_page(viewport={"width": 1180, "height": 760})
@@ -409,11 +534,16 @@ class Portable(DashboardCase):
                     search = page.locator("#searchReviews")
                     search.fill("second-location")
                     expect(cards).to_have_count(1)
-                    search.press("Enter")
+                    sut = search
+
+                    # Act
+                    sut.press("Enter")
+
+                    # Assert
                     expect(page.locator("#projectPath")).to_have_text(str(other))
                     expect(search).to_have_value("")
                     expect(page.locator("#emptyReason")).to_have_text("All worktrees are clean.")
-                    (other / "math.py").write_text("edit in the second repository\n")
+                    (other / "math.py").write_text("edit in the second repository\n", encoding="utf-8")
                     changes = page.locator(".watchRow:visible")
                     expect(changes).to_have_count(1, timeout=10000)
                     expect(changes.locator(".watchHint")).to_have_text(str(other))
@@ -441,13 +571,17 @@ class Portable(DashboardCase):
                     expect(page.locator("#projectPath")).to_have_text(str(other))
                     self.assertEqual(errors, [])
                     page.close()
-            finally:
-                browser.close()
 
-    def test_app_has_no_runtime_packages(self):
+    def test_app_has_no_runtime_packages(self) -> None:
+        # Arrange
         with tempfile.TemporaryDirectory() as output:
             artifact = Path(output) / "PeekCub.pyz"
-            build(artifact)
+            sut = build
+
+            # Act
+            sut(artifact)
+
+            # Assert
             with ZipFile(artifact) as package:
                 self.assertTrue(all(name.endswith((".py", ".html")) or name == "peekcub/SKILL.md"
                                     for name in package.namelist()))
@@ -461,7 +595,8 @@ class Portable(DashboardCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn(b"--browser", result.stdout)
 
-    def test_split_diff_pairs_the_first_equal_match_and_preserves_syntax_and_search(self):
+    def test_split_diff_pairs_the_first_equal_match_and_preserves_syntax_and_search(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         self.file("RetryPolicy.cs", "private const int DelayMs = 200;\nreturn true;\n")
         self.commit("Retry policy")
@@ -469,12 +604,17 @@ class Portable(DashboardCase):
                                     "private const int MaxDelayMs = 4000;\nreturn true;\n")
         with running(self.dashboard()) as server, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
-            try:
+            with closing(browser):
                 page = browser.new_page(viewport={"width": 1280, "height": 800})
                 page.goto(server.origin + "/#" + server.token)
                 find = page.locator
                 find(".watchRow").click()
-                find("#sideBySide").click()
+                sut = find("#sideBySide")
+
+                # Act
+                sut.click()
+
+                # Assert
                 before = find(".sourceLine.before").filter(has_text="DelayMs")
                 after = find(".sourceLine.after").filter(has_text="BaseDelayMs")
                 expect(after).to_be_visible()
@@ -487,11 +627,17 @@ class Portable(DashboardCase):
                 expect(after.locator(".activeHit")).to_have_text("250")
                 find("#findQuery").press("Escape")
                 expect(after.locator(".delta .literal")).to_have_text("250")
-            finally:
-                browser.close()
 
-    def test_split_search_stays_aligned_through_resizing_and_scrolling(self):
-        expect, sync_playwright, binary = self.browser_tools()
+    def _assert_scroll_sync(self, page: Page, left: Locator, right: Locator) -> None:
+        for side, other, offset in [(left, right, 800), (right, left, -550)]:
+            side.evaluate("(e,by)=>e.scrollTop+=by", offset)
+            page.wait_for_function("""() => {
+              const [a,b]=document.querySelectorAll('.reader');
+              return Math.abs(a.scrollTop-b.scrollTop)<=1;
+            }""")
+            self.assertAlmostEqual(side.evaluate("e=>e.scrollTop"), other.evaluate("e=>e.scrollTop"), delta=1)
+
+    def _prepare_billing_edits(self) -> None:
         lines = ["\t" * 5 + f"const cost{i} = calculate(price, tax, quantity);" for i in range(1500)]
         lines[2:4] = ["left marker", "markermarker"]
         self.file("billing.ts", "\n".join(lines) + "\n")
@@ -500,9 +646,14 @@ class Portable(DashboardCase):
         for i in range(6, len(lines), 2):
             lines[i] += " // changed"
         self.file("billing.ts", "\n".join(lines) + "\n")
+
+    def test_split_search_stays_aligned_through_resizing_and_scrolling(self) -> None:
+        # Arrange
+        expect, sync_playwright, binary = self.browser_tools()
+        self._prepare_billing_edits()
         with running(self.dashboard()) as server, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
-            try:
+            with closing(browser):
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
@@ -514,7 +665,12 @@ class Portable(DashboardCase):
                 left, right = find(".reader").all()
                 find("#findBtn").click()
                 query = find("#findQuery")
-                query.fill("marker")
+                sut = query
+
+                # Act
+                sut.fill("marker")
+
+                # Assert
                 expect(find("#matchCount")).to_have_text("1 / 4")
                 expect(left.locator(".activeHit")).to_have_text("marker")
                 expect(right.locator(".activeHit")).to_have_count(0)
@@ -549,22 +705,15 @@ class Portable(DashboardCase):
                 expect(current).to_be_in_viewport(ratio=1)
                 self.assertTrue(line.evaluate("e=>e.isConnected"))
                 self.assertAlmostEqual(current.bounding_box()["y"], left.locator(".current").bounding_box()["y"], delta=1)
-                for side, other, offset in [(left, right, 800), (right, left, -550)]:
-                    side.evaluate("(e,by)=>e.scrollTop+=by", offset)
-                    page.wait_for_function("""() => {
-                      const [a,b]=document.querySelectorAll('.reader');
-                      return Math.abs(a.scrollTop-b.scrollTop)<=1;
-                    }""")
-                    self.assertAlmostEqual(side.evaluate("e=>e.scrollTop"), other.evaluate("e=>e.scrollTop"), delta=1)
+                self._assert_scroll_sync(page, left, right)
                 page.keyboard.press("End")
                 expect(right.locator("code").filter(has_text="cost1499")).to_be_in_viewport()
                 page.keyboard.press("Home")
                 expect(left.locator("code").filter(has_text="cost0 ")).to_be_in_viewport()
                 self.assertEqual(errors, [])
-            finally:
-                browser.close()
 
-    def test_browser_reading_and_switching_comparisons(self):
+    def test_browser_reading_and_switching_comparisons(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         path = "Service.cs"
         lines = ["class Service {"] + [f"    int value{i} = {i};" for i in range(2, 20000)] + ["}"]
@@ -582,7 +731,7 @@ class Portable(DashboardCase):
         index = (self.store / "index").read_bytes()
         with running(self.dashboard()) as server, sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
-            try:
+            with closing(browser):
                 page = browser.new_page(viewport={"width": 1280, "height": 790})
                 errors = []
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -591,7 +740,12 @@ class Portable(DashboardCase):
                 expect(page.locator("#fileName")).to_have_text(path)
                 page.locator("#sideBySide").click()
                 page.locator("#wrapLines").click()
-                page.locator("#compare").select_option("staged")
+                sut = page.locator("#compare")
+
+                # Act
+                sut.select_option("staged")
+
+                # Assert
                 expect(page.locator("#diffPanes")).to_contain_text("total = 17;")
                 expect(page.locator(".fileItem")).to_have_count(1)
                 page.locator("#compare").select_option("unstaged")
@@ -644,5 +798,3 @@ class Portable(DashboardCase):
                 expect(page.locator(".watchRow")).to_be_visible()
                 self.assertEqual((self.store/"index").read_bytes(), index)
                 self.assertEqual(errors, [])
-            finally:
-                browser.close()

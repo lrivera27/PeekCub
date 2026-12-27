@@ -1,5 +1,8 @@
 """Live reviews read local objects and saved files. No Git writes or source cache."""
-from concurrent.futures import ThreadPoolExecutor
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import TYPE_CHECKING, Collection, Mapping, TypeAlias
 from dataclasses import dataclass
 import hashlib
 import json
@@ -12,12 +15,31 @@ import time
 import diff_data
 
 from file_content import new_file, read_page
-from local_git import Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
-from local_watch import CountStamp, directory_ids
-from snapshot import require
+from local_git import Configuration, Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
+from local_watch import ChangeHint, CountStamp, IndexStamp, PathInventory, Snapshot, directory_ids
+from snapshot import Changes, require
+from diff_data import Index, Payload, Retained
+
+if TYPE_CHECKING:
+    from worktrees import Record
+    from stories import SliceReference
 
 
-def pointer(file, prefix=""):
+Identity: TypeAlias = list[list[int]]
+PageRequest: TypeAlias = tuple[str, int]
+
+
+class Memo(Configuration, total=False):
+    paths: PathInventory
+    index: tuple[tuple[str, IndexStamp | None], float, Index]
+    sent: tuple[str, Retained]
+    ancestor: tuple[str, str]
+    count_stamp: CountStamp
+    numstat: tuple[str | None, bytes]
+
+
+
+def pointer(file: Path, prefix: str = "") -> Path:
     entry = file.lstat()
     require(stat.S_ISREG(entry.st_mode) and not link(entry) and entry.st_size < 8192,
             "Invalid worktree metadata.")
@@ -32,7 +54,7 @@ class Checkout:
     store: Path
     common: Path
 
-    def identity(self):
+    def identity(self) -> Identity:
         result = []
         for path in (self.root, self.store, self.common):
             entry = path.stat()
@@ -40,24 +62,25 @@ class Checkout:
             result.append([entry.st_dev, entry.st_ino])
         return result
 
-    def alternate_identity(self, known):
+    def alternate_identity(self, known: Identity) -> Identity | None:
         """Accept another Python's ID format only if all three directories agree."""
         if os.name != "nt":
             return None
         pairs = [directory_ids(path) for path in (self.root, self.store, self.common)]
-        if all(pairs):
-            legacy, extended = map(list, zip(*pairs))
-            if known == legacy:
-                return extended
-            if known == extended:
-                return legacy
+        verified = [pair for pair in pairs if pair is not None]
+        if len(verified) != len(pairs):
+            return None
+        legacy, extended = map(list, zip(*verified))
+        if known == legacy:
+            return extended
+        return legacy if known == extended else None
 
-    def matches(self, identity):
+    def matches(self, identity: Identity) -> bool:
         current = self.identity()
         return current == identity or (bool(identity) and self.alternate_identity(current) == identity)
 
     @classmethod
-    def locate(cls, root):
+    def locate(cls, root: Path) -> Checkout:
         local_directory(root)
         dot = root / ".git"
         entry = dot.lstat()
@@ -75,7 +98,7 @@ class Checkout:
         return cls(root, store, common)
 
 
-def standard_excludes(repo):
+def standard_excludes(repo: LiveRepo) -> str | None:
     """Use Git's default user ignore file only after checking the local path.
 
     Never follow a path supplied by config. None means we cannot safely decide
@@ -114,64 +137,67 @@ class LiveRepo(Repository):
     # untracked files. Git still reports edits to tracked or staged paths.
     untracked_args = (*all_untracked_args, "--exclude=[Bb][Ii][Nn]/", "--exclude=[Oo][Bb][Jj]/")
 
-    def __init__(self, checkout, memo=None):
+    def __init__(self, checkout: Checkout, memo: Memo | None = None) -> None:
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
         self.common = checkout.common
-        self.gitlinks = {}
-        self.recent_writes = []
+        self.gitlinks: dict[str, str] = {}
+        self.recent_writes: list[str] = []
 
     @property
-    def path_prefix(self):
+    def path_prefix(self) -> str:
         # Include the host separator, even when the checkout is a drive root.
         return os.path.join(self.root, "")
 
-    def index_stamp(self):
+    def index_stamp(self) -> IndexStamp | None:
         try:
             entry = (self.store / "index").stat()
         except FileNotFoundError:
             return None
         return entry.st_ino, entry.st_mtime_ns, entry.st_size
 
-    def guard_paths(self, base, memo):
+    def guard_paths(self, base: str, memo: Memo) -> IndexStamp | None:
         """Git for Windows can follow a junction during diff. Inspect parents first."""
         index_stamp = self.index_stamp()
         stamp = base, index_stamp
         cached = memo.get("paths")
         if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
-            raw = self.read_together(tracked=("ls-files", "--cached", "--stage", "-z"),
-                                     prior=("ls-tree", "-r", "-z", "--full-tree", "--name-only", base))
-            tracked, prior = raw["tracked"], raw["prior"]
-            require(tracked.count(b"\0")+prior.count(b"\0") <= 400_000, "Checkout is too large.")
-            paths = set()
-            gitlinks = {}
-            for item in tracked.split(b"\0"):
-                if not item:
-                    continue
-                stage, _, path = item.partition(b"\t")
-                require(stage.endswith(b" 0"), "Resolve conflicts to resume.")
-                paths.add(os.fsdecode(path))
-                if stage.startswith(b"160000 "):
-                    gitlinks[path.decode("utf8")] = stage.split()[1].decode("ascii")
-            paths.update(os.fsdecode(p) for p in prior.split(b"\0") if p)
-            directories = {""}
-            for name in paths:
-                safe_path(name)
-                parent = name.rpartition("/")[0]
-                while parent not in directories:
-                    directories.add(parent)
-                    parent = parent.rpartition("/")[0]
-            for folder in directories:
-                prefix = folder + "/" if folder else ""
-                paths.update((prefix+".gitattributes", prefix+".gitignore"))
-            # Never cache the result of a filesystem check, only the names to examine.
-            cached = stamp, time.monotonic()+60, sorted(paths | (directories - {""})), gitlinks
+            cached = self._inventory_paths(base, stamp)
             memo["paths"] = cached
         self.gitlinks = cached[3]
         index_time = index_stamp[1] if index_stamp else None
         self.recent_writes = self.check_paths(cached[2], index_time)
         return index_stamp
 
-    def check_paths(self, paths, index_time=None):
+    def _inventory_paths(self, base: str, stamp: tuple[str, IndexStamp | None]) -> PathInventory:
+        raw = self.read_together(tracked=("ls-files", "--cached", "--stage", "-z"),
+                                 prior=("ls-tree", "-r", "-z", "--full-tree", "--name-only", base))
+        tracked, prior = raw["tracked"], raw["prior"]
+        require(tracked.count(b"\0")+prior.count(b"\0") <= 400_000, "Checkout is too large.")
+        paths = set()
+        gitlinks = {}
+        for item in tracked.split(b"\0"):
+            if not item:
+                continue
+            stage, _, path = item.partition(b"\t")
+            require(stage.endswith(b" 0"), "Resolve conflicts to resume.")
+            paths.add(os.fsdecode(path))
+            if stage.startswith(b"160000 "):
+                gitlinks[path.decode("utf8")] = stage.split()[1].decode("ascii")
+        paths.update(os.fsdecode(p) for p in prior.split(b"\0") if p)
+        directories = {""}
+        for name in paths:
+            safe_path(name)
+            parent = name.rpartition("/")[0]
+            while parent not in directories:
+                directories.add(parent)
+                parent = parent.rpartition("/")[0]
+        for folder in directories:
+            prefix = folder + "/" if folder else ""
+            paths.update((prefix+".gitattributes", prefix+".gitignore"))
+        # Never cache the result of a filesystem check, only the names to examine.
+        return stamp, time.monotonic()+60, sorted(paths | (directories - {""})), gitlinks
+
+    def check_paths(self, paths: Collection[str], index_time: int | None = None) -> list[str]:
         # Paths are validated and sorted so a linked parent is rejected
         # before inspecting anything below it. Recheck on every read.
         prefix = str(self.root) + os.sep
@@ -189,7 +215,7 @@ class LiveRepo(Repository):
                 recent.append(name)
         return recent
 
-    def guard_selection(self, paths):
+    def guard_selection(self, paths: Collection[str]) -> None:
         selected = set(paths)
         for name in paths:
             safe_path(name)
@@ -202,7 +228,7 @@ class LiveRepo(Repository):
                 name = directory
         self.check_paths(sorted(selected))
 
-    def comparison_base(self, tip):
+    def comparison_base(self, tip: str) -> tuple[str, bool]:
         # Read the real parent even at a shallow boundary. Git log can hide it.
         raw = self.read("cat-file", "commit", tip)
         for line in raw.partition(b"\n\n")[0].splitlines():
@@ -213,11 +239,11 @@ class LiveRepo(Repository):
                     raise ReviewError("First parent unavailable locally. History may be shallow.") from exc
         return self.empty_tree(), True
 
-    def empty_tree(self):
+    def empty_tree(self) -> str:
         # Without -w, hash-object computes the empty tree ID without writing it.
         return self.read("hash-object", "-t", "tree", "--stdin").decode("ascii").strip()
 
-    def live_head(self):
+    def live_head(self) -> str:
         """An unborn branch has a name but no loose or packed ref yet."""
         try:
             return self.head()
@@ -233,14 +259,14 @@ class LiveRepo(Repository):
                 raise
             return ""
 
-    def branch(self):
+    def branch(self) -> str:
         head = (self.store / "HEAD").read_text(encoding="utf-8").strip()
         if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
             return ""
         require(head.startswith("ref: refs/heads/"), "Cannot identify the checked out branch.")
         return head.removeprefix("ref: refs/heads/")
 
-    def same_head(self, binding, tip):
+    def same_head(self, binding: str, tip: str) -> bool:
         """Confirm a previously resolved tip. Never choose a revision from these files."""
         if self.branch() != binding:
             return False
@@ -260,7 +286,7 @@ class LiveRepo(Repository):
         with path.open("rb") as source:
             return source.read(len(tip) + 3).rstrip(b"\r\n") == tip.encode("ascii")
 
-    def same_packed_head(self, binding, tip):
+    def same_packed_head(self, binding: str, tip: str) -> bool:
         # A loose ref always takes precedence. Only accept an unambiguous
         # exact line in a bounded packed-refs file, otherwise defer to Git.
         path = self.common / "packed-refs"
@@ -278,7 +304,7 @@ class LiveRepo(Repository):
             return self.head() == tip
         return b"\n" + tip.encode("ascii") + suffix in b"\n" + data
 
-    def index_changes(self, base, raw=None):
+    def index_changes(self, base: str, raw: bytes | None = None) -> Index:
         # Compare Git objects only. Read gitlinks without entering submodule worktrees.
         if raw is None:
             raw = self.read(*self.diff_args(base, "--raw", "-z", staged=True))
@@ -286,7 +312,8 @@ class LiveRepo(Repository):
         return {name.decode("utf-8"): header[1:].decode("ascii").split()
                 for header, name in zip(fields[::2], fields[1::2])}
 
-    def inventory(self, base, index_stamp, memo, scope, count_only):
+    def inventory(self, base: str, index_stamp: IndexStamp | None, memo: Memo, scope: str,
+                  count_only: bool) -> tuple[list[str] | None, Index, bytes | None]:
         # Only start worktree reads after guard_paths has checked every
         # tracked parent. Large counts use their own bounded path groups.
         stamp = (base, index_stamp)
@@ -307,7 +334,7 @@ class LiveRepo(Repository):
             memo["index"] = stamp, time.monotonic() + 60, table
         return names, memo["index"][2], raw.get("counts")
 
-    def untracked(self, raw=None):
+    def untracked(self, raw: bytes | None = None) -> list[str] | None:
         if raw is None:
             raw = self.read(*self.untracked_args)
         if not raw:
@@ -319,7 +346,7 @@ class LiveRepo(Repository):
             raw = self.read("-c", "core.excludesFile=" + excludes, *self.untracked_args)
         return [value.decode("utf8") for value in raw.split(b"\0") if value]
 
-    def module_head(self, root, indexed):
+    def module_head(self, root: Path, indexed: str) -> tuple[str | None, bool]:
         """Inspect only a local Git checkout. Never let the parent diff run a nested Git command."""
         try:
             root.lstat()
@@ -350,7 +377,7 @@ class LiveRepo(Repository):
         require(child.index_stamp() == stamp and child.head() == head, "Submodule changed during refresh.")
         return head, dirty
 
-    def module_changes(self, index):
+    def module_changes(self, index: Index) -> Changes:
         changes = {}
         for name, indexed in self.gitlinks.items():
             before = indexed
@@ -372,14 +399,15 @@ class LiveRepo(Repository):
         return changes
 
 
-def open_repo(root, identity, memo):
+def open_repo(root: Path, identity: Identity | None, memo: Memo | None) -> LiveRepo:
     checkout = Checkout.locate(root)
     if identity is not None:
         require(checkout.matches(identity), "Checkout replaced. Refresh the worktree list.")
     return LiveRepo(checkout, memo=memo)
 
 
-def target(root, *, identity=None, memo=None, expected=None):
+def target(root: Path, *, identity: Identity | None = None, memo: Memo | None = None,
+           expected: str | None = None) -> tuple[LiveRepo, str, str]:
     repo = open_repo(root, identity, memo)
     binding = repo.branch()
     # A saved starting commit was already resolved by Git. Confirm it against
@@ -391,14 +419,15 @@ def target(root, *, identity=None, memo=None, expected=None):
 
 class LiveChecks:
     """Keep one periodic verification off the foreground Git and notification threads."""
-    def __init__(self):
+    def __init__(self) -> None:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="peekcub-verify")
-        self.running = None
+        self.running: Future[Snapshot | None] | None = None
 
-    def close(self):
+    def close(self) -> None:
         self.worker.shutdown(wait=True)
 
-    def poll(self, watch, record, cached, known, scope):
+    def poll(self, watch: ChangeHint, record: Record | SliceReference, cached: Payload | None,
+             known: str | None, scope: str) -> set[str] | None:
         # Only the notification thread schedules work. Never queue a backlog
         # when multiple windows are open. Manual checks always run in full.
         if (not known or not cached or cached.get("version") != known
@@ -406,14 +435,14 @@ class LiveChecks:
             return watch.changes()
         return watch.changes((cached["head"], known), lambda: self.start(record, scope))
 
-    def start(self, record, scope):
+    def start(self, record: Record | SliceReference, scope: str) -> Future[Snapshot | None] | None:
         if self.running and not self.running.done():
             return None
         self.running = self.worker.submit(self.verify, record, scope)
         return self.running
 
     @staticmethod
-    def verify(record, scope):
+    def verify(record: Record | SliceReference, scope: str) -> Snapshot | None:
         # Use a fresh memo. Retain no source, never publish a background
         # model and never replace a newer edit with a late result.
         try:
@@ -423,7 +452,8 @@ class LiveChecks:
             return None
 
 
-def refresh_files(record, memo, known, scope, paths):
+def refresh_files(record: Record | SliceReference, memo: Memo, known: str, scope: str,
+                  paths: set[str]) -> Payload | None:
     """Update ordinary edits only within an exact, previously sent inventory."""
     token, prior = memo.get("sent", (None, {}))
     summary = prior.get("summary")
@@ -456,14 +486,14 @@ def refresh_files(record, memo, known, scope, paths):
     if repo.index_stamp() != prior["index"] or not repo.same_head(binding, tip):
         return None
     repo.guard_selection(paths)
-    if summary["untracked"]:
-        # User ignores can change outside the watched checkout. Reconfirm
-        # membership before reading new files or reusing their identities.
-        if repo.guard_paths(base, memo) != prior["index"]:
-            return None
-        names = repo.untracked()
-        if names is None or set(names) != {path for path, item in prior["files"].items() if item.untracked}:
-            return None
+    # User ignores can change outside the watched checkout.
+    if summary["untracked"] and repo.guard_paths(base, memo) != prior["index"]:
+        return None
+    names = repo.untracked() if summary["untracked"] else []
+    if names is None:
+        return None
+    if summary["untracked"] and set(names) != {path for path, item in prior["files"].items() if item.untracked}:
+        return None
 
     # Debit the remaining inline allowance conservatively. On exhaustion
     # replan the combined patch with the normal limits and page selection.
@@ -493,7 +523,9 @@ def refresh_files(record, memo, known, scope, paths):
     return result
 
 
-def remember(memo, result, retained, repo, index_stamp, files):
+def remember(memo: Memo, result: Payload, retained: Retained, repo: LiveRepo,
+             index_stamp: IndexStamp | None, files: Changes) -> None:
+    retained = retained.copy()
     # A shorter patch can bring a later new file back into the inline budget.
     paged = any(change.get("view") == "text" for change in files.values())
     if not (result["skipped"] or result["indexOnly"] or repo.gitlinks or paged):
@@ -502,16 +534,45 @@ def remember(memo, result, retained, repo, index_stamp, files):
     memo["sent"] = result["version"], retained
 
 
-def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=False, page=None, changes=None):
+def _validate_base(repo: LiveRepo, base: str, tip: str, initial: bool, memo: Memo) -> None:
+    if initial:
+        require(base == repo.empty_tree(), "Invalid empty tree comparison.")
+    elif base != tip and memo.get("ancestor") != (base, tip):
+        try:
+            repo.read("merge-base", "--is-ancestor", base, tip)
+        except ReviewError as exc:
+            raise ReviewError("History changed. Choose a different base or remove this slice and add it again.") from exc
+        memo["ancestor"] = (base, tip)
+
+
+def _include_staged(repo: LiveRepo, base: str, files: Changes, index: Index) -> Changes:
+    # Saved files can match the base for just one of several staged edits.
+    missing = index.keys() - files.keys()
+    staged = diff_data.tracked(repo, base, staged=True) if missing else {}
+    require(missing <= staged.keys(), "Index changed during refresh. Retrying.")
+    combined = files.copy()
+    for path, change in staged.items():
+        if path in missing:
+            combined[path] = {**change, "target": "Index"}
+    # A restage may change only the index, leaving the saved patch identical.
+    for path in index.keys() & combined.keys():
+        combined[path] = {**combined[path], "index": index[path]}
+    return combined
+
+
+def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | None = None,
+         known: str | None = None, scope: str = "saved", verify: bool = False,
+         page: PageRequest | None = None, changes: set[str] | None = None) -> Payload:
     """Return one worktree's summary or a versioned full-file comparison."""
     require(scope in ("saved", "staged", "unstaged"), "Unknown diff comparison.")
     if memo is None:
         memo = {}
     memo.pop("count_stamp", None)
+    updated = None
     if changes and detail and known and scope != "staged" and not verify and page is None:
         updated = refresh_files(record, memo, known, scope, changes)
-        if updated is not None:
-            return updated
+    if updated is not None:
+        return updated
     base = record.get("baseline")
     if "baseline" in record:
         require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
@@ -526,14 +587,7 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
         base = tip or repo.empty_tree()
     else:
         require(binding == record["branch"], "This worktree switched branches. Switch back to resume this slice.")
-        if initial:
-            require(base == repo.empty_tree(), "Invalid empty tree comparison.")
-        elif base != tip and memo.get("ancestor") != (base, tip):
-            try:
-                repo.read("merge-base", "--is-ancestor", base, tip)
-            except ReviewError as exc:
-                raise ReviewError("History changed. Choose a different base or remove this slice and add it again.") from exc
-            memo["ancestor"] = (base, tip)
+        _validate_base(repo, base, tip, initial, memo)
     index_stamp = repo.guard_paths(base, memo)
     count_only = scope == "saved" and not detail and not verify and page is None
     names, index, counts = repo.inventory(base, index_stamp, memo, scope, count_only)
@@ -553,24 +607,14 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     else:
         files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
     if scope == "saved":
-        names = diff_data.reconcile_untracked(repo, files, index, names)
+        files, names = diff_data.reconcile_untracked(repo, files, index, names)
     files.update(links)
     for name in names:
         change = new_file(repo, name, detail=True)
         files[change["path"]] = change
     if scope == "saved":
-        # Saved files can match the base for just one of several staged edits.
         index_only = not files and bool(index)
-        missing = index.keys() - files.keys()
-        if missing:
-            staged = diff_data.tracked(repo, base, staged=True)
-            require(missing <= staged.keys(), "Index changed during refresh. Retrying.")
-            for path, change in staged.items():
-                if path in missing:
-                    files[path] = dict(change, target="Index")
-        for path in index.keys() & files.keys():
-            # A restage may change only the index, leaving the saved patch identical.
-            files[path]["index"] = index[path]
+        files = _include_staged(repo, base, files, index)
 
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
                                   index_only=index_only, staged=len(index),
@@ -580,13 +624,16 @@ def scan(record, *, detail=False, memo=None, known=None, scope="saved", verify=F
     if not repo.same_head(binding, tip):
         require(repo.branch() == binding and repo.live_head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
-    if "model" in result:
+    if retained is not None:
         remember(memo, result, retained, repo, index_stamp, files)
     return result
 
 
-def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_only=False,
-               staged=0, included=0, end=None, send=True, page=None, partial=None, initial=False):
+def comparison(repo: LiveRepo, files: Changes, base: str, tip: str, binding: str, memo: Memo,
+               known: str | None, scope: str, *, index_only: bool = False, staged: int = 0,
+               included: int = 0, end: str | None = None, send: bool = True,
+               page: PageRequest | None = None, partial: Retained | None = None,
+               initial: bool = False) -> tuple[Payload, Retained | None]:
     """Share the same full-file representation for live and immutable comparisons."""
     # The unchanged context can change even when the patch stays identical.
     versions = {}
@@ -623,36 +670,38 @@ def comparison(repo, files, base, tip, binding, memo, known, scope, *, index_onl
     for value in (scope, base, binding, end or ""):
         digest.update(value.encode())
     version = digest.hexdigest()
-    result = dict(state="changed" if files else "clean", tip=tip[:10], count=len(versions), binding=binding,
+    result: Payload = dict(state="changed" if files else "clean", tip=tip[:10], count=len(versions), binding=binding,
                   added=added, removed=removed, version=version, staged=staged, indexOnly=index_only,
                   untracked=included, scope=scope, skipped=bool(blocked), blocked=blocked)
 
-    retained = None
-    if send and files and known != version:
-        token, prior = memo.get("sent", (None, {}))
-        # Bases sent on this request are already in the browser at the next
-        # save. Reserve space for all patches and new files, not those bases.
-        budget = repo.remaining, repo.lines_left
-        result["model"], retained = diff_data.pack(
-            repo, base, files, versions, prior if token == known else {}, index_only, unstaged=scope == "unstaged")
-        result["model"]["pathPrefix"] = repo.path_prefix
-        retained["budget"] = budget
-        if partial:
-            result["model"]["partial"] = True
-            retained["files"] = {**partial["files"], **retained["files"]}
-        if initial and scope != "unstaged":
-            result["model"]["labels"][0] = "Empty tree"
-        if end:
-            result["model"]["labels"][1] = end[:10]
+    if not send or not files or known == version:
+        return result, None
+
+    token, prior = memo.get("sent", (None, {}))
+    # Bases sent on this request are already in the browser at the next
+    # save. Reserve space for all patches and new files, not those bases.
+    budget = repo.remaining, repo.lines_left
+    model, retained = diff_data.pack(
+        repo, base, files, versions, prior if token == known else {}, index_only, unstaged=scope == "unstaged")
+    result["model"] = model
+    model["pathPrefix"] = repo.path_prefix
+    retained["budget"] = budget
+    if partial:
+        model["partial"] = True
+        retained["files"] = {**partial["files"], **retained["files"]}
+    if initial and scope != "unstaged":
+        model["labels"][0] = "Empty tree"
+    if end:
+        model["labels"][1] = end[:10]
     return result, retained
 
 
-def validate_commit_pair(record):
+def validate_commit_pair(record: SliceReference) -> None:
     require(all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", record[key]) for key in ("baseline", "tip")),
             "Invalid commit ID.")
 
 
-def pinned_counts(records, memo):
+def pinned_counts(records: Mapping[str, SliceReference], memo: Memo) -> dict[str, Payload]:
     if not records:
         return {}
     first = next(iter(records.values()))
@@ -668,7 +717,8 @@ def pinned_counts(records, memo):
     return diff_data.commit_summaries(repo, records)
 
 
-def pinned(record, memo, known=None, *, detail=True, page=None):
+def pinned(record: SliceReference, memo: Memo, known: str | None = None, *, detail: bool = True,
+           page: PageRequest | None = None) -> Payload:
     """Read two immutable trees. Never combine a commit with current working files."""
     root = Path(record["root"])
     checkout = Checkout.locate(root)
@@ -681,6 +731,6 @@ def pinned(record, memo, known=None, *, detail=True, page=None):
     files = diff_data.tracked(repo, base, end=tip)
     result, retained = comparison(repo, files, base, tip, record["branch"], memo, known, "commit",
                                   end=tip, page=page, initial=record.get("initial", False))
-    if "model" in result:
+    if retained is not None:
         memo["sent"] = result["version"], retained
     return result

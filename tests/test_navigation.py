@@ -1,6 +1,11 @@
 """Round trips through the real browser history, worktrees, stories and graph."""
+from __future__ import annotations
 from contextlib import ExitStack
 import shutil
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from test_dashboard import Locator, Request
 
 from test_dashboard import DashboardCase
 from test_portable import running
@@ -9,7 +14,7 @@ from live_git import Checkout
 
 
 class NavigationTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.expect, playwright, binary = self.browser_tools()
         self.other = self.home.parent / "second-project"
@@ -32,15 +37,26 @@ class NavigationTests(DashboardCase):
         self.page.goto(self.app.origin + "/#" + self.app.token)
         self.expect(self.find(".repoCard")).to_have_count(2)
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
 
-    def open_graph(self):
+    def open_graph(self) -> None:
         self.find("#menuButton").click()
         self.find("#openGraph").click()
         self.find(".graphRepo").filter(has_text=self.repo.name).click()
 
-    def test_start_in_stories_keeps_explicit_visits_and_can_return_to_last_tab(self):
+    def _record_graph_requests(self) -> list[Request]:
+        requests: list[Request] = []
+
+        def record_graph(request: Request) -> None:
+            if request.url.endswith("/api/graph"):
+                requests.append(request)
+
+        self.page.on("request", record_graph)
+        return requests
+
+    def test_start_in_stories_keeps_explicit_visits_and_can_return_to_last_tab(self) -> None:
+        # Arrange
         self.app.stories.add(Checkout.locate(self.repo), title="Draft", name="Retry policy")
         self.expect(self.find("#browseNav button")).to_have_text(["Stories", "Repositories", "All worktrees"])
         menu = self.find("#menuButton")
@@ -57,8 +73,7 @@ class NavigationTests(DashboardCase):
 
         # A new window has no history to restore. Opening the menu must
         # not change the tab or trigger a Git graph request.
-        requests = []
-        self.page.on("request", lambda r: requests.append(r) if r.url.endswith("/api/graph") else None)
+        requests = self._record_graph_requests()
         self.page.goto("about:blank")
         self.page.goto(self.app.origin + "/#" + self.app.token)
         self.expect(self.find(".sliceTitle")).to_have_text("Retry policy")
@@ -67,20 +82,32 @@ class NavigationTests(DashboardCase):
         with self.page.expect_response("**/api/preferences/startup/recent"):
             pin.click()
         self.page.goto("about:blank")
-        self.page.goto(self.app.origin + "/#" + self.app.token)
+        sut = self.page
+
+        # Act
+        sut.goto(self.app.origin + "/#" + self.app.token)
+
+        # Assert
         self.expect(self.find("#listTitle")).to_have_text("All worktrees")
         self.assertEqual(requests, [])
 
-    def test_failed_startup_preference_does_not_confirm_a_pin(self):
+    def test_failed_startup_preference_does_not_confirm_a_pin(self) -> None:
+        # Arrange
         self.page.route("**/api/preferences/startup/stories", lambda route: route.fulfill(status=503))
         self.find("#menuButton").click()
-        self.find("#startStories").click()
+        sut = self.find("#startStories")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#preferenceNotice")).to_be_visible()
         self.expect(self.find("#toast")).to_be_hidden()
         self.find("#menuButton").click()
         self.expect(self.find("#startStories")).to_have_attribute("aria-checked", "false")
 
-    def test_graph_from_stories_keeps_filter_and_returns_focus_to_menu(self):
+    def test_graph_from_stories_keeps_filter_and_returns_focus_to_menu(self) -> None:
+        # Arrange
         self.app.stories.add(Checkout.locate(self.repo), title="Gateway", name="Retry policy")
         self.find("#browseStories").click()
         self.find("#searchReviews").fill("Retry")
@@ -92,13 +119,17 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#openGraph")).to_be_hidden()
         self.expect(self.find("#startStories")).to_be_hidden()
         self.page.keyboard.press("Escape")
-        self.find("#backHome").click()
+        sut = self.find("#backHome")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#listTitle")).to_have_text("Stories")
         self.expect(self.find("#searchReviews")).to_have_value("Retry")
         self.expect(self.find("#menuButton")).to_be_focused()
 
-    def test_menu_navigation_dismissal_and_session_guard(self):
-        menu = self.find("#menuButton")
+    def _dismiss_menu_and_cancel_stop(self, menu: Locator) -> None:
         menu.press("ArrowDown")
         self.expect(menu).to_have_attribute("aria-expanded", "true")
         self.expect(self.find("#menuOpen")).to_be_focused()
@@ -122,13 +153,23 @@ class NavigationTests(DashboardCase):
         self.find("#searchReviews").click()
         self.expect(menu).to_have_attribute("aria-expanded", "false")
         self.expect(self.find("#searchReviews")).to_be_focused()
+
+    def test_menu_navigation_dismissal_and_session_guard(self) -> None:
+        # Arrange
+        menu = self.find("#menuButton")
+        self._dismiss_menu_and_cancel_stop(menu)
         menu.click()
         self.find("#aboutBtn").click()
         self.expect(self.find("#about")).to_be_visible()
-        self.page.keyboard.press("Escape")
+        sut = self.page.keyboard
+
+        # Act
+        sut.press("Escape")
+
+        # Assert
         self.expect(menu).to_be_focused()
 
-    def test_result_navigation_skips_hidden_worktrees_and_secondary_actions(self):
+    def _navigate_from_cards_to_worktrees(self) -> Locator:
         cards = self.find(".repoCard")
         self.find("#searchReviews").press("ArrowDown")
         self.expect(cards.first).to_be_focused()
@@ -145,20 +186,24 @@ class NavigationTests(DashboardCase):
         self.expect(rows.last).to_be_focused()
         self.page.keyboard.press("Home")
         self.expect(rows.first).to_be_focused()
+        return rows
+
+    def test_result_navigation_skips_hidden_worktrees_and_secondary_actions(self) -> None:
+        # Arrange
+        rows = self._navigate_from_cards_to_worktrees()
         self.find("#searchReviews").fill("second-project")
         self.find("#searchReviews").press("ArrowDown")
         self.expect(rows).to_have_count(1)
         self.expect(rows).to_be_focused()
-        self.page.keyboard.press("Tab")
+        sut = self.page.keyboard
+
+        # Act
+        sut.press("Tab")
+
+        # Assert
         self.expect(self.find(".addToStory:visible")).to_be_focused()
 
-    def test_menu_commands_on_a_narrow_diff_keep_the_selection(self):
-        self.page.set_viewport_size({"width": 360, "height": 620})
-        self.page.emulate_media(reduced_motion="reduce")
-        self.find("#browseAll").click()
-        self.find(".watchRow:visible").first.click()
-        self.expect(self.find("#diff")).to_be_visible()
-        self.expect(self.find("#liveName")).to_be_visible()
+    def _visit_find_and_jump_menus(self) -> None:
         menu = self.find("#menuButton")
         menu.click()
         self.expect(self.find("#stopServer")).to_be_hidden()
@@ -176,34 +221,61 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#jumpNumber")).to_be_focused()
         self.page.keyboard.press("Escape")
         self.expect(menu).to_be_focused()
+
+    def test_menu_commands_on_a_narrow_diff_keep_the_selection(self) -> None:
+        # Arrange
+        self.page.set_viewport_size({"width": 360, "height": 620})
+        self.page.emulate_media(reduced_motion="reduce")
+        self.find("#browseAll").click()
+        self.find(".watchRow:visible").first.click()
+        self.expect(self.find("#diff")).to_be_visible()
+        self.expect(self.find("#liveName")).to_be_visible()
+        self._visit_find_and_jump_menus()
         self.find("#fileNext").click()
         self.expect(self.find("#fileName")).to_have_text("working.md")
         self.find("#toggleList").click()
         self.expect(self.find('.fileItem[aria-current="true"]')).to_be_focused()
-        self.page.keyboard.press("Escape")
+        sut = self.page.keyboard
+
+        # Act
+        sut.press("Escape")
+
+        # Assert
         self.expect(self.find("#toggleList")).to_be_focused()
         self.expect(self.find("#fileList")).to_be_hidden()
 
-    def test_setting_a_graph_base_keeps_the_current_file_and_reader(self):
+    def test_setting_a_graph_base_keeps_the_current_file_and_reader(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         self.open_graph()
         self.expect(self.find(".reader")).to_be_visible()
         path = self.find("#fileName").inner_text()
         original = self.find(".reader").element_handle()
-        self.find("#graphBase").click()
+        sut = self.find("#graphBase")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#graphBase")).to_have_attribute("aria-pressed", "true")
         self.assertTrue(original.evaluate("e=>e.isConnected"))
         self.find("#graphBase").click()
         self.assertTrue(original.evaluate("e=>e.isConnected"))
         self.expect(self.find("#fileName")).to_have_text(path)
 
-    def test_open_folder_back_returns_to_its_actual_list(self):
+    def test_open_folder_back_returns_to_its_actual_list(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         search = self.find("#searchReviews")
         search.fill(self.repo.name)
         self.find("#openRepo").click()
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
-        self.find("#backRepos").click()
+        sut = self.find("#backRepos")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#listTitle")).to_have_text("All worktrees")
         self.expect(search).to_have_value(self.repo.name)
         self.expect(self.find("#openRepo")).to_be_focused()
@@ -214,7 +286,8 @@ class NavigationTests(DashboardCase):
         self.page.go_back()
         self.expect(self.find("#listTitle")).to_have_text("Repositories")
 
-    def test_folder_result_does_not_redirect_after_leaving_its_list(self):
+    def test_folder_result_does_not_redirect_after_leaving_its_list(self) -> None:
+        # Arrange
         delayed = []
         self.page.route("**/api/open", delayed.append)
         self.find("#browseAll").click()
@@ -222,11 +295,17 @@ class NavigationTests(DashboardCase):
             self.find("#openRepo").click()
         self.page.go_back()
         self.expect(self.find("#listTitle")).to_have_text("Repositories")
-        delayed[0].continue_()
+        sut = delayed[0]
+
+        # Act
+        sut.continue_()
+
+        # Assert
         self.expect(self.find("#openRepo")).to_be_enabled()
         self.expect(self.find("#listTitle")).to_have_text("Repositories")
 
-    def test_repository_to_folder_to_graph_and_back(self):
+    def test_repository_to_folder_to_graph_and_back(self) -> None:
+        # Arrange
         self.find(".repoCard").filter(has_text=self.repo.name).click()
         self.find("#searchReviews").fill("Change")
         self.find("#openRepo").click()
@@ -236,20 +315,31 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#diff")).to_be_visible()
         self.find("#backHome").click()
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
-        self.find("#backRepos").click()
+        sut = self.find("#backRepos")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#projectPath")).to_have_text(str(self.repo))
         self.expect(self.find("#searchReviews")).to_have_value("Change")
         self.find("#backRepos").click()
         self.expect(self.find("#listTitle")).to_have_text("Repositories")
 
-    def test_repeated_visits_have_independent_searches(self):
+    def test_repeated_visits_have_independent_searches(self) -> None:
+        # Arrange
         search = self.find("#searchReviews")
         search.fill(self.repo.name)
         self.find("#browseAll").click()
         search.fill("Change")
         self.find("#browseRepos").click()
         search.fill(self.other.name)
-        self.page.go_back()
+        sut = self.page
+
+        # Act
+        sut.go_back()
+
+        # Assert
         self.expect(search).to_have_value("Change")
         self.page.go_back()
         self.expect(search).to_have_value(self.repo.name)
@@ -257,7 +347,8 @@ class NavigationTests(DashboardCase):
         self.page.go_forward()
         self.expect(search).to_have_value(self.other.name)
 
-    def test_new_destination_after_back_does_not_inherit_the_old_forward_entry(self):
+    def test_new_destination_after_back_does_not_inherit_the_old_forward_entry(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         self.find("#browseStories").click()
         self.find("#searchReviews").fill("discarded search")
@@ -267,11 +358,17 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
         self.page.go_back()
         self.expect(self.find("#listTitle")).to_have_text("All worktrees")
-        self.page.go_forward()
+        sut = self.page
+
+        # Act
+        sut.go_forward()
+
+        # Assert
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
         self.expect(self.find("#searchReviews")).to_have_value("")
 
-    def test_forward_restores_the_worktree_comparison_and_file_filter(self):
+    def test_forward_restores_the_worktree_comparison_and_file_filter(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         self.find(".watchRow:visible").first.click()
         self.find("#compare").select_option("unstaged")
@@ -279,12 +376,18 @@ class NavigationTests(DashboardCase):
         self.find("#fileQuery").fill("working")
         self.find("#backHome").click()
         self.expect(self.find("#listTitle")).to_be_visible()
-        self.page.go_forward()
+        sut = self.page
+
+        # Act
+        sut.go_forward()
+
+        # Assert
         self.expect(self.find("#compare")).to_have_value("unstaged")
         self.expect(self.find("#fileName")).to_have_text("working.md")
         self.expect(self.find("#fileQuery")).to_have_value("working")
 
-    def test_back_after_stepping_in_a_story_returns_to_opening_slice(self):
+    def test_back_after_stepping_in_a_story_returns_to_opening_slice(self) -> None:
+        # Arrange
         checkout = Checkout.locate(self.repo)
         self.app.stories.add(checkout, title="Draft", name="First", commit="HEAD~1")
         self.app.stories.add(checkout, title="Draft", name="Second", commit="HEAD")
@@ -294,10 +397,16 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#sliceIndex")).to_have_text("2 / 2")
         self.find("#backHome").click()
         self.expect(self.find(".sliceOpen").first).to_be_focused()
-        self.page.go_forward()
+        sut = self.page
+
+        # Act
+        sut.go_forward()
+
+        # Assert
         self.expect(self.find("#sliceIndex")).to_have_text("2 / 2")
 
-    def test_graph_remembers_file_when_revisiting_a_commit_or_clearing_search(self):
+    def test_graph_remembers_file_when_revisiting_a_commit_or_clearing_search(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
@@ -316,11 +425,17 @@ class NavigationTests(DashboardCase):
         self.find("#foldGraph").click()
         self.find("#backHome").click()
         self.expect(self.find("#menuButton")).to_be_focused()
-        self.page.go_forward()
+        sut = self.page
+
+        # Act
+        sut.go_forward()
+
+        # Assert
         self.expect(self.find("#fileName")).to_have_text("util.py")
         self.expect(self.find("#graphScroll")).to_be_hidden()
 
-    def test_return_to_a_binary_file_keeps_its_page(self):
+    def test_return_to_a_binary_file_keeps_its_page(self) -> None:
+        # Arrange
         (self.repo / "data.bin").write_bytes(b"\0" * 4096 + b"second page")
         self.find("#browseAll").click()
         self.find(".watchRow:visible").first.click()
@@ -329,11 +444,17 @@ class NavigationTests(DashboardCase):
         self.expect(self.find(".byteText")).to_have_text("second page")
         self.find("#fileNext").click()
         self.expect(self.find("#fileName")).to_have_text("math.py")
-        self.find("#fileBack").click()
+        sut = self.find("#fileBack")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.page.get_by_label("Page number")).to_have_value("2")
         self.expect(self.find(".byteText")).to_have_text("second page")
 
-    def test_graph_branch_round_trip_restores_selection_and_comparison(self):
+    def test_graph_branch_round_trip_restores_selection_and_comparison(self) -> None:
+        # Arrange
         self.git("branch", "topic", "HEAD~1")
         self.find("#browseAll").click()
         self.open_graph()
@@ -351,13 +472,22 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#fileName")).to_have_text("math.py")
         self.find("#backHome").click()
         self.expect(self.find("#dashboard")).to_be_visible()
-        self.page.go_forward()
+        sut = self.page
+
+        # Act
+        sut.go_forward()
+
+        # Assert
         self.expect(self.find("#liveBranch")).to_contain_text("→")
         self.expect(self.find("#fileName")).to_have_text("math.py")
 
-    def test_resizing_keeps_the_selected_commit_in_sight(self):
+    def _create_revisions(self) -> None:
         for number in range(7):
             self.git("commit", "--allow-empty", "-qm", f"Revision {number}")
+
+    def test_resizing_keeps_the_selected_commit_in_sight(self) -> None:
+        # Arrange
+        self._create_revisions()
         self.find("#browseAll").click()
         self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
@@ -369,18 +499,24 @@ class NavigationTests(DashboardCase):
         grip.press("Enter")
         self.assertEqual(self.find("#graphScroll").evaluate("e=>e.scrollTop"), 0)
         grip.press("End")
-        self.page.set_viewport_size({"width": 390, "height": 600})
+        sut = self.page
+
+        # Act
+        sut.set_viewport_size({"width": 390, "height": 600})
+
+        # Assert
         self.expect(rows.nth(4)).to_be_in_viewport(ratio=1)
         self.expect(self.find("#waitingPanel")).to_be_in_viewport()
         self.expect(grip).to_be_in_viewport(ratio=1)
 
-    def test_drag_step_and_reset_graph_divider_without_leaving_commit(self):
+    def test_drag_step_and_reset_graph_divider_without_leaving_commit(self) -> None:
+        # Arrange
         self.find("#browseAll").click()
         self.open_graph()
         self.expect(self.find("#diff")).to_be_visible()
         grip = self.find("#resizeGraph")
 
-        def height():
+        def height() -> float:
             return self.find("#graphScroll").bounding_box()["height"]
 
         initial = height()
@@ -410,7 +546,12 @@ class NavigationTests(DashboardCase):
         grip.press("Home")
         self.assertGreaterEqual(height(), 32)
         self.expect(self.find('.graphRow[aria-pressed="true"]')).to_be_in_viewport(ratio=1)
-        grip.dblclick()
+        sut = grip
+
+        # Act
+        sut.dblclick()
+
+        # Assert
         self.assertAlmostEqual(height(), initial, delta=1)
         self.expect(self.find("#liveBranch")).to_have_text(selected)
         self.expect(self.find("#fileName")).to_have_text(file)

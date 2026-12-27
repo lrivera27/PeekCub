@@ -8,22 +8,27 @@ import stat
 import subprocess
 import sys
 import tempfile
-from threading import Timer
+from threading import Event, Timer
+from typing import Sequence, TypeAlias
 import time
 from zipfile import BadZipFile, ZipFile
 import zlib
 
 from app_updates import InstallError, WINDOW, _command, _environment, _fetch, _local, source_build
-from build_app import package
+from updates.archive import package
+from contracts import Failure
 from local_git import ReviewError, link, local_directory
 
 
-def _require(condition, reason):
+ArchiveId: TypeAlias = tuple[int, int, int, bytes]
+
+
+def _require(condition: object, reason: str) -> None:
     if not condition:
         raise InstallError(reason)
 
 
-def _fetch_release(directory, current, latest, cancelled):
+def _fetch_release(directory: Path, current: str, latest: str, cancelled: Event) -> None:
     """Use a new private object store. Check both the clicked ID and its ancestry again."""
     try:
         tip = _fetch(directory, "main", cancelled, full=True)
@@ -33,7 +38,7 @@ def _fetch_release(directory, current, latest, cancelled):
         raise InstallError("Couldn’t verify the update from GitHub. Check your connection and try again.") from exc
 
 
-def _candidate(directory, latest, path):
+def _candidate(directory: Path, latest: str, path: Path | BytesIO) -> None:
     """Build from commit data with the running app's packer. No checkout or downloaded build scripts."""
     source = directory / "snapshot.zip"
     try:
@@ -46,7 +51,7 @@ def _candidate(directory, latest, path):
         with ZipFile(source) as archive:
             _require(sum(i.file_size for i in archive.infolist()) <= 16 * 1024 * 1024,
                      "This update exceeds the portable app’s size limit.")
-            def read(name):
+            def read(name: str) -> bytes:
                 obj = archive.getinfo(name)
                 mode = obj.external_attr >> 16
                 if obj.is_dir() or (mode and not stat.S_ISREG(mode)):
@@ -57,11 +62,11 @@ def _candidate(directory, latest, path):
         with ZipFile(path) as app:
             _require(app.testzip() is None and b'id="diffPanes"' in app.read("viewer.html"),
                      "The new viewer is incomplete. Your current copy is unchanged.")
-    except (BadZipFile, SyntaxError, KeyError, TypeError, ValueError, AttributeError) as exc:
+    except (BadZipFile, ImportError, SyntaxError, KeyError, TypeError, ValueError, AttributeError) as exc:
         raise InstallError("This update needs a newer package format. Download a fresh PeekCub build.") from exc
 
 
-def _clean_main(root, revision):
+def _clean_main(root: Path, revision: str) -> None:
     _require((root / ".git").is_dir() and not link((root / ".git").lstat())
              and source_build(root) == (revision, "main")
              and _local(root, "symbolic-ref", "--quiet", "--short", "HEAD") == "main",
@@ -73,7 +78,7 @@ def _clean_main(root, revision):
              "The PeekCub checkout has local changes or a Git operation in progress. Finish it before updating.")
 
 
-def _advance_source(root, directory, current, latest, cancelled):
+def _advance_source(root: Path, directory: Path, current: str, latest: str, cancelled: Event) -> None:
     # Copy the verified objects from the temporary bare repo without using
     # an origin URL from the checkout, invoking hooks or writing FETCH_HEAD.
     env = _environment()
@@ -94,14 +99,14 @@ def _advance_source(root, directory, current, latest, cancelled):
         pass
 
 
-def _archive_id(path):
+def _archive_id(path: Path) -> ArchiveId:
     entry = path.lstat()
     _require(stat.S_ISREG(entry.st_mode) and not link(entry) and entry.st_nlink == 1
              and 0 < entry.st_size <= 16 * 1024 * 1024, "Use an ordinary, writable local PeekCub archive.")
     return entry.st_dev, entry.st_ino, entry.st_mtime_ns, sha256(path.read_bytes()).digest()
 
 
-def _replace_archive(path, data, identity, cancelled):
+def _replace_archive(path: Path, data: bytes, identity: ArchiveId, cancelled: Event) -> ArchiveId:
     # Keep staging on the destination volume. Windows can reject replacement
     # of a file in use, in which case the original remains in place.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=".peekcub-", ignore_cleanup_errors=True) as tmp:
@@ -115,7 +120,7 @@ def _replace_archive(path, data, identity, cancelled):
         return installed
 
 
-def _handoff(entry, latest, roots):
+def _handoff(entry: Path, latest: str, roots: Sequence[Path]) -> str | None:
     """Wait for a replacement server before sending a one-use local link to the existing window."""
     args = [sys.executable, "-I", "-S", "-B", str(entry), "--resume-window", latest, "--", *map(str, roots)]
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -123,6 +128,7 @@ def _handoff(entry, latest, roots):
     deadline = Timer(15, proc.kill)
     deadline.start()
     try:
+        assert proc.stdout is not None
         with proc.stdout:
             address = proc.stdout.readline(256).strip()
         if (proc.poll() is None and
@@ -139,12 +145,12 @@ def _handoff(entry, latest, roots):
 class UpdateTarget:
     """Only server startup chooses the target and launch arguments."""
 
-    def __init__(self, entry, *, restart=False, roots=()):
+    def __init__(self, entry: Path | str, *, restart: bool = False, roots: Sequence[Path] = ()) -> None:
         self.entry = Path(entry).absolute()
         self.restart = restart
         self.roots = roots
         self.kind = "archive" if self.entry.suffix.lower() in (".pyz", ".pyzw") else "source"
-        self.identity = None
+        self.identity: ArchiveId | None = None
         if self.kind == "archive":
             try:
                 local_directory(self.entry.parent)
@@ -152,7 +158,7 @@ class UpdateTarget:
             except (OSError, ValueError, InstallError, ReviewError):
                 pass
 
-    def identify(self, directory, latest, cancelled):
+    def identify(self, directory: Path, latest: str, cancelled: Event) -> str | None:
         """Match an unstamped portable build against recent snapshots of verified main."""
         if (self.kind != "archive" or not self.identity or cancelled.is_set()
                 or not re.fullmatch("[0-9a-f]{40}", latest)):
@@ -194,29 +200,26 @@ class UpdateTarget:
             pass
         return None
 
-    def apply(self, current, latest, cancelled):
+    def apply(self, current: str, latest: str, cancelled: Event) -> str | None:
+        from updates.install_orchestrator import InstallRequest, InstallUpdateOrchestrator
+        from updates.prepare_release import PrepareReleaseUseCase, ReleaseRequest
+        from updates.publish import AdvanceCheckoutUseCase, ReplacePortableUseCase
+
         _require(current != latest and all(re.fullmatch("[0-9a-f]{40}", oid) for oid in (current, latest)),
                  "Check for updates again.")
+        install_update_orchestrator = InstallUpdateOrchestrator(
+            PrepareReleaseUseCase(), AdvanceCheckoutUseCase(), ReplacePortableUseCase(),
+        )
         try:
             local_directory(self.entry.parent)
-            if self.kind == "archive":
-                _require(self.identity and _archive_id(self.entry) == self.identity,
-                         "This archive changed or is unavailable. Reopen the original copy.")
-            else:
-                root = self.entry.parent.parent
-                _require(self.entry == root / "scripts" / "server.py", "Use the official PeekCub app.")
-                _clean_main(root, current)
+            self._validate(current)
             with tempfile.TemporaryDirectory(prefix="peekcub-release-", ignore_cleanup_errors=True) as tmp:
-                directory = Path(tmp)
-                _fetch_release(directory, current, latest, cancelled)
-                candidate = directory / "PeekCub.pyzw"
-                _candidate(directory, latest, candidate)
-                _require(not cancelled.is_set(), "Update cancelled.")
-                if self.kind == "archive":
-                    previous = self.entry.read_bytes() if self.restart else None
-                    installed = _replace_archive(self.entry, candidate.read_bytes(), self.identity, cancelled)
-                else:
-                    _advance_source(root, directory, current, latest, cancelled)
+                release = ReleaseRequest(Path(tmp), current, latest, cancelled)
+                request = InstallRequest(release, self.entry, self.identity, self.restart)
+                # Recheck ancestry and package integrity before touching the selected installation
+                outcome = install_update_orchestrator.Orchestrate(request)
+                if isinstance(outcome, Failure):
+                    raise InstallError(outcome.reason) from outcome.cause
         except ReviewError as exc:
             raise InstallError("Move PeekCub to a local folder without links to update it.") from exc
         except PermissionError as exc:
@@ -229,9 +232,19 @@ class UpdateTarget:
             address = _handoff(self.entry, latest, self.roots)
         except (OSError, subprocess.SubprocessError):
             address = None
-        if address is None and self.kind == "archive" and not cancelled.is_set():
-            # Only restore the exact file we just installed. Keep the original
-            # process running, and never reset or roll back a Git checkout.
-            self.identity = _replace_archive(self.entry, previous, installed, cancelled)
+        replacement = outcome.value
+        if address is None and replacement is not None and not cancelled.is_set():
+            # Never roll back a checkout or overwrite an archive another process has changed.
+            self.identity = _replace_archive(self.entry, replacement.previous, replacement.installed, cancelled)
             raise InstallError("The new window couldn’t start. PeekCub restored your previous version.")
         return address
+
+    def _validate(self, current: str) -> None:
+        if self.kind == "archive":
+            _require(self.identity and _archive_id(self.entry) == self.identity,
+                     "This archive changed or is unavailable. Reopen the original copy.")
+            return
+
+        root = self.entry.parent.parent
+        _require(self.entry == root / "scripts" / "server.py", "Use the official PeekCub app.")
+        _clean_main(root, current)

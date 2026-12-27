@@ -1,4 +1,10 @@
 """Check story tracking with real, disposable checkouts and the packaged CLI."""
+from __future__ import annotations
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from test_dashboard import Locator, Page
+
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
@@ -13,10 +19,10 @@ from build_app import build
 from dashboard import Dashboard
 from live_git import Checkout
 from local_git import ReviewError
-from stories import StoryStore, checkout_at, recent_commits
+from stories import Registration, Story, StoryStore, checkout_at, recent_commits
 
 
-def post(app, data, *, origin=None, content_type="application/json", path="/api/stories", version=None):
+def post(app: Dashboard, data: object, *, origin: str | None = None, content_type: str = "application/json", path: str = "/api/stories", version: str | None = None) -> tuple[int, object]:
     client = http.client.HTTPConnection(*app.server_address, timeout=12)
     headers = {"Authorization": "Bearer " + app.token, "Origin": origin or app.origin,
                "Content-Type": content_type}
@@ -32,7 +38,7 @@ def post(app, data, *, origin=None, content_type="application/json", path="/api/
 
 
 class StoryTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.path = self.home / "PeekCub" / "stories.sqlite3"
         self.app = Dashboard(roots=[self.repo], preferences=self.path.with_name("preferences.json"))
@@ -43,22 +49,28 @@ class StoryTests(DashboardCase):
         self.summary = self.app.story_summaries.read
         self.head = self.git("rev-parse", "HEAD").decode().strip()
 
-    def add(self, **options):
+    def add(self, **options: str | None) -> str:
         return self.stories.add(self.tree, title="Checkout", **options)["id"]
 
-    def edit_range(self, item, base, commit=None, **changes):
+    def edit_range(self, item: str, base: str | None, commit: str | None = None, **changes: object) -> None:
         ref, _ = self.stories.get(item)
         comparison = dict(base=base, commit=commit, original=[ref["baseline"], ref["tip"]])
         value = dict(title="Updated", position=1, comparison=comparison)
         value.update(changes)
         self.stories.edit("edit-slice", item, value)
 
-    def test_changing_a_live_base_refreshes_cached_counts_and_review_without_a_save(self):
+    def test_changing_a_live_base_refreshes_cached_counts_and_review_without_a_save(self) -> None:
+        # Arrange
         item = self.add()
         self.assertEqual(self.summary(item)["count"], 0)
         before = self.view(item)
         self.assertEqual(before["state"], "clean")
-        self.edit_range(item, "HEAD~1")
+        sut = self.edit_range
+
+        # Act
+        sut(item, "HEAD~1")
+
+        # Assert
         self.assertEqual(self.summary(item)["count"], 3)
         after = self.view(item, before["version"])
         self.assertEqual(materialize(after["model"])["new text.txt"], ([], [MARKUP]))
@@ -69,7 +81,8 @@ class StoryTests(DashboardCase):
         self.assertIsNone(self.stories.get(item)[1])
         self.assertEqual(self.view(item, after["version"])["state"], "clean")
 
-    def test_edited_live_range_keeps_tracking_and_cannot_duplicate_another_base(self):
+    def test_edited_live_range_keeps_tracking_and_cannot_duplicate_another_base(self) -> None:
+        # Arrange
         live = self.add()
         older = self.add(base="HEAD^")
         with self.assertRaisesRegex(ReviewError, "already contains"):
@@ -77,14 +90,20 @@ class StoryTests(DashboardCase):
         with self.assertRaisesRegex(ReviewError, "already contains"):
             self.edit_range(live, "HEAD^")
         self.stories.edit("remove", older)
-        self.edit_range(live, "HEAD^")
+        sut = self.edit_range
+
+        # Act
+        sut(live, "HEAD^")
+
+        # Assert
         self.assertEqual(self.add(base="HEAD^"), live)
         self.file("math.py", "next change\n")
         self.commit("Next")
         self.assertEqual(self.add(), live)
         self.assertEqual(self.stories.get(live)[0]["baseline"], self.git("rev-parse", "HEAD~2").decode().strip())
 
-    def test_live_edit_checks_the_original_branch_and_ancestry(self):
+    def test_live_edit_checks_the_original_branch_and_ancestry(self) -> None:
+        # Arrange
         item = self.add()
         self.git("switch", "-qc", "other")
         self.file("math.py", "separate change\n")
@@ -92,31 +111,48 @@ class StoryTests(DashboardCase):
         with self.assertRaisesRegex(ReviewError, "branch changed"):
             self.edit_range(item, "HEAD~1")
         self.git("switch", "-q", "-")
+        sut = self.edit_range
+
+        # Act
         with self.assertRaisesRegex(ReviewError, "ancestors"):
-            self.edit_range(item, "other")
+            sut(item, "other")
+
+        # Assert
         self.assertEqual(self.stories.get(item)[0]["baseline"], self.head)
 
-    def test_comparison_only_edit_preserves_concurrent_rename_and_move(self):
+    def test_comparison_only_edit_preserves_concurrent_rename_and_move(self) -> None:
+        # Arrange
         item = self.add(commit="HEAD")
         other = self.add()
         ref, _ = self.stories.get(item)
         comparison = dict(base=None, commit="HEAD^", original=[ref["baseline"], ref["tip"]])
         self.stories.edit("edit-slice", item, dict(title="New name", position=2))
-        self.stories.edit("edit-slice", item, dict(comparison=comparison))
+        sut = self.stories.edit
+
+        # Act
+        sut("edit-slice", item, dict(comparison=comparison))
+
+        # Assert
         first, second = self.stories.list()[0]["slices"]
         self.assertEqual((first["id"], second["id"], second["title"]), (other, item, "New name"))
         self.assertTrue(second["initial"])
         with self.assertRaisesRegex(ReviewError, "comparison changed"):
             self.stories.edit("edit-slice", item, dict(comparison=comparison))
 
-    def test_changing_pinned_endpoints_keeps_the_slice_and_replaces_its_old_target(self):
+    def test_changing_pinned_endpoints_keeps_the_slice_and_replaces_its_old_target(self) -> None:
+        # Arrange
         live = self.add()
         item = self.add(commit="HEAD")
         before = self.view(item)
         self.stories.edit("review", item, before["version"])
         self.file("math.py", "third version\n")
         self.commit("Third")
-        self.edit_range(item, "HEAD~2", "HEAD")
+        sut = self.edit_range
+
+        # Act
+        sut(item, "HEAD~2", "HEAD")
+
+        # Assert
         updated, other = self.stories.list()[0]["slices"]
         self.assertEqual((updated["id"], updated["title"], other["id"]), (item, "Updated", live))
         self.assertFalse(updated["reviewed"])
@@ -127,7 +163,8 @@ class StoryTests(DashboardCase):
         self.edit_range(item, None, "HEAD~2")
         self.assertEqual(self.view(item, after["version"])["model"]["labels"][0], "Empty tree")
 
-    def test_picked_commit_ids_require_real_commits_and_current_config(self):
+    def test_picked_commit_ids_require_real_commits_and_current_config(self) -> None:
+        # Arrange
         self.app.list_trees(compact=True)
         start = self.git("rev-parse", "HEAD^").decode().strip()
         tree = self.git("rev-parse", "HEAD^{tree}").decode().strip()
@@ -136,14 +173,16 @@ class StoryTests(DashboardCase):
         self.assertEqual(self.stories.commits(pin)[0]["oid"], self.head)
         original = self.stories.list()
         missing = "f" * len(self.head)
-        for base, end in [(start, tree), (tree, self.head), (missing, self.head), (start, missing)]:
-            with self.subTest(base=base, end=end), self.assertRaises(ReviewError):
-                self.edit_range(pin, base, end)
-            self.assertEqual(self.stories.list(), original)
+        self._check_non_commits(pin, start, tree, missing, original)
 
         self.git("tag", "-a", "initial", "-m", "First checkpoint", start)
         tag = self.git("rev-parse", "initial").decode().strip()
-        self.edit_range(pin, self.head, tag)
+        sut = self.edit_range
+
+        # Act
+        sut(pin, self.head, tag)
+
+        # Assert
         ref, _ = self.stories.get(pin)
         self.assertEqual((ref["baseline"], ref["tip"]), (self.head, start))
         self.git("config", "filter.local.clean", "unsupported")
@@ -153,31 +192,39 @@ class StoryTests(DashboardCase):
             self.edit_range(pin, start, self.head)
         self.assertEqual(self.stories.get(pin)[0], ref)
 
-    def test_invalid_duplicate_and_stale_edits_leave_the_whole_slice_unchanged(self):
+    def test_invalid_duplicate_and_stale_edits_leave_the_whole_slice_unchanged(self) -> None:
+        # Arrange
         self.add(commit="HEAD~1")
         item = self.add(commit="HEAD")
         self.stories.edit("review", item, self.view(item)["version"])
         original = self.stories.list()
-        for base, commit in [("missing", "HEAD"), (None, "HEAD~1"), ("HEAD", "HEAD"),
-                             ("HEAD^", None), ([], "HEAD"), ("HEAD", "-x")]:
-            with self.subTest(base=base, commit=commit), self.assertRaises(ReviewError):
-                self.edit_range(item, base, commit)
-            self.assertEqual(self.stories.list(), original)
+        self._check_invalid_comparisons(item, original)
         self.file("math.py", "third version\n")
         self.commit("Third")
+        sut = self.edit_range
+
+        # Act
         with self.assertRaises(ReviewError):
-            self.edit_range(item, self.head, "HEAD", position=0)
+            sut(item, self.head, "HEAD", position=0)
+
+        # Assert
         with self.assertRaises(ReviewError):
             self.edit_range(item, self.head, "HEAD", comparison=dict(base=self.head, commit="HEAD",
                                                                     original=[self.head, "HEAD"]))
         self.assertEqual(self.stories.list(), original)
 
-    def test_work_committed_during_selection_is_included_and_branch_is_checked(self):
+    def test_work_committed_during_selection_is_included_and_branch_is_checked(self) -> None:
+        # Arrange
         branch = self.git("branch", "--show-current").decode().strip()
         displayed = dict(head=self.head, branch=branch)
         self.file("math.py", "saved during selection\n")
         self.commit("Finish work")
-        item = self.add(displayed=displayed)
+        sut = self.add
+
+        # Act
+        item = sut(displayed=displayed)
+
+        # Assert
         self.assertEqual(self.stories.get(item)[0]["baseline"], self.head)
         self.assertEqual(self.summary(item)["count"], 1)
         self.assertEqual(materialize(self.view(item)["model"])["math.py"][1], ["saved during selection"])
@@ -185,7 +232,8 @@ class StoryTests(DashboardCase):
         with self.assertRaisesRegex(ReviewError, "branch changed"):
             self.add(displayed=displayed)
 
-    def test_live_changes_survive_commit_and_pause_on_another_branch(self):
+    def test_live_changes_survive_commit_and_pause_on_another_branch(self) -> None:
+        # Arrange
         item = self.add()
         self.assertEqual(self.view(item)["state"], "clean")
         self.file("math.py", "first edit\n")
@@ -203,7 +251,13 @@ class StoryTests(DashboardCase):
         self.assertEqual((self.store / "index").read_bytes(), original_index)
         self.assertNotIn("model", self.view(item, first["version"]))
         self.commit("Member discount")
-        self.assertEqual(self.add(), item)
+        sut = self.add
+
+        # Act
+        resumed = sut()
+
+        # Assert
+        self.assertEqual(resumed, item)
         self.assertEqual(self.stories.get(item)[0]["baseline"], self.head)
         committed = self.view(item, force=True)
         self.assertEqual(materialize(committed["model"]), files)
@@ -215,7 +269,8 @@ class StoryTests(DashboardCase):
         self.git("switch", "-q", "-")
         self.assertEqual(materialize(self.view(item, force=True)["model"]), files)
 
-    def test_pinned_commit_range_and_initial_commit_use_immutable_files(self):
+    def test_pinned_commit_range_and_initial_commit_use_immutable_files(self) -> None:
+        # Arrange
         original = self.add(commit="HEAD~1")
         first = self.view(original)
         self.assertEqual(first["model"]["labels"][0], "Empty tree")
@@ -230,16 +285,21 @@ class StoryTests(DashboardCase):
         self.assertEqual(self.view(item, force=True), before)
         self.assertNotIn("model", self.view(item, before["version"]))
         span = self.add(commit="HEAD", base="HEAD~2")
-        diff = self.view(span)
+        sut = self.view
+
+        # Act
+        diff = sut(span)
+
+        # Assert
         self.assertEqual(materialize(diff["model"])["math.py"][1], ["edited after pin"])
-        for field in ("added", "removed", "count"):
-            self.assertEqual(self.summary(span)[field], diff[field])
+        self._check_summary_counts(span, diff)
         self.assertEqual(recent_commits(self.tree)[0]["subject"], "Update checkout")
 
-    def test_cli_story_rechecks_recreated_file_against_original_baseline(self):
+    def test_cli_story_rechecks_recreated_file_against_original_baseline(self) -> None:
+        # Arrange
         self.cli("add", "Checkout")
         item = json.loads(self.cli("list", "--json"))[0]["slices"][0]["id"]
-        original = (self.repo / "util.py").read_text().splitlines()
+        original = (self.repo / "util.py").read_text(encoding="utf-8").splitlines()
         self.git("rm", "-q", "util.py")
         self.file("util.py", "first version\n")
         before = self.view(item)
@@ -250,10 +310,16 @@ class StoryTests(DashboardCase):
         after = self.view(item, force=True)
         self.assertNotEqual(before["version"], after["version"])
         self.git("commit", "-qm", "Remove utility")
-        after = self.view(item, force=True)
+        sut = self.view
+
+        # Act
+        after = sut(item, force=True)
+
+        # Assert
         self.assertEqual(materialize(after["model"])["util.py"], (original, ["other version"]))
 
-    def test_review_checks_contents_even_when_counts_match(self):
+    def test_review_checks_contents_even_when_counts_match(self) -> None:
+        # Arrange
         item = self.add()
         self.file("util.py", "same length 1\n")
         before = self.view(item)
@@ -262,29 +328,31 @@ class StoryTests(DashboardCase):
         old = self.summary(item)
         self.file("util.py", "same length 2\n")
         with patch("diff_data.pack", side_effect=AssertionError("List must not load full files")):
-            new = self.summary(item, force=True)
+            sut = self.summary
+
+            # Act
+            new = sut(item, force=True)
+
+        # Assert
         self.assertEqual(new["added"], old["added"])
         self.assertEqual(new["removed"], old["removed"])
         self.assertTrue(old["reviewed"])
         self.assertFalse(new["reviewed"])
         self.assertIsNone(self.stories.get(item)[1])
-        for memory in (self.app.story_reader.memo, self.app.story_summaries.recent, self.stories.list()):
-            self.assertNotIn("same length", repr(memory))
+        self._check_no_retained_text()
         self.assertNotIn(b"same length", self.path.read_bytes())
         self.assertNotIn(b"hidden-one", self.path.read_bytes())
 
-    def test_local_story_database_is_shared_and_edits_are_atomic(self):
+    def test_local_story_database_is_shared_and_edits_are_atomic(self) -> None:
+        # Arrange
         self.assertEqual(self.stories.list(), [])
         self.assertFalse(self.path.exists())
-        def save(n):
-            db = StoryStore(self.path)
-            try:
-                return db.add(self.tree, title="CHECKOUT" if n % 2 else "Checkout", commit="HEAD")
-            finally:
-                db.close()
+        sut = self._save_concurrently
 
-        with ThreadPoolExecutor(max_workers=4) as workers:
-            saved = list(workers.map(save, range(6)))
+        # Act
+        saved = sut()
+
+        # Assert
         self.assertEqual(sum(r["added"] for r in saved), 1)
         first, = {r["id"] for r in saved}
         second = self.add(name="Slice two")
@@ -305,18 +373,21 @@ class StoryTests(DashboardCase):
         self.assertIsNone(self.stories.get(first))
         self.assertEqual(self.stories.list(), [])
 
-    def test_only_local_commits_and_valid_names_are_saved(self):
+    def test_only_local_commits_and_valid_names_are_saved(self) -> None:
+        # Arrange
         sub = self.repo / "nested"
         sub.mkdir()
         self.assertEqual(checkout_at(sub), self.tree)
-        for kwargs in (dict(commit="missing-branch"), dict(commit="-x"), dict(commit=""), dict(commit="HEAD:path"),
-                       dict(commit="HEAD", base="HEAD"), dict(name="   "), dict(name="two\nlines"),
-                       dict(base="missing"), dict(commit=["HEAD"])):
-            with self.subTest(options=kwargs), self.assertRaises(ReviewError):
-                self.add(**kwargs)
+        sut = self._try_invalid_revisions_and_names
+
+        # Act
+        sut()
+
+        # Assert
         self.assertEqual(self.stories.list(), [])
 
-    def test_story_routes_session_bound_and_limited_to_selected_checkouts(self):
+    def test_story_routes_session_bound_and_limited_to_selected_checkouts(self) -> None:
+        # Arrange
         with running(self.app) as app:
             status, (tree,) = fetch(app, "worktrees")
             self.assertEqual(status, 200)
@@ -324,12 +395,15 @@ class StoryTests(DashboardCase):
             self.assertEqual(fetch(app, "stories", token="wrong")[0], 403)
             self.assertEqual(post(app, data, origin="http://localhost")[0], 403)
             self.assertEqual(post(app, data, content_type="text/plain")[0], 400)
-            for bad in (dict(data, root=str(self.repo)), dict(data, tree=str(self.repo)),
-                        dict(data, tree="0"*32), b"not json", b"x"*8193, None):
-                self.assertEqual(post(app, bad)[0], 400)
+            self._check_invalid_requests(app, data)
             self.assertEqual(fetch(app, "stories"), (200, []))
             self.assertEqual(fetch(app, "stories/commits/" + tree["id"])[1][0]["oid"], self.head)
-            status, value = post(app, data)
+            sut = post
+
+            # Act
+            status, value = sut(app, data)
+
+            # Assert
             self.assertEqual(status, 200)
             item = value["result"]["id"]
             self.assertEqual(value["stories"][0]["slices"][0]["title"], MARKUP)
@@ -349,7 +423,7 @@ class StoryTests(DashboardCase):
             self.assertEqual(post(app, dict(action="remove", id=item))[0], 200)
             self.assertEqual(fetch(app, path+"/view")[0], 404)
 
-    def cli(self, *args, success=True):
+    def cli(self, *args: str, success: bool = True) -> str:
         env = dict(os.environ, LOCALAPPDATA=str(self.home), XDG_CONFIG_HOME=str(self.home))
         archive = self.home / "PeekCub's viewer.pyz"
         if not archive.exists():
@@ -361,7 +435,8 @@ class StoryTests(DashboardCase):
         self.assertEqual(process.returncode, 0 if success else 1, process.stderr)
         return process.stdout
 
-    def test_packaged_commands_share_the_ui_index_without_a_server(self):
+    def test_packaged_commands_share_the_ui_index_without_a_server(self) -> None:
+        # Arrange
         skill = self.cli("skill")
         self.assertIn("name: peekcub", skill.splitlines())
         self.assertIn("PeekCub''s viewer.pyz' story watch", skill)
@@ -374,13 +449,19 @@ class StoryTests(DashboardCase):
         story, = self.stories.list()
         live, pin = story["slices"]
         self.cli("move", pin["id"], "1")
-        self.cli("rename", pin["id"], "Revisión")
+        sut = self.cli
+
+        # Act
+        sut("rename", pin["id"], "Revisión")
+
+        # Assert
         self.assertIn("1. Revisión", self.cli("list"))
         self.assertEqual(json.loads(self.cli("list", "--json")), self.stories.list())
         self.cli("remove", live["id"])
         self.assertEqual(self.stories.list()[0]["slices"][0]["id"], pin["id"])
 
-    def test_browser_can_choose_a_base_when_adding_a_slice_and_cancel_an_edit(self):
+    def test_browser_can_choose_a_base_when_adding_a_slice_and_cancel_an_edit(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         root = self.git("rev-parse", "HEAD^").decode().strip()
         self.file("math.py", "new amount\n")
@@ -397,7 +478,12 @@ class StoryTests(DashboardCase):
             find("#useCommit").click()
             find("#baseChoice summary").click()
             find("#baseSelect").select_option(root)
-            find("#saveSlice").click()
+            sut = find("#saveSlice").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find(".sliceSource")).to_contain_text(root[:8])
             find(".sliceOpen").press("Tab")
             expect(find(".startCommit").first).to_be_focused()
@@ -411,7 +497,8 @@ class StoryTests(DashboardCase):
             self.assertEqual(self.stories.list()[0]["slices"][0]["baseline"], root)
             browser.close()
 
-    def test_browser_changes_commits_from_story_list_and_open_diff(self):
+    def test_browser_changes_commits_from_story_list_and_open_diff(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         root = self.git("rev-parse", "HEAD^").decode().strip()
         self.file("math.py", "new amount\n")
@@ -455,7 +542,12 @@ class StoryTests(DashboardCase):
             expect(find("#editCommit")).to_be_hidden()
             find("#editBase").select_option("other")
             find("#editBaseRevision").fill("HEAD~1")
-            find("#saveStoryEdit").click()
+            sut = find("#saveStoryEdit").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find(".reader")).to_contain_text("new amount")
             expect(find("#meta")).to_contain_text(self.head[:10])
             page.reload()
@@ -464,7 +556,8 @@ class StoryTests(DashboardCase):
             self.assertEqual(errors, [])
             browser.close()
 
-    def test_header_edits_the_selected_range_when_two_slices_share_a_tip(self):
+    def test_header_edits_the_selected_range_when_two_slices_share_a_tip(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "third revision\n")
         self.commit("Third")
@@ -483,16 +576,22 @@ class StoryTests(DashboardCase):
             find("#liveBranch .endCommit").click()
             expect(find("#editStoryTitle")).to_have_value("Two commits")
             find("#editCommit").select_option(self.head)
-            find("#saveStoryEdit").click()
+            sut = find("#saveStoryEdit").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find("#meta .endCommit")).to_have_text(self.head[:10])
             self.assertEqual(self.stories.get(second)[0]["tip"], self.head)
             self.assertNotEqual(self.stories.get(first)[0]["tip"], self.head)
             browser.close()
 
-    def test_unchanged_story_polls_still_observe_other_connections_and_current_counts(self):
+    def test_unchanged_story_polls_still_observe_other_connections_and_current_counts(self) -> None:
+        # Arrange
         live = self.add(name="Initial title")
         with running(self.app) as app:
-            def poll(version="", mode="1"):
+            def poll(version: str = "", mode: str = "1") -> dict[str, object]:
                 status, body = fetch(app, "stories", **{"X-PeekCub-Delta": mode, "X-PeekCub-Version": version})
                 self.assertEqual(status, 200)
                 return body
@@ -523,12 +622,18 @@ class StoryTests(DashboardCase):
             with patch("local_watch.ChangeHint.unchanged", return_value=False):
                 self.assertEqual(poll(local["version"])["counts"], {})
             self.cli("remove", live)
-            changed = poll(local["version"])
+            sut = poll
+
+            # Act
+            changed = sut(local["version"])
+
+            # Assert
             self.assertEqual(changed["stories"][0]["slices"], [])
             self.assertEqual(changed["counts"], {})
             self.assertEqual(fetch(app, "stories")[1], self.stories.list())
 
-    def test_only_a_current_story_index_gets_a_single_story_after_an_edit(self):
+    def test_only_a_current_story_index_gets_a_single_story_after_an_edit(self) -> None:
+        # Arrange
         live = self.add()
         pin = self.add(commit="HEAD")
         other = self.stories.add(self.tree, title="Related", commit="HEAD")["id"]
@@ -553,7 +658,12 @@ class StoryTests(DashboardCase):
             # A CLI edit to another story must survive the browser's next save.
             self.cli("rename", other, "Changed externally")
             action = dict(action="edit-slice", id=live, value=dict(title="Current"))
-            status, merged = post(app, action, version=changed["version"])
+            sut = post
+
+            # Act
+            status, merged = sut(app, action, version=changed["version"])
+
+            # Assert
             self.assertEqual(status, 200)
             self.assertEqual(merged["stories"], self.stories.list())
             self.assertEqual(merged["stories"][0]["slices"][0]["title"], "Changed externally")
@@ -573,7 +683,8 @@ class StoryTests(DashboardCase):
             self.assertEqual(status, 200)
             self.assertEqual(deleted["stories"], stale["stories"][:1])
 
-    def test_linked_worktree_saves_commits_and_repinning_update_the_same_story(self):
+    def test_linked_worktree_saves_commits_and_repinning_update_the_same_story(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         draft = self.home.parent / "draft"
         self.git("worktree", "add", "-q", "-b", "draft", str(draft))
@@ -634,7 +745,12 @@ class StoryTests(DashboardCase):
             target.click()
             find("#editBase").select_option(self.head)
             find("#editCommit").select_option(newer)
-            find("#saveStoryEdit").click()
+            sut = find("#saveStoryEdit").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(target).to_have_text(newer[:8])
             expect(find(".sliceCount")).to_have_text(["2 files", "2 files"])
             find(".sliceOpen").last.click()
@@ -656,7 +772,8 @@ class StoryTests(DashboardCase):
             self.assertEqual(errors, [])
             browser.close()
 
-    def test_a_delayed_count_cannot_replace_the_edited_comparison(self):
+    def test_a_delayed_count_cannot_replace_the_edited_comparison(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         pin = self.add(commit="HEAD")
         root = self.git("rev-parse", "HEAD^").decode().strip()
@@ -681,14 +798,20 @@ class StoryTests(DashboardCase):
               const stats=document.querySelector('.sliceStats');
               new MutationObserver(()=>counts.push(stats.textContent)).observe(stats,{childList:true});
             }""")
-            held[0].fulfill(json={pin: dict(state="changed", count=77, added=80, removed=4)})
+            sut = held[0].fulfill
+
+            # Act
+            sut(json={pin: dict(state="changed", count=77, added=80, removed=4)})
+
+            # Assert
             expect(find(".sliceCount")).to_have_text("3 files")
             expect(find(".sliceStats .removed")).to_have_text("−0")
             self.assertFalse(any("77 files" in entry for entry in page.evaluate("counts")))
             self.assertEqual(self.stories.get(pin)[0]["tip"], root)
             browser.close()
 
-    def test_narrow_story_diff_keeps_both_commit_points_tappable(self):
+    def test_narrow_story_diff_keeps_both_commit_points_tappable(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "limit = 5\n")
         self.commit("Update limit")
@@ -700,16 +823,17 @@ class StoryTests(DashboardCase):
             page.set_default_timeout(6500)
             page.goto(app.origin + "/#" + app.token)
             find = page.locator
-            find(".reviewNext").tap()
-            for layout, labels in [("#oneSide", "#meta"), ("#sideBySide", "#sideNames")]:
-                find(layout).tap()
-                for point, selector in [(".startCommit", "#editBase"), (".endCommit", "#editCommit")]:
-                    find(labels + " " + point).tap()
-                    expect(find(selector)).to_be_focused()
-                    page.keyboard.press("Escape")
+            sut = find(".reviewNext").tap
+
+            # Act
+            sut()
+
+            # Assert
+            self._check_commit_controls(page, find, expect)
             browser.close()
 
-    def test_review_next_skips_a_clean_live_slice_until_a_save(self):
+    def test_review_next_skips_a_clean_live_slice_until_a_save(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         self.add(name="Draft")
         self.add(name="Checkpoint", commit="HEAD")
@@ -725,13 +849,19 @@ class StoryTests(DashboardCase):
             find("#searchReviews").fill("Draft")
             expect(action).to_be_hidden()
             self.file("draft.md", "Ready to review\n")
-            find("#refresh").click()
+            sut = find("#refresh").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(action).to_have_accessible_name("Review next · Checkout · Draft")
             action.click()
             expect(find(".reader")).to_contain_text("Ready to review")
             browser.close()
 
-    def test_review_next_respects_story_order_search_and_collapsed_groups(self):
+    def test_review_next_respects_story_order_search_and_collapsed_groups(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         first = self.add(name="First", commit="HEAD^")
         self.add(name="Second", commit="HEAD")
@@ -760,7 +890,12 @@ class StoryTests(DashboardCase):
             search.fill("")
             find(".storyTitle").click()
             expect(find(".storyRows")).to_be_hidden()
-            action.press("Enter")
+            sut = action.press
+
+            # Act
+            sut("Enter")
+
+            # Assert
             expect(find("#sliceIndex")).to_have_text("2 / 3")
             find("#reviewSlice").click()
             expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
@@ -777,7 +912,8 @@ class StoryTests(DashboardCase):
             expect(find(".storyProgress")).to_have_text("3 / 3 reviewed")
             browser.close()
 
-    def test_story_changes_preserve_focus_and_filtering_across_reorders(self):
+    def test_story_changes_preserve_focus_and_filtering_across_reorders(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         latest = self.add(name="Latest", commit="HEAD")
         self.add(name="Root", commit="HEAD^")
@@ -826,7 +962,12 @@ class StoryTests(DashboardCase):
             self.cli("move", latest, "1")
             self.cli("move", current, "2")
             page.keyboard.press("Escape")
-            find("#refresh").click()
+            sut = find("#refresh").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(rows).to_have_text(["Latest", "Current", "Root"])
             expect(find(".sliceNumber")).to_have_text(["01", "02", "03"])
             self.assertTrue(original.evaluate("button=>button.isConnected"))
@@ -834,7 +975,8 @@ class StoryTests(DashboardCase):
             expect(find("#storyJump option")).to_have_text(["1. Latest", "2. Current", "3. Root"])
             browser.close()
 
-    def test_browser_cli_and_worktree_review_round_trip(self):
+    def test_browser_cli_and_worktree_review_round_trip(self) -> None:
+        # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         self.file("math.py", "a live edit\n")
         with running(self.app) as app, sync_playwright() as pw:
@@ -860,7 +1002,12 @@ class StoryTests(DashboardCase):
             expect(find(".sliceLine:visible")).to_have_count(1)
             find("#searchReviews").press("Enter")
             expect(find(".reader")).to_contain_text("a live edit")
-            find("#reviewSlice").click()
+            sut = find("#reviewSlice").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find("#reviewSlice")).to_have_attribute("aria-pressed", "true")
             self.file("math.py", "another edit\n")
             expect(find(".reader")).to_contain_text("another edit", timeout=10000)
@@ -883,3 +1030,56 @@ class StoryTests(DashboardCase):
             self.assertTrue(page.evaluate("document.querySelector('#dashboard').scrollWidth <= innerWidth"))
             self.assertEqual(errors, [])
             browser.close()
+
+    def _check_non_commits(self, pin: str, start: str, tree: str, missing: str, original: list[Story]) -> None:
+        for base, end in [(start, tree), (tree, self.head), (missing, self.head), (start, missing)]:
+            with self.subTest(base=base, end=end), self.assertRaises(ReviewError):
+                self.edit_range(pin, base, end)
+            self.assertEqual(self.stories.list(), original)
+
+    def _check_invalid_comparisons(self, item: str, original: list[Story]) -> None:
+        for base, commit in [("missing", "HEAD"), (None, "HEAD~1"), ("HEAD", "HEAD"),
+                             ("HEAD^", None), ([], "HEAD"), ("HEAD", "-x")]:
+            with self.subTest(base=base, commit=commit), self.assertRaises(ReviewError):
+                self.edit_range(item, base, commit)
+            self.assertEqual(self.stories.list(), original)
+
+    def _check_summary_counts(self, span: str, diff: dict[str, object]) -> None:
+        for field in ("added", "removed", "count"):
+            self.assertEqual(self.summary(span)[field], diff[field])
+
+    def _check_no_retained_text(self) -> None:
+        for memory in (self.app.story_reader.memo, self.app.story_summaries.recent, self.stories.list()):
+            self.assertNotIn("same length", repr(memory))
+
+    def _save_concurrently(self) -> list[Registration]:
+        def save(n: int) -> Registration:
+            db = StoryStore(self.path)
+            try:
+                return db.add(self.tree, title="CHECKOUT" if n % 2 else "Checkout", commit="HEAD")
+            finally:
+                db.close()
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            saved = list(workers.map(save, range(6)))
+        return saved
+
+    def _try_invalid_revisions_and_names(self) -> None:
+        for kwargs in (dict(commit="missing-branch"), dict(commit="-x"), dict(commit=""), dict(commit="HEAD:path"),
+                       dict(commit="HEAD", base="HEAD"), dict(name="   "), dict(name="two\nlines"),
+                       dict(base="missing"), dict(commit=["HEAD"])):
+            with self.subTest(options=kwargs), self.assertRaises(ReviewError):
+                self.add(**kwargs)
+
+    def _check_invalid_requests(self, app: Dashboard, data: dict[str, str]) -> None:
+        for bad in (dict(data, root=str(self.repo)), dict(data, tree=str(self.repo)),
+                    dict(data, tree="0"*32), b"not json", b"x"*8193, None):
+            self.assertEqual(post(app, bad)[0], 400)
+
+    def _check_commit_controls(self, page: Page, find: Callable[[str], Locator], expect: Callable[..., object]) -> None:
+        for layout, labels in [("#oneSide", "#meta"), ("#sideBySide", "#sideNames")]:
+            find(layout).tap()
+            for point, selector in [(".startCommit", "#editBase"), (".endCommit", "#editCommit")]:
+                find(labels + " " + point).tap()
+                expect(find(selector)).to_be_focused()
+                page.keyboard.press("Escape")

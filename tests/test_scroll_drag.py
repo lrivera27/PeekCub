@@ -8,7 +8,7 @@ from live_git import Checkout
 
 
 class ScrollDragTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.expect, sync_playwright, binary = self.browser_tools()
         rows = [f"Marker {n:04d}\n" for n in range(1000)]
@@ -35,15 +35,19 @@ class ScrollDragTests(DashboardCase):
         self.panes = self.page.locator(".reader")
         self.expect(self.panes.last.get_by_text("Changed first", exact=True)).to_be_in_viewport()
 
-    def test_either_bottom_scrollbar_moves_both_panes_and_keeps_the_column_between_rows(self):
+    def test_either_bottom_scrollbar_moves_both_panes_and_keeps_the_column_between_rows(self) -> None:
+        # Arrange
         page, panes = self.page, self.panes
         page.locator("#sideBySide").click()
         self.expect(panes).to_have_count(2)
-        for pane, left in [(panes.last, 720), (panes.first, 260)]:
-            pane.evaluate("(r, x) => r.scrollLeft = x", left)
-            page.wait_for_function("""x => [...document.querySelectorAll('.reader')]
-                .every(r => Math.abs(r.scrollLeft - x) < 1)""", arg=left)
+        sut = self._scroll_both_ways
+
+        # Act
+        sut()
+
         # Replace the mounted window with short lines on both sides.
+
+        # Assert
         panes.first.evaluate("r => r.scrollTop = 8000")
         self.expect(panes.last.get_by_text("Long row", exact=False)).to_have_count(0)
         self.assertEqual(panes.evaluate_all("vs => vs.map(r => [r.scrollTop, r.scrollLeft])"),
@@ -58,7 +62,8 @@ class ScrollDragTests(DashboardCase):
         page.locator("#wrapLines").click()
         self.assertEqual(panes.evaluate_all("vs => vs.map(r => r.scrollWidth - r.clientWidth)"), [0, 0])
 
-    def test_overview_drag_paints_both_panes_before_release_without_snapping_to_a_change(self):
+    def test_overview_drag_paints_both_panes_before_release_without_snapping_to_a_change(self) -> None:
+        # Arrange
         page, panes = self.page, self.panes
         page.locator("#sideBySide").click()
         self.expect(panes).to_have_count(2)
@@ -70,18 +75,17 @@ class ScrollDragTests(DashboardCase):
 
         page.mouse.move(x, y)
         page.mouse.down()
-        for fraction, marker in [(0.25, "Marker 0250"), (0.75, "Marker 0750")]:
-            page.mouse.move(x, y + travel * fraction, steps=5)
-            for pane in (panes.first, panes.last):
-                self.expect(pane.get_by_text(marker, exact=True)).to_be_in_viewport()
-            before, after = panes.evaluate_all("panes => panes.map(p => p.scrollTop)")
-            self.assertAlmostEqual(before, after, delta=1)
-        page.mouse.up()
-        for pane in (panes.first, panes.last):
-            self.expect(pane.get_by_text("Marker 0750", exact=True)).to_be_in_viewport()
-            self.assertAlmostEqual(pane.evaluate("p => p.scrollTop"), after, delta=1)
+        sut = self._drag
 
-    def test_inline_drag_can_leave_the_track_and_marker_clicks_still_jump(self):
+        # Act
+        after = sut(x, y, travel)
+
+        # Assert
+        page.mouse.up()
+        self._assert_release(after)
+
+    def test_inline_drag_can_leave_the_track_and_marker_clicks_still_jump(self) -> None:
+        # Arrange
         page, pane = self.page, self.panes
         page.locator("#oneSide").click()
         self.expect(pane).to_have_count(1)
@@ -90,7 +94,12 @@ class ScrollDragTests(DashboardCase):
         x = rail["x"] + rail["width"] / 2
         page.mouse.move(x, top + rail["height"] / 3)
         page.mouse.down()
-        page.mouse.move(x - 100, bottom + 12)
+        sut = page.mouse.move
+
+        # Act
+        sut(x - 100, bottom + 12)
+
+        # Assert
         self.expect(pane.get_by_text("Changed last", exact=True)).to_be_in_viewport()
         page.mouse.move(x - 100, top - 12)
         self.expect(pane.get_by_text("Changed first", exact=True)).to_be_in_viewport()
@@ -99,3 +108,26 @@ class ScrollDragTests(DashboardCase):
         self.expect(pane.get_by_text("Changed last", exact=True)).to_be_in_viewport()
         page.mouse.click(x, top + 2)
         self.expect(pane.get_by_text("Changed first", exact=True)).to_be_in_viewport()
+
+    def _scroll_both_ways(self) -> None:
+        page, panes = self.page, self.panes
+        for pane, left in [(panes.last, 720), (panes.first, 260)]:
+            pane.evaluate("(r, x) => r.scrollLeft = x", left)
+            page.wait_for_function("""x => [...document.querySelectorAll('.reader')]
+                .every(r => Math.abs(r.scrollLeft - x) < 1)""", arg=left)
+
+    def _drag(self, x: float, y: float, travel: float) -> float:
+        page, panes = self.page, self.panes
+        for fraction, marker in [(0.25, "Marker 0250"), (0.75, "Marker 0750")]:
+            page.mouse.move(x, y + travel * fraction, steps=5)
+            for pane in (panes.first, panes.last):
+                self.expect(pane.get_by_text(marker, exact=True)).to_be_in_viewport()
+            before, after = panes.evaluate_all("panes => panes.map(p => p.scrollTop)")
+            self.assertAlmostEqual(before, after, delta=1)
+        return after
+
+    def _assert_release(self, after: float) -> None:
+        panes = self.panes
+        for pane in (panes.first, panes.last):
+            self.expect(pane.get_by_text("Marker 0750", exact=True)).to_be_in_viewport()
+            self.assertAlmostEqual(pane.evaluate("p => p.scrollTop"), after, delta=1)

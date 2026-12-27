@@ -7,14 +7,20 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import TYPE_CHECKING, Final, TypeAlias
 
-PROJECT = "https://github.com/lrivera27/PeekCub"
-INTERVAL = 10 * 60
-FIRST_CHECK = 10
-WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+if TYPE_CHECKING:
+    from install_update import UpdateTarget
+
+Build: TypeAlias = tuple[str, str] | None
+
+PROJECT: Final = "https://github.com/lrivera27/PeekCub"
+INTERVAL: Final = 10 * 60
+FIRST_CHECK: Final = 10
+WINDOW: Final = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _command(*args):
+def _command(*args: str) -> list[str]:
     git = shutil.which("git")
     if not git or not os.path.isabs(git) or (os.name == "nt" and not git.lower().endswith(".exe")):
         raise OSError("Installed Git unavailable")
@@ -23,7 +29,7 @@ def _command(*args):
             "-c", "http.followRedirects=false", *args]
 
 
-def _environment(network=False):
+def _environment(network: bool = False) -> dict[str, str]:
     # Retain the machine's normal HTTPS trust, proxy and credential configuration.
     # Never inherit a caller's repository, worktree, alternate object store or trace.
     env = {k: v for k, v in os.environ.items()
@@ -34,13 +40,13 @@ def _environment(network=False):
     return env
 
 
-def _local(directory, *args):
+def _local(directory: Path, *args: str) -> str:
     return subprocess.run(_command(*args), cwd=directory, env=_environment(),
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           creationflags=WINDOW, timeout=5, check=True).stdout.decode("utf8", "replace").strip()
 
 
-def source_build(root):
+def source_build(root: Path) -> Build:
     """Stamp published builds from the app's own checkout, never the launch folder."""
     if not (root / ".git").exists():
         return None
@@ -56,14 +62,14 @@ def source_build(root):
         return None
 
 
-def installed_build():
+def installed_build() -> Build:
     if getattr(__loader__, "archive", None):
         from _peekcub_version import BUILD
         return BUILD
     return source_build(Path(__file__).resolve().parent.parent)
 
 
-def _fetch(directory, branch, cancelled, *, full=False):
+def _fetch(directory: Path, branch: str, cancelled: threading.Event, *, full: bool = False) -> str:
     # A disposable bare repository shares no refs, objects or config with a
     # checkout. Only an explicit install needs more than the commit graph.
     if not (directory / "HEAD").exists():
@@ -89,12 +95,12 @@ def _fetch(directory, branch, cancelled, *, full=False):
     return _local(directory, "rev-parse", "--verify", "refs/peekcub/latest")
 
 
-def compare_build(directory, revision, branch, cancelled):
+def compare_build(directory: Path, revision: str, branch: str, cancelled: threading.Event) -> dict[str, object]:
     latest = _fetch(directory, branch, cancelled)
     return compare_revision(directory, revision, latest)
 
 
-def compare_revision(directory, revision, latest):
+def compare_revision(directory: Path, revision: str, latest: str) -> dict[str, object]:
     if latest == revision:
         return {"state": "current", "latest": latest}
     # A local build may be ahead of the remote, or on a divergent branch.
@@ -114,23 +120,24 @@ class InstallError(Exception):
 class AppUpdates:
     """Schedule only while the app is running. One worker at most per session."""
 
-    def __init__(self, build, enabled=True, target=None):
+    def __init__(self, build: Build, enabled: bool = True, target: "UpdateTarget | None" = None) -> None:
         self.revision, self.branch = build or (None, "main")
         # A portable build made without Git metadata only contacts GitHub
         # when the user explicitly asks to identify it.
         self.manual_only = build is None
         self.enabled = enabled and not self.manual_only
         self.next_check = time.monotonic() + FIRST_CHECK
-        self.result = {"state": "idle"}
+        self.result: dict[str, object] = {"state": "idle"}
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
-        self.worker = self.cache = None
+        self.worker: threading.Thread | None = None
+        self.cache: tempfile.TemporaryDirectory[str] | None = None
         self.closed = False
         self.target = target
         self.installing = False
         self.failure = ""
 
-    def status(self):
+    def status(self) -> dict[str, object]:
         with self.lock:
             checking = self.worker is not None
             due = max(0, self.next_check - time.monotonic()) if self.enabled else None
@@ -141,7 +148,7 @@ class AppUpdates:
                         canRestart=bool(self.target and self.target.restart), installing=self.installing,
                         installError=self.failure)
 
-    def enable(self, enabled):
+    def enable(self, enabled: bool) -> bool:
         with self.lock:
             if self.manual_only:
                 return False
@@ -152,7 +159,7 @@ class AppUpdates:
                 self.cancelled.set()
             return True
 
-    def tick(self, manual=False):
+    def tick(self, manual: bool = False) -> None:
         with self.lock:
             if self.closed or self.worker is not None or self.result["state"] == "installed":
                 return
@@ -163,7 +170,7 @@ class AppUpdates:
             self.worker = threading.Thread(target=self._check, name="peekcub-update")
             self.worker.start()
 
-    def install(self, revision):
+    def install(self, revision: str) -> bool:
         # An authenticated click can authorize exactly the displayed version.
         # No URL, command, executable path or repository comes from the browser.
         with self.lock:
@@ -177,13 +184,17 @@ class AppUpdates:
             self.worker.start()
             return True
 
-    def _install(self, revision):
+    def _install(self, revision: str) -> None:
         failure, reopen = "", None
         try:
+            if not self.target or not self.revision:
+                raise InstallError("Check for updates again.")
             reopen = self.target.apply(self.revision, revision, self.cancelled)
         except InstallError as exc:
             failure = str(exc)
         except Exception:
+            import logging
+            logging.exception("Unexpected update failure")
             # Do not expose a path, URL, or subprocess diagnostics through HTTP.
             failure = "Update failed. Check your network and write access, then try again."
         with self.lock:
@@ -194,8 +205,8 @@ class AppUpdates:
             self.installing = False
             self.worker = None
 
-    def _check(self):
-        result = {"state": "unavailable"}
+    def _check(self) -> None:
+        result: dict[str, object] = {"state": "unavailable"}
         revision = self.revision
         try:
             if self.cache is None:
@@ -203,7 +214,7 @@ class AppUpdates:
             directory = Path(self.cache.name)
             if revision:
                 result = compare_build(directory, revision, self.branch, self.cancelled)
-            else:
+            elif self.target is not None:
                 latest = _fetch(directory, self.branch, self.cancelled, full=True)
                 revision = self.target.identify(directory, latest, self.cancelled)
                 result = compare_revision(directory, revision, latest) if revision else {"state": "unrecognized"}
@@ -222,7 +233,7 @@ class AppUpdates:
                     self.failure = ""
                 self.worker = None
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             self.closed = True
             self.cancelled.set()

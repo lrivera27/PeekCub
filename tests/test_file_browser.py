@@ -1,9 +1,16 @@
 """Exercise live source browsing alongside the existing Git comparisons."""
+from __future__ import annotations
 from contextlib import ExitStack
+from pathlib import Path
 import os
 import subprocess
 import sys
 from unittest.mock import patch
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from test_dashboard import Locator
 
 from test_dashboard import CLI, DashboardCase
 from test_portable import running
@@ -12,7 +19,7 @@ from live_git import Checkout
 
 
 class FileBrowserTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.expect, playwright, binary = self.browser_tools()
         stack = ExitStack()
@@ -28,37 +35,41 @@ class FileBrowserTests(DashboardCase):
         self.errors = []
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
 
-    def start(self, landing):
+    def start(self, landing: str) -> None:
         self.app.preferences.values["landing"] = landing
         self.page.goto(self.app.origin + "/#" + self.app.token)
 
-    def file_item(self, name):
+    def file_item(self, name: str) -> Locator:
         return self.find(f'#changedFiles .fileItem[aria-label="{name}"]')
 
-    def expect_source(self, text):
+    def expect_source(self, text: str) -> None:
         self.expect(self.find(".reader")).to_contain_text(text, timeout=10000)
         self.expect(self.find(".reader .sourceLine.change")).to_have_count(0)
         self.expect(self.find("#sideNames")).to_be_hidden()
 
-    def capture_clipboard(self):
+    def capture_clipboard(self) -> None:
         # Exercise the copy commands without changing the user's clipboard.
         self.page.add_init_script("""window.copies = [];
             Object.defineProperty(navigator, 'clipboard', {value: {
                 writeText: async value => window.copies.push(value)
             }});""")
 
-    def test_context_menu_copies_the_clicked_row_in_the_story_worktree_without_opening_it(self):
-        worktree = self.home.parent / "linked checkout"
-        self.git("worktree", "add", "-q", "-b", "draft", str(worktree))
-        self.app.stories.add(Checkout.locate(worktree), title="Linked changes")
-        self.capture_clipboard()
+    def _create_duplicate_names(self, worktree: Path) -> None:
         for folder in ("first", "second folder"):
             parent = worktree / folder
             parent.mkdir()
             (parent / "café #1.py").write_text("draft\n", encoding="utf8")
+
+    def test_context_menu_copies_the_clicked_row_in_the_story_worktree_without_opening_it(self) -> None:
+        # Arrange
+        worktree = self.home.parent / "linked checkout"
+        self.git("worktree", "add", "-q", "-b", "draft", str(worktree))
+        self.app.stories.add(Checkout.locate(worktree), title="Linked changes")
+        self.capture_clipboard()
+        self._create_duplicate_names(worktree)
         self.start("stories")
         self.find(".sliceOpen").click()
         name = self.find("#fileName")
@@ -69,7 +80,12 @@ class FileBrowserTests(DashboardCase):
         copy = self.page.get_by_role("menuitem", name="Copy full path")
         self.expect(copy).to_be_focused()
         self.assertEqual(self.page.evaluate("copies"), [])
-        copy.click()
+        sut = copy
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#toast")).to_have_text("Full path copied")
         self.expect(other).to_be_focused()
         self.expect(name).to_have_text("first/café #1.py")
@@ -93,7 +109,8 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#fileMenu")).to_be_hidden()
         self.assertEqual(len(self.page.evaluate("copies")), 3)
 
-    def test_file_menu_dismissal_and_manual_copy_for_an_unavailable_clipboard(self):
+    def test_file_menu_dismissal_and_manual_copy_for_an_unavailable_clipboard(self) -> None:
+        # Arrange
         self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
         self.page.set_viewport_size(dict(width=360, height=540))
         self.start("all")
@@ -111,14 +128,20 @@ class FileBrowserTests(DashboardCase):
         self.find("#fileQuery").click()
         self.expect(menu).to_be_hidden()
         other.click(button="right")
-        self.find("#copyFullPath").click()
+        sut = self.find("#copyFullPath")
+
+        # Act
+        sut.click()
+
+        # Assert
         field = self.find("#pathText")
         self.expect(field).to_have_value(str(self.repo / "util.py"))
         self.assertTrue(field.evaluate("e => e.selectionStart === 0 && e.selectionEnd === e.value.length"))
         self.page.keyboard.press("Escape")
         self.expect(self.find("#fileName")).to_have_text("math.py")
 
-    def test_live_story_shows_first_save_and_later_edits_before_any_commit(self):
+    def test_live_story_shows_first_save_and_later_edits_before_any_commit(self) -> None:
+        # Arrange
         folder = self.home.parent / "new project"
         self.git("init", "-q", "--template=", "-b", "draft", str(folder))
         info = folder / ".git" / "info"
@@ -144,7 +167,12 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#changedFiles .fileItem")).to_have_count(1)
         self.file_item(source.name).click()
         self.expect_source("limit = 3")
-        source.write_bytes(b"limit = 7\n")
+        sut = source
+
+        # Act
+        sut.write_bytes(b"limit = 7\n")
+
+        # Assert
         self.expect_source("limit = 7")
         self.expect(self.find("#reviewSlice:enabled")).to_be_hidden()
         self.expect(self.find("#changesView")).to_be_in_viewport(ratio=1)
@@ -154,7 +182,8 @@ class FileBrowserTests(DashboardCase):
         self.find("#backHome").click()
         self.expect(self.find(".storyProgress")).to_have_text("0 / 1 reviewed")
 
-    def test_clean_worktree_opens_source_directly_and_drops_deleted_file(self):
+    def test_clean_worktree_opens_source_directly_and_drops_deleted_file(self) -> None:
+        # Arrange
         self.start("all")
         self.find("#hideClean").uncheck()
         self.find(".browseFiles:visible").click()
@@ -162,14 +191,20 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#changedFiles .fileItem")).to_have_count(3)
         self.file_item("util.py").click()
         self.expect_source("return abs(x)")
-        (self.repo / "util.py").unlink()
+        sut = (self.repo / "util.py")
+
+        # Act
+        sut.unlink()
+
+        # Assert
         self.expect(self.file_item("util.py")).to_have_count(0, timeout=10000)
         self.expect(self.find("#fileName")).not_to_have_text("util.py")
         self.find("#changesView").click()
         self.expect(self.file_item("util.py")).to_have_attribute("data-kind", "D")
         self.expect(self.find(".reader")).to_contain_text("return abs(x)")
 
-    def test_temporary_read_failure_recovers_without_another_save(self):
+    def test_temporary_read_failure_recovers_without_another_save(self) -> None:
+        # Arrange
         self.start("all")
         self.find("#hideClean").uncheck()
         self.find(".browseFiles:visible").click()
@@ -178,7 +213,12 @@ class FileBrowserTests(DashboardCase):
 
         # The selected file is busy while a different file joins the tree.
         with patch("worktree_files.read_source", side_effect=PermissionError):
-            self.file("draft.md", "new draft\n")
+            sut = self.file
+
+            # Act
+            sut("draft.md", "new draft\n")
+
+            # Assert
             self.expect(self.file_item("draft.md")).to_be_visible(timeout=10000)
             self.expect(self.find("#meta")).to_contain_text("unavailable")
             self.expect(self.find(".reader")).to_have_count(0)
@@ -186,7 +226,8 @@ class FileBrowserTests(DashboardCase):
         self.expect_source("return abs(x)")
         self.expect(self.find("#fileName")).to_have_text("util.py")
 
-    def test_all_files_reads_saved_content_and_keeps_the_staged_comparison(self):
+    def test_all_files_reads_saved_content_and_keeps_the_staged_comparison(self) -> None:
+        # Arrange
         self.file("another.md", "also staged\n")
         self.file("math.py", "staged value\n")
         self.git("add", "another.md", "math.py")
@@ -210,14 +251,20 @@ class FileBrowserTests(DashboardCase):
         self.file_item("util.py").click()
         self.expect_source("return abs(x)")
 
-        self.find("#changesView").click()
+        sut = self.find("#changesView")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#compare")).to_have_value("staged")
         self.expect(self.find("#fileQuery")).to_have_value("math")
         self.expect(self.find("#fileName")).to_have_text("math.py")
         self.expect(self.find(".sourceLine.change.after code")).to_contain_text("staged value")
         self.expect(self.file_item("math.py")).to_have_attribute("aria-current", "true")
 
-    def test_pinned_slices_and_commits_do_not_offer_live_files(self):
+    def test_pinned_slices_and_commits_do_not_offer_live_files(self) -> None:
+        # Arrange
         self.app.stories.add(Checkout.locate(self.repo), title="Checkpoint", commit="HEAD")
         self.capture_clipboard()
         self.start("repos")
@@ -231,7 +278,12 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#changesView")).to_be_hidden()
         self.find("#backHome").click()
         self.find("#browseStories").click()
-        self.find(".sliceOpen").click()
+        sut = self.find(".sliceOpen")
+
+        # Act
+        sut.click()
+
+        # Assert
         self.expect(self.find("#status")).to_have_text("Pinned")
         self.find("#fileName").click(button="right")
         self.find("#copyFullPath").click()
@@ -239,7 +291,8 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.find("#allFiles")).to_be_hidden()
         self.expect(self.find("#changesView")).to_be_hidden()
 
-    def test_repository_shortcut_search_paging_and_browser_history(self):
+    def test_repository_shortcut_search_paging_and_browser_history(self) -> None:
+        # Arrange
         self.start("repos")
         self.find(".repoCard").click()
         self.find("#filesTab").click()
@@ -272,6 +325,11 @@ class FileBrowserTests(DashboardCase):
         self.find("#sourcePage").fill("1")
         self.find("#sourcePage").press("Enter")
         self.expect_source("00000000  00")
-        self.file("preview.dat", "plain text\n")
+        sut = self.file
+
+        # Act
+        sut("preview.dat", "plain text\n")
+
+        # Assert
         self.expect_source("plain text")
         self.expect(self.find("#sourcePages")).to_be_hidden()

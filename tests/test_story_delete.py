@@ -1,5 +1,11 @@
 """Exercise direct Story deletion in an isolated dashboard and checkout."""
+from __future__ import annotations
 from contextlib import contextmanager
+
+from typing import TYPE_CHECKING, Callable, Iterator
+
+if TYPE_CHECKING:
+    from test_dashboard import Page
 
 from test_dashboard import DashboardCase
 from test_portable import running
@@ -8,7 +14,7 @@ from live_git import Checkout
 
 
 class StoryDeleteTests(DashboardCase):
-    def setUp(self):
+    def setUp(self) -> None:
         super().setUp()
         self.app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
         self.addCleanup(self.app.server_close)
@@ -20,7 +26,7 @@ class StoryDeleteTests(DashboardCase):
         self.stories.add(self.tree, title="Checkout", name="Draft")
 
     @contextmanager
-    def dashboard(self, **options):
+    def dashboard(self, **options: object) -> Iterator[tuple[Page, Callable[..., object]]]:
         expect, sync_playwright, binary = self.browser_tools()
         with running(self.app), sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
@@ -32,7 +38,8 @@ class StoryDeleteTests(DashboardCase):
             finally:
                 browser.close()
 
-    def test_folded_story_can_be_deleted_after_rename_on_a_narrow_screen(self):
+    def test_folded_story_can_be_deleted_after_rename_on_a_narrow_screen(self) -> None:
+        # Arrange
         with self.dashboard(viewport=dict(width=320, height=740), has_touch=True) as (page, expect):
             find = page.locator
             heading = find(".storyHeading").first
@@ -64,13 +71,19 @@ class StoryDeleteTests(DashboardCase):
             self.assertEqual([s["title"] for s in self.stories.list()], [title, "Shipping"])
 
             delete.tap()
-            find("#confirmDeleteStory").tap()
+            sut = find("#confirmDeleteStory").tap
+
+            # Act
+            sut()
+
+            # Assert
             expect(dialog).to_be_hidden()
             expect(find(".storyTitle")).to_have_text(["Shipping"])
             expect(find(".storyTitle")).to_be_focused()
             self.assertEqual(self.stories.list(), self.keep)
 
-    def test_filtered_deletion_counts_all_slices_and_preserves_the_checkout(self):
+    def test_filtered_deletion_counts_all_slices_and_preserves_the_checkout(self) -> None:
+        # Arrange
         self.stories.add(self.tree, title="Checkout", name="Checkpoint", commit="HEAD")
         self.file("math.py", "staged change\n")
         self.git("add", "math.py")
@@ -89,7 +102,12 @@ class StoryDeleteTests(DashboardCase):
             expect(dialog).to_contain_text("Checkout")
             expect(dialog).to_contain_text("2 slices")
             expect(find("#cancelDeleteStory")).to_be_focused()
-            find("#confirmDeleteStory").click()
+            sut = find("#confirmDeleteStory").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(dialog).to_be_hidden()
             expect(search).to_be_focused()
             expect(search).to_have_value("Checkpoint")
@@ -104,7 +122,8 @@ class StoryDeleteTests(DashboardCase):
             self.assertEqual((self.store / "index").read_bytes(), index)
             self.assertEqual((self.repo / "math.py").read_bytes(), b"working change\n")
 
-    def test_delete_key_defaults_to_cancel_and_rechecks_concurrent_registration(self):
+    def test_delete_key_defaults_to_cancel_and_rechecks_concurrent_registration(self) -> None:
+        # Arrange
         with self.dashboard() as (page, expect):
             find = page.locator
             title = find(".storyTitle").first
@@ -117,7 +136,12 @@ class StoryDeleteTests(DashboardCase):
             title.press("Delete")
             expect(find("#deleteStoryHint")).to_contain_text("1 slice")
             self.stories.add(self.tree, title="Checkout", name="Added while open", commit="HEAD")
-            find("#confirmDeleteStory").click()
+            sut = find("#confirmDeleteStory").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find("#deleteStoryError")).to_contain_text("This story changed")
             self.assertEqual(len(self.stories.list()[0]["slices"]), 2)
             page.keyboard.press("Escape")
@@ -129,7 +153,8 @@ class StoryDeleteTests(DashboardCase):
             expect(find(".storyTitle")).to_have_text(["Shipping"])
             self.assertEqual(self.stories.list(), self.keep)
 
-    def test_cancel_returns_to_editor_and_removing_last_story_focuses_new_story(self):
+    def test_cancel_returns_to_editor_and_removing_last_story_focuses_new_story(self) -> None:
+        # Arrange
         with self.dashboard() as (page, expect):
             find = page.locator
             find(".editStory").first.click()
@@ -144,7 +169,12 @@ class StoryDeleteTests(DashboardCase):
             expect(find("#storyEditor")).to_be_hidden()
             expect(find(".storyTitle")).to_be_focused()
             find(".deleteStory").click()
-            find("#confirmDeleteStory").click()
+            sut = find("#confirmDeleteStory").click
+
+            # Act
+            sut()
+
+            # Assert
             expect(find("#newStory")).to_be_focused()
             expect(find("#storyStart")).to_have_text("Create your first story")
             expect(find("#total")).to_have_text("0")
