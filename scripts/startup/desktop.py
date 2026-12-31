@@ -9,13 +9,25 @@ import threading
 import webbrowser
 
 from dashboard import Dashboard
-from local_git import local_directory, ReviewError
+from local_git import link, local_directory, ReviewError
 
 
-def children(parent: Path) -> Iterator[Path]:
+def children(parent: Path, *, checkouts: bool = False) -> Iterator[Path]:
     try:
         local_directory(parent)
-        yield from parent.iterdir()
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                try:
+                    # Skip ordinary project folders before running the full
+                    # checkout checks on every ancestor of every candidate.
+                    if not entry.is_dir(follow_symlinks=False) or link(entry.stat(follow_symlinks=False)):
+                        continue
+                    folder = Path(entry.path)
+                    if checkouts and not os.path.lexists(folder / ".git"):
+                        continue
+                    yield folder
+                except OSError:
+                    continue
     except (OSError, ReviewError):
         return
 
@@ -23,9 +35,9 @@ def children(parent: Path) -> Iterator[Path]:
 def discover() -> Iterator[Path]:
     # Inspect known checkout locations, never recurse through arbitrary user files.
     yield Path.cwd()
-    yield from children(Path.home() / "Documents" / "Codex")
+    yield from children(Path.home() / "Documents" / "Codex", checkouts=True)
     for folder in children(Path.home() / ".codex" / "worktrees"):
-        yield from children(folder)
+        yield from children(folder, checkouts=True)
 
 
 def choose_checkout() -> Path | None:

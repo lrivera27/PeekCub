@@ -240,7 +240,7 @@ class StoryCommandTests(DashboardCase):
         outside = self.home.parent / "outside discovery"
         shutil.copytree(self.repo, outside)
         app = Dashboard(roots=[self.repo], preferences=self.home / "PeekCub" / "preferences.json")
-        app.preferences.values["landing"] = "all"
+        app.preferences.values["landing"] = "repos"
         with running(app), sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=binary)
             with closing(browser):
@@ -248,10 +248,10 @@ class StoryCommandTests(DashboardCase):
                 requests = []
                 page.on("request", requests.append)
                 page.goto(app.origin + "/#" + app.token)
-                all_tab = page.locator("#browseAll")
+                repos_tab = page.locator("#browseRepos")
                 stories_tab = page.get_by_role("button", name="Stories", exact=True)
                 badge = page.locator("#storyLiveBadge")
-                expect(all_tab).to_have_attribute("aria-pressed", "true")
+                expect(repos_tab).to_have_attribute("aria-pressed", "true")
                 expect(badge).to_be_hidden()
                 search = page.locator("#searchReviews")
                 search.fill("keep this filter")
@@ -269,7 +269,7 @@ class StoryCommandTests(DashboardCase):
                 expect(badge).to_be_visible()
                 expect(stories_tab).to_have_accessible_description("1 live slice")
                 expect(page.locator(".sliceLine")).to_have_count(0)
-                expect(all_tab).to_have_attribute("aria-pressed", "true")
+                expect(repos_tab).to_have_attribute("aria-pressed", "true")
                 expect(search).to_be_focused()
                 expect(search).to_have_value("keep this filter")
                 self.assertEqual(page.url, url)

@@ -3,11 +3,37 @@ import ast
 from importlib.util import resolve_name
 from pathlib import Path
 import sys
-from typing import BinaryIO, Iterator
+from typing import BinaryIO, Iterator, Mapping
 import zipfile
 
 from app_updates import Build
-from viewer import Reader, manifest, render
+from viewer import Reader, Recipe, manifest, render
+
+
+def _sources(read: Reader, modules: list[str]) -> Iterator[tuple[str, bytes]]:
+    yield "__main__", read("scripts/server.py")
+    for name in modules:
+        yield name, read("scripts/" + name + ".py")
+
+
+def _viewer(read: Reader, recipe: Recipe) -> bytes:
+    return b"<!doctype html>\n" + render(read, recipe)
+
+
+def _normalized(data: bytes) -> bytes:
+    # Existing Windows checkouts can still contain mixed line endings.
+    return data.replace(b"\r\n", b"\n")
+
+
+def matching_inputs(read: Reader, installed: Mapping[str, bytes]) -> bool:
+    """Reject different builds before parsing, compiling and compressing a candidate."""
+    recipe = manifest(read)
+    for name, data in _sources(read, recipe["python"]):
+        if installed.get(name + ".py") != _normalized(data):
+            return False
+    if installed.get("peekcub/SKILL.md") != _normalized(read("peekcub/SKILL.md")):
+        return False
+    return installed.get("viewer.html") == _normalized(_viewer(read, recipe))
 
 
 def _imports(name: str, files: dict[str, bytes]) -> Iterator[str]:
@@ -28,8 +54,7 @@ def _imports(name: str, files: dict[str, bytes]) -> Iterator[str]:
 
 def _production(read: Reader, modules: list[str]) -> dict[str, bytes]:
     # Inspect candidate code as data. Missing imports must fail before replacing a working app.
-    files = {"__main__": read("scripts/server.py")}
-    files.update((name, read("scripts/" + name + ".py")) for name in modules)
+    files = dict(_sources(read, modules))
     pending = ["__main__"]
     reached: set[str] = set()
     while pending:
@@ -63,8 +88,7 @@ def package(path: Path | BinaryIO, read: Reader, version: Build) -> None:
     files = _production(read, recipe["python"])
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         def write(name: str, data: bytes) -> None:
-            # Existing Windows checkouts can still contain mixed line endings.
-            data = data.replace(b"\r\n", b"\n")
+            data = _normalized(data)
             if name.endswith(".py"):
                 compile(data, name, "exec", dont_inherit=True)
             info = zipfile.ZipInfo(name)
@@ -75,4 +99,4 @@ def package(path: Path | BinaryIO, read: Reader, version: Build) -> None:
         write("peekcub/SKILL.md", read("peekcub/SKILL.md"))
         for name in recipe["python"]:
             write(name + ".py", files[name])
-        write("viewer.html", b"<!doctype html>\n" + render(read, recipe))
+        write("viewer.html", _viewer(read, recipe))

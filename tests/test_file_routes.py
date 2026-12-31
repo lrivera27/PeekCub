@@ -1,11 +1,70 @@
 """Check the authenticated file browser boundary and its live invalidation."""
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
+
 from test_dashboard import DashboardCase
 from test_portable import fetch, running
 from dashboard import Dashboard
-from live_git import Checkout
+from live_git import Checkout, LiveRepo
+from worktree_files import FileRow, FileSource, SourceStamp, browse, read_source
 
 
 class FileRouteTests(DashboardCase):
+    def _delay_file(self, entered: Event, release: Event) -> Callable[..., tuple[FileSource, SourceStamp | None]]:
+        def delay(repo: LiveRepo, file: FileRow, page: int, hint: object) -> tuple[FileSource, SourceStamp | None]:
+            if file["path"] == "math.py":
+                entered.set()
+                release.wait(12)
+            return read_source(repo, file, page, hint)
+
+        return delay
+
+    def test_a_pending_file_does_not_hold_the_next_selection_or_replace_its_watch(self) -> None:
+        # Arrange
+        entered, release = Event(), Event()
+        listing = browse(Checkout.locate(self.repo))
+        paths = {row["path"]: row["id"] for row in listing["files"]}
+        delay = self._delay_file(entered, release)
+        with running(Dashboard(roots=[self.repo])) as app, ThreadPoolExecutor(2) as pool, patch(
+                "worktree_files.read_source", delay):
+            route = "worktrees/" + app.list_trees()[0]["id"] + "/files/"
+            slow = pool.submit(fetch, app, route + paths["math.py"] + "/0")
+            self.assertTrue(entered.wait(5))
+            sut = fetch
+
+            # Act
+            fast = pool.submit(sut, app, route + paths["util.py"] + "/0")
+
+            # Assert
+            try:
+                status, current = fast.result(timeout=5)
+                self.assertEqual(status, 200)
+                self.assertIn("return abs(x)", str(current))
+            finally:
+                release.set()
+            self.assertIn("def compute", str(slow.result(timeout=5)))
+            last = app.file_browser.last
+            assert last is not None
+            self.assertEqual(last[0], paths["util.py"])
+
+    def test_file_wait_requires_the_registered_target_and_its_current_version(self) -> None:
+        # Arrange
+        with running(Dashboard(roots=[self.repo])) as app:
+            route = "worktrees/" + app.list_trees()[0]["id"] + "/files"
+            self.assertEqual(fetch(app, route)[0], 200)
+            self.assertEqual(fetch(app, route + "/wait", token="invalid")[0], 403)
+            self.assertEqual(fetch(app, route + "/wait")[0], 400)
+            self.assertEqual(fetch(app, route + "/wait", **{"X-PeekCub-Version": "invalid"})[0], 400)
+            sut = fetch
+
+            # Act
+            response = sut(app, route + "/wait", **{"X-PeekCub-Version": "0" * 64})
+
+            # Assert
+            self.assertEqual(response, (200, None))
+
     def test_only_registered_live_targets_and_opaque_ids_can_open_files(self) -> None:
         # Arrange
         with running(Dashboard(roots=[self.repo])) as app:

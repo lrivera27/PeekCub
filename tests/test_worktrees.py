@@ -2,10 +2,10 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from typing import Callable, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from test_dashboard import Page
+    from test_dashboard import Expect, Page
 from pathlib import Path
 import tempfile
 from threading import Event, Thread
@@ -176,12 +176,12 @@ class WorktreeTests(DashboardCase):
         # Arrange
         path = self.home / "viewer" / "preferences.json"
         with Dashboard(port=0, preferences=path) as first:
-            self.assertEqual(first.preferences.values, dict(sort="newest", hideClean=True))
+            self.assertEqual(first.preferences.values, dict(sort="newest", hideClean=False))
             first.preferences.update("sort", "commit")
-            first.preferences.update("hideClean", "0")
+            first.preferences.update("hideClean", "1")
             self.assertFalse(first.preferences.update("sort", "invalid"))
         with Dashboard(port=0, preferences=path) as second:
-            self.assertEqual(second.preferences.values, dict(sort="commit", hideClean=False))
+            self.assertEqual(second.preferences.values, dict(sort="commit", hideClean=True))
         path.write_text("invalid", encoding="utf8")
         sut = Dashboard
 
@@ -190,20 +190,21 @@ class WorktreeTests(DashboardCase):
 
         # Assert
         with restarted as third:
-            self.assertEqual(third.preferences.values, dict(sort="newest", hideClean=True))
+            self.assertEqual(third.preferences.values, dict(sort="newest", hideClean=False))
 
     def _serve_mixed_worktrees(self, page: Page) -> None:
-        rows = [dict(id=str(n)*32, project="Demo", label=label, location="/"+label,
+        group, = self.server.trees.repositories()
+        rows = [dict(id=str(n)*32, group=group["group"], project="Demo", label=label, location="/"+label,
                      subject="", oid="", created=n, committed=n)
                 for n, label in enumerate(("clean", "edited", "unavailable"), 1)]
-        page.route("**/api/worktrees", lambda route: route.fulfill(json=rows))
+        page.route("**/api/repositories/*/worktrees", lambda route: route.fulfill(json=rows))
         for item, status in zip(rows, ("clean", "changed", "unavailable")):
             page.route("**/api/worktrees/"+item["id"],
                        lambda route, request, state=status: route.fulfill(json=dict(
                            state=state, count=int(state=="changed"), added=1, removed=0,
                            reason="Check failed" if state=="unavailable" else "")))
 
-    def _search_and_open_new_edit(self, page: Page, expect: Callable[..., object]) -> None:
+    def _search_and_open_new_edit(self, page: Page, expect: Expect) -> None:
         page.locator("#searchReviews").fill("Save work")
         expect(page.locator("#emptyReason")).to_have_text("All matching worktrees are clean.", timeout=10000)
         self.file("util.py", "another change\n")
@@ -222,10 +223,14 @@ class WorktreeTests(DashboardCase):
         page.keyboard.press("Enter")
         expect(page.locator("#diff")).to_be_visible()
 
-    def _follow_save_and_commit(self, page: Page, expect: Callable[..., object]) -> None:
+    def _follow_save_and_commit(self, page: Page, expect: Expect) -> None:
         page.goto(self.server.origin + "/#" + self.server.token)
         expect(page.locator(".watchIssue")).to_have_text("Clean")
         toggle = page.locator("#hideClean")
+        expect(toggle).not_to_be_checked()
+        expect(page.locator(".watchRow")).to_be_visible()
+        with page.expect_response("**/api/preferences/hideClean/1"):
+            toggle.check()
         expect(toggle).to_be_checked()
         expect(page.locator(".watchRow")).to_be_hidden()
         expect(page.locator("#total")).to_have_text("0 / 1")
@@ -283,7 +288,7 @@ class WorktreeTests(DashboardCase):
                 expect(page.locator(".watchRow:visible .treeBranch")).to_have_text(["unavailable", "edited"])
                 page.locator("#searchReviews").fill("clean")
                 expect(page.locator("#emptyReason")).to_have_text("All matching worktrees are clean.")
-                page.route("**/api/worktrees", lambda route: route.abort())
+                page.route("**/api/repositories/*/worktrees", lambda route: route.abort())
                 expect(page.locator("#emptyReason")).to_have_text("Unable to check for changes.")
                 self.assertEqual(errors, [])
                 browser.close()

@@ -44,7 +44,7 @@ class ReviewProcessor:
             return self._graph(request)
 
         route = re.fullmatch(r"/api/(worktrees|stories)/([0-9a-f]+)/(files(?:/[0-9a-f]{32}/[0-9]{1,10})?"
-                             r"|wait|page/[0-9]{1,10})", path)
+                             r"|files/wait|wait|page/[0-9]{1,10})", path)
         if request.command == "GET" and route:
             collection, key, action = route.groups()
             return self._target(request, Target(collection, key), action)
@@ -52,9 +52,24 @@ class ReviewProcessor:
         if path == "/api/stories" or path.startswith("/api/stories/"):
             return self._stories(request)
 
-        if request.command == "GET" and path == "/api/worktrees":
-            return request.reply(200, request.server.list_trees(request.headers.get("X-PeekCub-Delta") == "1",
-                                                                request.headers.get("X-PeekCub-Refresh") == "1"))
+        if request.command == "GET" and path == "/api/repositories":
+            return request.reply(200, request.server.repositories())
+
+        project = re.fullmatch(r"/api/repositories/([0-9a-f]{32})/(worktrees|titles|wait)", path)
+        if project and not request.server.trees.contains(project[1]):
+            return request.reply(404)
+        if request.command == "GET" and project and project[2] == "wait":
+            return request.reply(200, request.server.wait_for_project(project[1]))
+        if request.command == "GET" and project and project[2] == "titles":
+            with request.server.readers:
+                titles = request.server.trees.titles(project[1])
+            return request.reply(200, titles)
+
+        if request.command == "GET" and (project or path == "/api/worktrees"):
+            compact = request.headers.get("X-PeekCub-Delta") == "1"
+            force = request.headers.get("X-PeekCub-Refresh") == "1"
+            group = project[1] if project else None
+            return request.reply(200, request.server.list_trees(compact, force, group))
 
         tree = re.fullmatch(r"/api/worktrees/([0-9a-f]{32})(/view)?", path)
         if request.command == "GET" and tree:
@@ -75,7 +90,7 @@ class ReviewProcessor:
                     result = graph.counts(checkout, data, config=config)
                 return request.reply(200, result)
             read = graph.history if request.path == "/api/graph" else graph.compare
-            with server.readers:
+            with server.foreground:
                 result = read(checkout, data, config=config)
             return request.reply(200, result)
         except ReviewError as error:
@@ -95,6 +110,10 @@ class ReviewProcessor:
             return self._page(request, target, version, int(action[5:]))
         if version and not FILE_VERSION.fullmatch(version):
             return request.reply(400)
+        if action == "files/wait" and not version:
+            return request.reply(400)
+        if action == "files/wait":
+            return request.reply(200, request.server.wait_for_file(target, version))
 
         _, _, selected = action.partition("/")
         file_id, _, number = selected.partition("/")
@@ -161,9 +180,11 @@ class ReviewProcessor:
         return request.reply(200, request.server.stories.list())
 
     def _change(self, request: Request) -> None:
-        if request.path not in ("/api/stories", "/api/stories/counts", "/api/stories/prepare"):
+        if request.path not in ("/api/stories", "/api/stories/counts", "/api/stories/prepare", "/api/stories/wait"):
             return request.reply(404)
         data = _action(request, "story action")
+        if request.path == "/api/stories/wait":
+            return request.reply(200, request.server.wait_for_stories(data))
         if request.path == "/api/stories/prepare":
             request.server.prepare_pins(data)
             return request.reply(200, True)
@@ -173,7 +194,7 @@ class ReviewProcessor:
 
     def _commits(self, request: Request, key: str) -> None:
         server = request.server
-        with server.readers:
+        with server.foreground:
             if len(key) == 16:
                 items = server.stories.commits(key)
             else:

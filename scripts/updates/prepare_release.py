@@ -13,13 +13,14 @@ class ReleaseRequest:
     current: str
     latest: str
     cancelled: Event
+    history: Path | None
 
 
 class PrepareReleaseUseCase:
     def Execute(self, request: ReleaseRequest) -> Result[Path]:
         # Fetch the selected descendant into the private repository
         try:
-            _fetch_release(request.directory, request.current, request.latest, request.cancelled)
+            _fetch_release(request.directory, request.current, request.latest, request.cancelled, request.history)
 
             # Validate the new app while the running copy is still intact
             candidate = request.directory / "PeekCub.pyzw"

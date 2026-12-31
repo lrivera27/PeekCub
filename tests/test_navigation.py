@@ -1,16 +1,19 @@
 """Round trips through the real browser history, worktrees, stories and graph."""
 from __future__ import annotations
 from contextlib import ExitStack
+import os
 import shutil
+import unittest
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from test_dashboard import Locator, Request
+    from test_dashboard import Locator, Request, Route
 
 from test_dashboard import DashboardCase
 from test_portable import running
 from dashboard import Dashboard
 from live_git import Checkout
+from worktrees import project_id
 
 
 class NavigationTests(DashboardCase):
@@ -40,6 +43,10 @@ class NavigationTests(DashboardCase):
     def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
 
+    def open_worktrees(self) -> None:
+        self.find(".repoCard").filter(has_text=self.repo.name).click()
+        self.expect(self.find("#projectPath")).to_have_text(str(self.repo))
+
     def open_graph(self) -> None:
         self.find("#menuButton").click()
         self.find("#openGraph").click()
@@ -55,10 +62,226 @@ class NavigationTests(DashboardCase):
         self.page.on("request", record_graph)
         return requests
 
+    def _without_periodic_checks(self) -> None:
+        self.page.add_init_script("window.setInterval=()=>0")
+        self.page.reload()
+        self.expect(self.find(".repoCard")).to_have_count(2)
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_successive_saves_refresh_the_worktree_list_without_polling(self) -> None:
+        # Arrange
+        self._without_periodic_checks()
+        wait = "**/api/repositories/*/wait"
+        with self.page.expect_request(wait):
+            self.open_worktrees()
+        with self.page.expect_request(wait):
+            self.file("working.md", "one\ntwo\n")
+        self.expect(self.find("#treeDelta .added")).to_have_text("+3")
+        sut = self.file
+
+        # Act
+        sut("working.md", "one\ntwo\nthree\n")
+
+        # Assert
+        self.expect(self.find("#treeDelta .added")).to_have_text("+4")
+        self.expect(self.find(".watchRow .added")).to_have_text("+4")
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_new_linked_worktree_appears_without_polling(self) -> None:
+        # Arrange
+        self._without_periodic_checks()
+        with self.page.expect_request("**/api/repositories/*/wait"):
+            self.open_worktrees()
+        linked = self.home.parent / "linked"
+        sut = self.git
+
+        # Act
+        sut("worktree", "add", "-q", "-b", "live-checkout", str(linked))
+
+        # Assert
+        branch = self.find(".watchRow").filter(has_text="live-checkout")
+        self.expect(branch).to_be_visible()
+        self.expect(branch.locator(".watchHint")).to_have_text(str(linked))
+        branch.click()
+        self.expect(self.find("#liveBranch")).to_have_text("live-checkout")
+        self.expect(self.find("#waitingPanel")).to_contain_text("No changes")
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_new_commit_refreshes_history_without_polling(self) -> None:
+        # Arrange
+        self._without_periodic_checks()
+        with self.page.expect_request("**/api/repositories/*/wait"):
+            self.find(".repoEntry").filter(has_text=self.repo.name).locator(".repoCommits").click()
+        self.expect(self.find(".commitTitle").first).to_have_text("Change")
+        sut = self.commit
+
+        # Act
+        sut("Newly published work")
+
+        # Assert
+        self.expect(self.find(".commitTitle").first).to_have_text("Newly published work")
+        self.expect(self.find(".watchRow:visible")).to_have_count(0)
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_visible_story_recounts_a_save_without_polling(self) -> None:
+        # Arrange
+        self.app.stories.add(Checkout.locate(self.repo), title="Live edits")
+        self._without_periodic_checks()
+        with self.page.expect_request("**/api/stories/wait"):
+            self.find("#browseStories").click()
+        self.expect(self.find(".sliceCount")).to_have_text("2 files")
+        sut = self.file
+
+        # Act
+        sut("new.txt", "new file\n")
+
+        # Assert
+        self.expect(self.find(".sliceCount")).to_have_text("3 files")
+
+    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    def test_all_files_shows_a_save_without_polling(self) -> None:
+        # Arrange
+        self._without_periodic_checks()
+        self.open_worktrees()
+        with self.page.expect_request("**/api/worktrees/*/files/wait"):
+            self.find("#filesTab").click()
+        self.expect(self.find("#fileName")).to_have_text("math.py")
+        sut = self.file
+
+        # Act
+        sut("math.py", "fresh source\n")
+
+        # Assert
+        self.expect(self.find(".reader")).to_contain_text("fresh source")
+
+    def test_spawned_checkout_opens_while_titles_and_counts_are_pending(self) -> None:
+        # Arrange
+        held: list[Route] = []
+        self.page.route("**/api/repositories/*/titles", held.append)
+        self.page.route("**/api/worktrees/*", held.append)
+        with self.page.expect_request("**/api/worktrees/*"), self.page.expect_request("**/api/repositories/*/titles"):
+            self.open_worktrees()
+        self.expect(self.find(".watchIssue")).to_have_text("Checking…")
+        linked = self.home.parent / "fresh"
+        sut = self.git
+
+        # Act
+        sut("worktree", "add", "-q", "-b", "fresh-branch", str(linked))
+
+        # Assert
+        branch = self.find(".watchRow").filter(has_text="fresh-branch")
+        self.expect(branch).to_be_visible()
+        self.expect(branch.locator(".watchHint")).to_have_text(str(linked))
+        self.expect(self.find(".commitRow")).to_have_count(0)
+        branch.click()
+        self.expect(self.find("#liveBranch")).to_have_text("fresh-branch")
+        self.expect(self.find("#waitingPanel")).to_contain_text("No changes")
+        self.assertGreaterEqual(len(held), 2)
+
+    def test_pending_counts_from_the_previous_repo_do_not_occupy_the_new_list(self) -> None:
+        # Arrange
+        self.git("worktree", "add", "-q", "--detach", str(self.home.parent / "one"))
+        self.git("worktree", "add", "-q", "--detach", str(self.home.parent / "two"))
+        main, first, second = self.app.list_trees(group=project_id(self.store))
+        held: list[Route] = []
+        path = "**/api/worktrees/"
+        self.page.route(path + "*", held.append, times=3)
+        with (self.page.expect_request(path + main["id"]), self.page.expect_request(path + first["id"]),
+              self.page.expect_request(path + second["id"])):
+            self.open_worktrees()
+        self.find("#backRepos").click()
+        sut = self.find(".repoCard").filter(has_text=self.other.name)
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find(".watchIssue")).to_have_text("Clean")
+        self.expect(self.find(".watchHint")).to_have_text(str(self.other))
+        self.assertEqual(len(held), 3)
+
+    def test_worktree_totals_follow_the_selected_repository(self) -> None:
+        # Arrange
+        self.open_worktrees()
+        self.expect(self.find("#changedTrees")).to_have_text("1 changed")
+        self.expect(self.find("#treeDelta .added")).to_have_text("+2")
+        self.expect(self.find("#treeDelta .removed")).to_have_text("−6")
+        self.find("#backRepos").click()
+        sut = self.find(".repoCard").filter(has_text=self.other.name)
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find(".watchIssue")).to_have_text("Clean")
+        self.expect(self.find("#worktreeTotals")).to_be_hidden()
+
+    def test_late_inventory_cannot_replace_the_repository_selected_next(self) -> None:
+        # Arrange
+        held: list[Route] = []
+        self.page.route("**/api/repositories/*/worktrees", held.append, times=1)
+        with self.page.expect_request("**/api/repositories/*/worktrees"):
+            self.open_worktrees()
+        self.find("#backRepos").click()
+        self.find(".repoCard").filter(has_text=self.other.name).click()
+        self.expect(self.find(".watchHint")).to_have_text(str(self.other))
+        sut = held[0]
+
+        # Act
+        with self.page.expect_response(sut.request.url) as reply:
+            sut.continue_()
+
+        # Assert
+        reply.value.finished()
+        self.expect(self.find("#projectPath")).to_have_text(str(self.other))
+        self.expect(self.find(".watchHint")).to_have_text(str(self.other))
+
+    def test_history_shortcut_opens_only_its_repository_and_restores_focus(self) -> None:
+        # Arrange
+        self.commit("Only in the first project")
+        requests = self._record_graph_requests()
+        shortcut = self.find(".repoEntry").filter(has_text=self.other.name).locator(".repoCommits")
+        sut = shortcut
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find("#projectPath")).to_have_text(str(self.other))
+        self.expect(self.find("#commitsTab")).to_have_attribute("aria-pressed", "true")
+        self.expect(self.find(".commitTitle")).to_have_text(["Change", "Base"])
+        self.assertEqual(len(requests), 1)
+        self.find("#backRepos").click()
+        self.expect(shortcut).to_be_focused()
+        self.open_worktrees()
+        self.expect(self.find(".watchHint")).to_have_text(str(self.repo))
+        self.expect(self.find("#commits")).to_be_hidden()
+        self.assertEqual(len(requests), 1)
+
+    def test_new_story_lists_only_worktrees_in_the_chosen_repository(self) -> None:
+        # Arrange
+        self.find("#browseStories").click()
+        self.find("#newStory").click()
+        self.expect(self.find("#sliceTree")).to_be_disabled()
+        self.expect(self.find("#saveSlice")).to_be_disabled()
+        sut = self.find("#sliceRepo")
+
+        # Act
+        sut.select_option(label=self.other.name)
+
+        # Assert
+        self.expect(self.find("#sliceTree")).to_be_enabled()
+        self.expect(self.find("#sliceTree option")).to_have_count(1)
+        self.expect(self.find("#sliceLocation")).to_have_text(str(self.other))
+        self.find("#storyName").fill("Only this one")
+        self.find("#saveSlice").click()
+        self.expect(self.find(".sliceMeta strong")).to_have_text(self.other.name)
+        self.assertEqual(self.app.stories.list()[0]["slices"][0]["project"], self.other.name)
+
     def test_start_in_stories_keeps_explicit_visits_and_can_return_to_last_tab(self) -> None:
         # Arrange
         self.app.stories.add(Checkout.locate(self.repo), title="Draft", name="Retry policy")
-        self.expect(self.find("#browseNav button")).to_have_text(["Stories", "Repositories", "All worktrees"])
+        self.expect(self.find("#browseNav button")).to_have_text(["Stories", "Repositories"])
         menu = self.find("#menuButton")
         pin = self.find("#startStories")
         menu.click()
@@ -66,10 +289,10 @@ class NavigationTests(DashboardCase):
         with self.page.expect_response("**/api/preferences/startup/stories"):
             pin.click()
         self.expect(menu).to_be_focused()
-        with self.page.expect_response("**/api/preferences/landing/all"):
-            self.find("#browseAll").click()
+        with self.page.expect_response("**/api/preferences/landing/repos"):
+            self.find("#browseRepos").click()
         self.page.reload()
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text("Repositories")
 
         # A new window has no history to restore. Opening the menu must
         # not change the tab or trigger a Git graph request.
@@ -88,7 +311,7 @@ class NavigationTests(DashboardCase):
         sut.goto(self.app.origin + "/#" + self.app.token)
 
         # Assert
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text("Repositories")
         self.assertEqual(requests, [])
 
     def test_failed_startup_preference_does_not_confirm_a_pin(self) -> None:
@@ -177,10 +400,11 @@ class NavigationTests(DashboardCase):
         self.expect(cards.last).to_be_focused()
         self.page.keyboard.press("ArrowUp")
         self.expect(self.find("#searchReviews")).to_be_focused()
-        self.find("#browseAll").click()
-        self.find("#hideClean").uncheck()
-        self.find("#searchReviews").press("ArrowDown")
+        self.git("worktree", "add", "-q", "-b", "second-branch", str(self.home.parent / "linked"))
+        self.open_worktrees()
         rows = self.find(".watchRow:visible")
+        self.expect(rows).to_have_count(2)
+        self.find("#searchReviews").press("ArrowDown")
         self.expect(rows.first).to_be_focused()
         self.page.keyboard.press("ArrowDown")
         self.expect(rows.last).to_be_focused()
@@ -191,7 +415,7 @@ class NavigationTests(DashboardCase):
     def test_result_navigation_skips_hidden_worktrees_and_secondary_actions(self) -> None:
         # Arrange
         rows = self._navigate_from_cards_to_worktrees()
-        self.find("#searchReviews").fill("second-project")
+        self.find("#searchReviews").fill("second-branch")
         self.find("#searchReviews").press("ArrowDown")
         self.expect(rows).to_have_count(1)
         self.expect(rows).to_be_focused()
@@ -226,7 +450,7 @@ class NavigationTests(DashboardCase):
         # Arrange
         self.page.set_viewport_size({"width": 360, "height": 620})
         self.page.emulate_media(reduced_motion="reduce")
-        self.find("#browseAll").click()
+        self.open_worktrees()
         self.find(".watchRow:visible").first.click()
         self.expect(self.find("#diff")).to_be_visible()
         self.expect(self.find("#liveName")).to_be_visible()
@@ -246,7 +470,6 @@ class NavigationTests(DashboardCase):
 
     def test_setting_a_graph_base_keeps_the_current_file_and_reader(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
         self.open_graph()
         self.expect(self.find(".reader")).to_be_visible()
         path = self.find("#fileName").inner_text()
@@ -265,7 +488,7 @@ class NavigationTests(DashboardCase):
 
     def test_open_folder_back_returns_to_its_actual_list(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
+        self.open_worktrees()
         search = self.find("#searchReviews")
         search.fill(self.repo.name)
         self.find("#openRepo").click()
@@ -276,13 +499,13 @@ class NavigationTests(DashboardCase):
         sut.click()
 
         # Assert
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text(self.repo.name)
         self.expect(search).to_have_value(self.repo.name)
         self.expect(self.find("#openRepo")).to_be_focused()
         self.page.go_forward()
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
         self.page.keyboard.press("Escape")
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text(self.repo.name)
         self.page.go_back()
         self.expect(self.find("#listTitle")).to_have_text("Repositories")
 
@@ -290,7 +513,7 @@ class NavigationTests(DashboardCase):
         # Arrange
         delayed = []
         self.page.route("**/api/open", delayed.append)
-        self.find("#browseAll").click()
+        self.open_worktrees()
         with self.page.expect_request("**/api/open"):
             self.find("#openRepo").click()
         self.page.go_back()
@@ -330,7 +553,7 @@ class NavigationTests(DashboardCase):
         # Arrange
         search = self.find("#searchReviews")
         search.fill(self.repo.name)
-        self.find("#browseAll").click()
+        self.open_worktrees()
         search.fill("Change")
         self.find("#browseRepos").click()
         search.fill(self.other.name)
@@ -349,15 +572,15 @@ class NavigationTests(DashboardCase):
 
     def test_new_destination_after_back_does_not_inherit_the_old_forward_entry(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
+        self.open_worktrees()
         self.find("#browseStories").click()
         self.find("#searchReviews").fill("discarded search")
         self.find("#backRepos").click()
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text(self.repo.name)
         self.find("#openRepo").click()
         self.expect(self.find("#projectPath")).to_have_text(str(self.other))
         self.page.go_back()
-        self.expect(self.find("#listTitle")).to_have_text("All worktrees")
+        self.expect(self.find("#listTitle")).to_have_text(self.repo.name)
         sut = self.page
 
         # Act
@@ -369,7 +592,7 @@ class NavigationTests(DashboardCase):
 
     def test_forward_restores_the_worktree_comparison_and_file_filter(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
+        self.open_worktrees()
         self.find(".watchRow:visible").first.click()
         self.find("#compare").select_option("unstaged")
         self.expect(self.find("#fileName")).to_have_text("working.md")
@@ -407,7 +630,6 @@ class NavigationTests(DashboardCase):
 
     def test_graph_remembers_file_when_revisiting_a_commit_or_clearing_search(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
         self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.last.click()
@@ -437,7 +659,7 @@ class NavigationTests(DashboardCase):
     def test_return_to_a_binary_file_keeps_its_page(self) -> None:
         # Arrange
         (self.repo / "data.bin").write_bytes(b"\0" * 4096 + b"second page")
-        self.find("#browseAll").click()
+        self.open_worktrees()
         self.find(".watchRow:visible").first.click()
         self.find('.fileItem[aria-label="data.bin"]').click()
         self.page.get_by_role("button", name="Next page").click()
@@ -456,7 +678,6 @@ class NavigationTests(DashboardCase):
     def test_graph_branch_round_trip_restores_selection_and_comparison(self) -> None:
         # Arrange
         self.git("branch", "topic", "HEAD~1")
-        self.find("#browseAll").click()
         self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.last.click()
@@ -488,7 +709,6 @@ class NavigationTests(DashboardCase):
     def test_resizing_keeps_the_selected_commit_in_sight(self) -> None:
         # Arrange
         self._create_revisions()
-        self.find("#browseAll").click()
         self.open_graph()
         rows = self.find(".graphRow:not(.graphLive)")
         rows.nth(4).click()
@@ -511,7 +731,6 @@ class NavigationTests(DashboardCase):
 
     def test_drag_step_and_reset_graph_divider_without_leaving_commit(self) -> None:
         # Arrange
-        self.find("#browseAll").click()
         self.open_graph()
         self.expect(self.find("#diff")).to_be_visible()
         grip = self.find("#resizeGraph")

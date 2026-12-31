@@ -10,7 +10,7 @@ from unittest.mock import patch
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from test_dashboard import Locator
+    from test_dashboard import Locator, Route
 
 from test_dashboard import CLI, DashboardCase
 from test_portable import running
@@ -113,7 +113,8 @@ class FileBrowserTests(DashboardCase):
         # Arrange
         self.page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
         self.page.set_viewport_size(dict(width=360, height=540))
-        self.start("all")
+        self.start("repos")
+        self.find(".repoCard").click()
         self.find("#hideClean").uncheck()
         self.find(".browseFiles:visible").click()
         self.expect(self.find("#fileName")).to_have_text("math.py")
@@ -184,7 +185,8 @@ class FileBrowserTests(DashboardCase):
 
     def test_clean_worktree_opens_source_directly_and_drops_deleted_file(self) -> None:
         # Arrange
-        self.start("all")
+        self.start("repos")
+        self.find(".repoCard").click()
         self.find("#hideClean").uncheck()
         self.find(".browseFiles:visible").click()
         self.expect(self.find("#allFiles")).to_have_attribute("aria-pressed", "true")
@@ -203,9 +205,31 @@ class FileBrowserTests(DashboardCase):
         self.expect(self.file_item("util.py")).to_have_attribute("data-kind", "D")
         self.expect(self.find(".reader")).to_contain_text("return abs(x)")
 
+    def test_selecting_a_file_supersedes_an_unfinished_read(self) -> None:
+        # Arrange
+        self.start("repos")
+        self.find(".repoCard").click()
+        self.find(".browseFiles:visible").click()
+        self.expect_source("def compute")
+        held: list[Route] = []
+        path = "**/api/worktrees/*/files/*/0"
+        self.page.route(path, held.append, times=1)
+        with self.page.expect_request(path):
+            self.file_item("new text.txt").click()
+        sut = self.file_item("util.py")
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect_source("return abs(x)")
+        self.expect(self.find("#fileName")).to_have_text("util.py")
+        self.assertEqual(len(held), 1)
+
     def test_temporary_read_failure_recovers_without_another_save(self) -> None:
         # Arrange
-        self.start("all")
+        self.start("repos")
+        self.find(".repoCard").click()
         self.find("#hideClean").uncheck()
         self.find(".browseFiles:visible").click()
         self.file_item("util.py").click()
@@ -233,7 +257,8 @@ class FileBrowserTests(DashboardCase):
         self.git("add", "another.md", "math.py")
         self.file("math.py", "saved value\n")
         self.file("draft.md", "new draft\n")
-        self.start("all")
+        self.start("repos")
+        self.find(".repoCard").click()
         self.find(".watchRow:visible").click()
         self.find("#compare").select_option("staged")
         self.expect(self.find("#changedFiles .fileItem")).to_have_count(2)
@@ -268,7 +293,7 @@ class FileBrowserTests(DashboardCase):
         self.app.stories.add(Checkout.locate(self.repo), title="Checkpoint", commit="HEAD")
         self.capture_clipboard()
         self.start("repos")
-        self.find(".repoCard").click()
+        self.find(".repoCommits").click()
         self.find(".commitRow").first.click()
         self.expect(self.find("#status")).to_have_text("Commit")
         self.file_item("gone.txt").click(button="right")

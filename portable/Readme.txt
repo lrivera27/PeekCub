@@ -3,7 +3,7 @@ PeekCub   /   A local Git project viewer for Windows
 Extract this ZIP into a folder you plan to keep. Double-click PeekCub.pyzw
 to open the app. Windows may show the name as just PeekCub.
 
-Use an approved Python 3.10+ and Git on PATH. If Windows asks which app
+Use an approved Python 3.11+ and Git on PATH. If Windows asks which app
 to use, choose pythonw.exe from your existing Python installation.
 No installer, pip packages, sign-in or AI service is needed.
 
@@ -20,15 +20,15 @@ Find your work
   and checkouts in .codex\worktrees under your user folder. It also discovers
   their linked Git worktrees.
 
-  Choose a card in Repositories to browse its Commits and Worktrees. Each
-  card shows its location, latest commit and how many worktrees have edits.
-  A single project opens directly to Commits by default. All worktrees shows
-  every project together. PeekCub remembers the last top-level tab you choose.
-  Turn on Menu > Start in Stories to open Stories at every launch. Turn it
-  off to go back to resuming your last tab.
-  Once all checks succeed, each changed card shows total lines added and
-  removed across its worktrees. In All worktrees the repository and branch
-  appear above the commit. Press / to search. Enter opens the first match.
+  In Repositories, choose a project by name or path. Click the card for
+  Worktrees or its Commits button for history. Only the selected project
+  loads its checkouts. With one project and no saved tab, PeekCub opens
+  Worktrees directly. You can open a worktree while its counts and latest
+  commit title are loading. New worktrees appear automatically.
+
+  PeekCub remembers your last top-level tab. Turn on Menu > Start in Stories
+  to open Stories at every launch. Turn it off to resume your last tab.
+  Press / to search. Enter opens the first match.
   Press Down to focus the results, then use the arrow keys to move between
   them. Tab moves to the actions beside each result.
 
@@ -43,9 +43,10 @@ Find your work
   to that project. Open folder adds a project for this session if
   Python includes the Windows folder dialog. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
-  title, branch, short hash, project and path. Hide clean starts enabled
-  for worktrees. Click a branch to see saved edits or click its latest commit
-  to review that revision. Clean repositories remain available in Repositories.
+  title, branch, short hash, project and path. Turn on Hide clean to hide
+  checkouts with no edits. PeekCub remembers this setting. Click a branch
+  for saved edits or its latest commit to review that revision. After all
+  matching checks succeed, the footer shows totals for changed worktrees.
 
 Browse commits
   Commits shows up to three changed worktrees above recent commits. Choose
@@ -114,10 +115,11 @@ Follow a story
   The Stories tab counts live slices, including paused ones. On small
   screens a dot indicates that live slices are available.
 
-  Choose Add to story on a worktree row, or Stories > New story. A slice is
-  one step in the review. Pin a commit for a finished step. Use Live worktree
-  for a step in progress. It keeps the starting commit so new commits and
-  saved edits stay visible. A branch switch pauses the live slice.
+  Choose Add to story on a worktree row, or Stories > New story. Choose a
+  repository and a worktree for each slice. One Story can span projects.
+  Pin a commit for a finished step. Use Live worktree for a step in
+  progress. It keeps the starting commit so new commits and saved edits
+  stay visible. A branch switch pauses the live slice.
   A pinned commit compares against its first parent. Choose a different base
   to cover several commits. All revisions must be available locally.
 
@@ -177,9 +179,11 @@ Optional terminal commands
 Update PeekCub
   Open Updates in the toolbar or Menu > PeekCub updates. Choose Check now
   to check manually. Official builds also check github.com/lrivera27/PeekCub
-  on launch and every 10 minutes using a separate temporary Git directory.
+  in the background at launch and every 10 minutes using a separate
+  temporary Git directory.
   When Update available appears, open it and choose Update and restart to
-  install the displayed version. Use a writable folder for PeekCub.pyzw.
+  install the displayed version. PeekCub downloads a snapshot and rechecks
+  its history before replacing the app. Use a writable folder for PeekCub.pyzw.
   Stories and preferences stay in place. A check never installs an update.
   With --no-browser or a fixed port, click Update, then restart manually.
   If the app says Unknown version, Check now looks for an exact match
@@ -190,8 +194,9 @@ Update PeekCub
 What stays local
   The viewer listens on 127.0.0.1. It never stages, commits, fetches in,
   or writes to the worktrees you review. Saved changes refresh locally even
-  if GitHub is unreachable. If Windows file notifications are unavailable,
-  PeekCub checks Git periodically.
+  if GitHub is unreachable. Windows notifications also refresh worktrees,
+  commits and visible live Story slices between periodic checks. If file
+  notifications are unavailable, PeekCub checks Git periodically.
   The selected tab, sort, Hide clean, theme, layout, wrapping and automatic
   update preference are saved in %LOCALAPPDATA%\PeekCub\preferences.json.
   Stories span sessions and repositories. Names, checkout paths, commit

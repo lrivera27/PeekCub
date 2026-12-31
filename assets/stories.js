@@ -2,7 +2,7 @@
 
 // One ordered list per story. The sidebar and full-file reader are shared
 // with ordinary worktrees; story navigation never copies or moves a checkout.
-function storyView({request,rows,open,active,visit,showList,home}){
+function storyView({request,readSelection,repos,projectTrees,listen,open,active,visit,showList,home}){
   const list=$('storyList'),closed=new Set(),searchClosed=new Set(),items=new Map();
   let indexVersion='',liveCountGeneration=0,readingLiveCount=false,loadedLiveCount=0;
   const liveBadge=$('storyLiveBadge'),liveDescription=$('storyLiveDescription');
@@ -26,7 +26,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     finally{readingLiveCount=false}
   }
   const form=$('sliceForm'),dialog=$('sliceDialog'),tree=$('sliceTree'),choose=$('storySelect');
-  const sourcesById=new Map();
+  const repository=$('sliceRepo'),sourcesById=new Map();
   const editor=$('storyEditor'),review=$('reviewSlice'),jump=$('storyJump');
   const deletion=$('deleteStoryDialog'),confirmDelete=$('confirmDeleteStory');
   let groups=[],jumpDirty=true,query='',generation=0,failed='',pin=false,commitLoad=0,editing=null;
@@ -122,7 +122,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
     async function commits(pins){
       if(!pins.length)return;
       let ready={};
-      try{ready=await request('stories/counts','POST','',force,pins.map(row=>row.id))||{}}
+      try{ready=await readSelection('stories/counts','POST','',force,pins.map(row=>row.id))||{}}
       catch{/* Fall back to the single-slice reader. */}
       for(const row of pins){
         if(ready[row.id])accept(row,ready[row.id]);
@@ -138,7 +138,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
           continue;
         }
         if(!visible.has(row))continue;
-        try{accept(row,await request('stories/'+row.id,'GET','',force))}
+        try{accept(row,await readSelection('stories/'+row.id,'GET','',force))}
         catch{row.checked=0}
       }
     }
@@ -164,6 +164,18 @@ function storyView({request,rows,open,active,visit,showList,home}){
         counting.clear();
       }
     }finally{counting.clear();reading=false}
+    watchVisible();
+  }
+  async function watchVisible(){
+    if(!onList())return;
+    const live=[...visible].filter(row=>!row.tip&&row.checked).slice(0,firstScreen);
+    if(!live.length)return;
+    const signal=await listen('stories/wait',live.map(row=>row.id));
+    if(!signal||!onList())return;
+    const row=items.get(signal.changed);
+    if(!row||!live.includes(row)||!visible.has(row)){watchVisible();return}
+    row.checked=0;
+    check();
   }
   function commitButton(item,side,caption){
     const button=el('button','storyCommit '+(side?'endCommit':'startCommit'),caption);
@@ -409,10 +421,17 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }
     if(readKey())bar(active());
   }
-  async function refresh(force=false){
+  let pendingIndex=0;
+  function pollIndex(recount){
+    // External registrations only need a database version check between
+    // recounts. Never supersede a manual refresh or queue overlapping polls.
+    if(!pendingIndex)refresh(false,!recount);
+  }
+  async function refresh(force=false,metadataOnly=false){
     const requestID=++generation,liveCheck=++liveCountGeneration;
+    pendingIndex=requestID;
     try{
-      const data=await request('stories','GET',force?'':indexVersion,force);
+      const data=await request('stories','GET',force?'':indexVersion,force||metadataOnly);
       if(requestID!==generation)return;
       if(data.stories!==null)apply(data.stories||data,liveCheck);
       else if(liveCheck===liveCountGeneration)showLiveCount(loadedLiveCount);
@@ -421,13 +440,13 @@ function storyView({request,rows,open,active,visit,showList,home}){
         const row=items.get(id);
         if(row)accept(row,summary);
       }
-      check(force);
+      if(!metadataOnly)check(force);
     }catch(error){
       if(requestID!==generation)return;
       indexVersion='';
       failed=error.message;
       filter(query);
-    }
+    }finally{if(pendingIndex===requestID)pendingIndex=0}
   }
   async function change(data,closeOnSave=null){
     ++generation;
@@ -488,11 +507,11 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }
     text($('total'),value?shown+' / '+groups.length:String(groups.length));
     $('storyEmpty').hidden=!!shown&&!failed;
-    $('storyStart').hidden=!!failed||!rows.size&&!groups.length;
-    $('newStory').disabled=!rows.size||!!failed;
+    $('storyStart').hidden=!!failed||!repos.size&&!groups.length;
+    $('newStory').disabled=!repos.size||!!failed;
     const empty=!groups.length;
     text($('storyPrompt'),failed?'Stories unavailable':!empty?'No matching stories':'Review related changes together');
-    text($('storyHelp'),failed||(!empty?'Try a different name, repository or branch.':!rows.size?
+    text($('storyHelp'),failed||(!empty?'Try a different name, repository or branch.':!repos.size?
       'Open a local repository to start a story.':
       'Start with a live worktree or a pinned commit. Add more slices in the order you want to review them.'));
     text($('storyStart'),empty?'Create your first story':'Clear search');
@@ -519,23 +538,25 @@ function storyView({request,rows,open,active,visit,showList,home}){
   }
   function source(){
     const row=sourcesById.get(tree.value);
+    $('storyNameField').hidden=!!choose.value;
+    $('storyName').required=!choose.value;
+    text($('saveSlice'),choose.value?'Add slice':'Create story');
+    $('useLive').setAttribute('aria-pressed',String(!pin));
+    $('useCommit').setAttribute('aria-pressed',String(pin));
+    $('commitField').hidden=!pin||!row;
+    $('sliceLabel').placeholder=pin?'Use the commit title':row?.label||'Use the branch name';
     if(!row)return;
     text($('sliceLocation'),row.location);
     $('sliceLocation').title=row.location;
-    $('useLive').setAttribute('aria-pressed',String(!pin));
-    $('useCommit').setAttribute('aria-pressed',String(pin));
-    $('commitField').hidden=!pin;
-    $('storyNameField').hidden=!!choose.value;
-    $('storyName').required=!choose.value;
     customField($('commitSelect'),$('sliceCommit'),pin);
     customField($('baseSelect'),$('sliceBase'),$('baseChoice').open);
     text($('sliceHint'),pin?'Keep this commit’s diff even if the worktree moves on.':
       'Track saved edits and future commits from '+(row.oid.slice(0,8)||'the empty tree')+'.');
-    $('sliceLabel').placeholder=pin?'Use the commit title':row.label;
-    text($('saveSlice'),choose.value?'Add slice':'Create story');
   }
   async function commits(reset=false){
-    const id=tree.value,visit=++commitLoad,row=sourcesById.get(id);
+    const id=tree.value,row=sourcesById.get(id);
+    if(!row)return;
+    const visit=++commitLoad;
     const end=$('commitSelect'),base=$('baseSelect');
     const automatic=pin?'First parent of the commit':row.oid?'Current HEAD · '+row.oid.slice(0,8):'Empty tree';
     function populate(history,reset){
@@ -558,13 +579,14 @@ function storyView({request,rows,open,active,visit,showList,home}){
     }catch{/* A typed local revision is still available. */}
   }
   async function add(row=null,owner=null,newStory=false,preferred=null){
-    if(!rows.size){notify('Open a local repository first');return}
+    if(!repos.size){notify('Open a local repository first');return}
     const origin=visit(),selection=++commitLoad;
-    await refresh();
+    await refresh(false,true);
     // Opening another result or leaving the list cancels a pending picker.
     if(visit()!==origin||selection!==commitLoad||dialog.open||active())return;
     if(failed){notify(failed);return}
-    if(row&&!rows.has(row.id)){notify('Worktree no longer available. Refresh the repository.');return}
+    const project=repos.get(row?.group);
+    if(row&&!project?.members.includes(row)){notify('Worktree no longer available. Refresh the repository.');return}
     form.reset();
     pin=!!preferred;
     $('baseChoice').open=false;
@@ -573,12 +595,54 @@ function storyView({request,rows,open,active,visit,showList,home}){
     $('storyChoice').hidden=!allowed;
     choose.replaceChildren(...groups.map(g=>option(g.id,g.title)),option('','Create a new story…'));
     choose.value=owner||(allowed?groups[0].id:'');
-    const sources=[...rows.values()].sort((a,b)=>Number(b.summary.state==='changed')-Number(a.summary.state==='changed')||
-      a.project.localeCompare(b.project)||a.label.localeCompare(b.label));
+    const projects=repos.all();
+    const last=groups.find(g=>g.id===owner)?.slices.at(-1);
+    const initial=project||repos.get(last?.group)||(projects.length===1?projects[0]:null);
+    $('sliceRepoField').hidden=projects.length===1&&!!project;
+    const byName=new Map();
+    for(const repo of projects)byName.set(repo.name,(byName.get(repo.name)||0)+1);
+    const choices=projects.map(repo=>{
+      const entry=option(repo.id,byName.get(repo.name)>1?repo.location:repo.name);
+      entry.title=repo.location;
+      return entry;
+    });
+    if(!initial)choices.unshift(option('','Choose a repository…'));
+    repository.replaceChildren(...choices);
+    repository.value=initial?.id||'';
+    text($('sliceDialogTitle'),allowed?'Add to story':'New story');
+    dialog.showModal();
+    chooseProject(row,preferred,last);
+    (choose.value?row?choose:repository:$('storyName')).focus();
+  }
+
+  async function chooseProject(row=null,preferred=null,last=null){
+    const group=repository.value,load=++commitLoad;
+    const current=()=>dialog.open&&load===commitLoad&&repository.value===group;
     sourcesById.clear();
-    for(const {id,project,label,binding,location,oid,subject} of sources)
-      sourcesById.set(id,{project,label,binding,location,oid,subject});
-    const caption=r=>[r.project,r.label,r.oid.slice(0,8)].filter(Boolean).join(' · ');
+    tree.replaceChildren(option('',group?'Finding worktrees…':'Choose a repository first'));
+    tree.disabled=$('saveSlice').disabled=$('useLive').disabled=$('useCommit').disabled=true;
+    $('sliceLocation').textContent=$('sliceLocation').title=$('sliceError').textContent='';
+    $('sliceHint').textContent='';
+    source();
+    $('customCommitField').hidden=$('baseChoice').hidden=true;
+    $('commitSelect').replaceChildren();
+    $('baseSelect').replaceChildren();
+    if(!group)return;
+    let members;
+    try{
+      members=row?repos.get(group).members:await projectTrees(group,true);
+    }catch{/* Offer another selection without losing the story name. */}
+    if(!current())return;
+    if(!members?.length){
+      tree.replaceChildren(option('','No worktrees available'));
+      text($('sliceError'),'Could not load this repository. Choose another or refresh the list.');
+      return;
+    }
+    const sources=[...members].sort((a,b)=>Number(b.summary?.state==='changed')-Number(a.summary?.state==='changed')||
+      a.label.localeCompare(b.label));
+    for(const {id,label,binding,location,oid,subject} of sources)
+      sourcesById.set(id,{label,binding,location,oid,subject});
+    const caption=r=>[r.label,r.oid.slice(0,8)].filter(Boolean).join(' · ');
     const counts=new Map();
     for(const r of sources)counts.set(caption(r),(counts.get(caption(r))||0)+1);
     tree.replaceChildren(...sources.map(r=>{
@@ -587,19 +651,17 @@ function storyView({request,rows,open,active,visit,showList,home}){
       entry.title=r.location;
       return entry;
     }));
-    const last=groups.find(g=>g.id===owner)?.slices.at(-1);
-    const sameProject=last?sources.filter(r=>r.group===last.group):[];
-    const selected=row||sameProject.find(r=>r.binding===last.branch)||sameProject[0];
+    const selected=row||sources.find(r=>r.binding===last?.branch);
     if(selected&&sourcesById.has(selected.id)){
       tree.value=selected.id;
       sourcesById.get(selected.id).preferred=preferred;
     }
-    text($('sliceDialogTitle'),allowed?'Add to story':'New story');
+    tree.disabled=$('saveSlice').disabled=$('useLive').disabled=$('useCommit').disabled=false;
+    $('baseChoice').hidden=false;
     commits(true);
-    dialog.showModal();
-    (choose.value?row?choose:tree:$('storyName')).focus();
   }
   $('newStory').onclick=()=>add(null,null,true);
+  repository.onchange=()=>chooseProject();
   choose.onchange=source;
   tree.onchange=()=>commits(true);
   $('useLive').onclick=()=>{if(pin){pin=false;commits()}};
@@ -609,6 +671,7 @@ function storyView({request,rows,open,active,visit,showList,home}){
   form.onsubmit=async e=>{
     e.preventDefault();
     const row=sourcesById.get(tree.value);
+    if(!row||$('saveSlice').disabled)return;
     const command={action:'add',tree:tree.value,story:choose.value||null,
       displayed:pin?null:{head:row.oid,branch:row.binding},
       title:choose.value?null:$('storyName').value.trim(),name:$('sliceLabel').value.trim()||null,
@@ -809,6 +872,6 @@ function storyView({request,rows,open,active,visit,showList,home}){
     catch(err){notify(err.message)}
     finally{if(readKey()===row.id)reviewState(row)}
   };
-  return {add,filter,refresh,refreshLiveCount,bar,sync,revision,get:id=>items.get(id),
+  return {add,filter,refresh,pollIndex,refreshLiveCount,bar,sync,revision,get:id=>items.get(id),
     results:()=>list.querySelectorAll('.storyCard:not([hidden]) .storyRows:not([hidden]) .sliceLine:not([hidden]) .sliceOpen')};
 }

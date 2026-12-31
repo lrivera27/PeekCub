@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ValuesView
 
 if TYPE_CHECKING:
-    from test_dashboard import Locator, Request
+    from test_dashboard import Locator, Request, Route
 from pathlib import Path
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -180,7 +180,7 @@ class CommitTests(DashboardCase):
         # Arrange
         with running(Dashboard(0, [self.repo], self.home)) as server:
             row, = server.list_trees()
-            request = dict(tree=row["id"], tips=[row["oid"]])
+            request: dict[str, object] = dict(tree=row["id"], tips=[row["oid"]])
             path = "/api/graph/counts"
             sut = post
 
@@ -222,6 +222,7 @@ class CommitNavigation(DashboardCase):
 
     def start(self) -> None:
         self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.find("#commitsTab").click()
         self.expect(self.find("#commitsTab")).to_have_attribute("aria-pressed", "true")
         self.expect(self.find(".watchRow")).to_be_visible()
         self.expect(self.find(".commitFiles").first).to_have_text("3 files")
@@ -267,6 +268,24 @@ class CommitNavigation(DashboardCase):
         self.page.keyboard.press("Escape")
         self.expect(rows).to_have_count(2)
         return search, rows
+
+    def test_next_commit_opens_while_the_previous_diff_is_still_pending(self) -> None:
+        # Arrange
+        self.start()
+        held: list[Route] = []
+        self.page.route("**/api/graph/diff", held.append, times=1)
+        with self.page.expect_request("**/api/graph/diff"):
+            self.find(".commitRow").first.click()
+        self.expect(self.find("#resultPosition")).to_have_text("2 / 3")
+        sut = self.find("#nextResult")
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find("#liveBranch")).to_contain_text(self.parent[:8])
+        self.expect(self.find("#meta")).to_contain_text("Empty tree")
+        self.assertEqual(len(held), 1)
 
     def test_immediate_search_and_result_steps_restore_the_selected_comparison(self) -> None:
         # Arrange
@@ -327,22 +346,21 @@ class CommitNavigation(DashboardCase):
         self.find("#treesTab").click()
         self.expect(search).to_have_value("Change")
 
-    def _visit_commit_and_worktree_from_both_lists(self) -> None:
-        for origin in ("#treesTab", "#browseAll"):
-            self.find(origin).click()
-            latest = self.find(".treeCommit")
-            self.expect(latest).to_contain_text(self.head[:8])
-            latest.click()
-            self.expect(self.find("#liveBranch")).to_contain_text("Change")
-            self.expect(self.find(".fileItem")).to_have_count(3)
-            self.expect(self.find("#resultSteps")).to_be_hidden()
-            self.find("#backHome").click()
-            self.expect(latest).to_be_focused()
-            self.find(".watchRow").click()
-            self.expect(self.find(".fileItem")).to_have_count(2)
-            self.expect(self.find("#compare")).to_be_visible()
-            self.page.keyboard.press("Escape")
-            self.expect(self.find(".watchRow")).to_be_focused()
+    def _visit_commit_and_worktree(self) -> None:
+        self.find("#treesTab").click()
+        latest = self.find(".treeCommit")
+        self.expect(latest).to_contain_text(self.head[:8])
+        latest.click()
+        self.expect(self.find("#liveBranch")).to_contain_text("Change")
+        self.expect(self.find(".fileItem")).to_have_count(3)
+        self.expect(self.find("#resultSteps")).to_be_hidden()
+        self.find("#backHome").click()
+        self.expect(latest).to_be_focused()
+        self.find(".watchRow").click()
+        self.expect(self.find(".fileItem")).to_have_count(2)
+        self.expect(self.find("#compare")).to_be_visible()
+        self.page.keyboard.press("Escape")
+        self.expect(self.find(".watchRow")).to_be_focused()
 
     def _assert_controls_fit_narrow_screens(self) -> None:
         for target in ("#compare", "#liveBranch"):
@@ -360,8 +378,7 @@ class CommitNavigation(DashboardCase):
         # Arrange
         self.start()
         self.find("#updateBtn").evaluate("e=>{e.hidden=false;e.classList.add('available')}")
-        self._visit_commit_and_worktree_from_both_lists()
-        self.page.go_back()
+        self._visit_commit_and_worktree()
         self.find("#commitsTab").click()
         sut = self.find(".watchRow")
 
@@ -403,6 +420,7 @@ class CommitNavigation(DashboardCase):
         side = self.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Side review").decode().strip()
         self.git("branch", "topic", side)
         self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.find("#commitsTab").click()
         search = self.find("#searchReviews")
         search.fill("does-not-exist")
         self.expect(self.find("#commitStatus")).to_have_text("No matching commits.")
@@ -497,6 +515,7 @@ class CommitNavigation(DashboardCase):
         # Arrange
         self._create_linked_worktrees()
         self.page.goto(self.app.origin + "/#" + self.app.token)
+        self.find("#commitsTab").click()
         rows = self.find(".watchRow:visible")
         more = self.find("#expandLive")
         self.expect(more).to_have_text("Show all 5", timeout=10000)
@@ -544,6 +563,7 @@ class CommitNavigation(DashboardCase):
         self.page.set_viewport_size({"width": 1200, "height": 650})
         with patch.object(graph, "PAGE", 10):
             self.page.goto(self.app.origin + "/#" + self.app.token)
+            self.find("#commitsTab").click()
             rows = self.find(".commitRow")
             self.expect(rows).to_have_count(10)
             self.expect(self.find(".commitFiles").first).to_be_visible()

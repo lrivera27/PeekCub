@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-__HASH__'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
-<title>PeekCub · Worktrees</title>
+<title>PeekCub · Repositories</title>
 <link rel="icon" href="__LOGO__">
 <style>__CSS__</style>
 </head>
@@ -14,7 +14,6 @@
     <button id="browseStories" aria-pressed="false" aria-describedby="storyLiveDescription"><i data-icon="layers"></i><span>Stories</span><span id="storyLiveBadge" aria-hidden="true" hidden></span></button>
     <span id="storyLiveDescription" class="srOnly" aria-live="polite"></span>
     <button id="browseRepos" aria-pressed="true"><i data-icon="repo"></i><span>Repositories</span></button>
-    <button id="browseAll" aria-pressed="false"><i data-icon="branch"></i><span>All worktrees</span></button>
   </nav>
   <div id="liveBar">
     <button type="button" id="backHome" title="Worktrees (Esc)" aria-label="Back to worktrees"><i data-icon="back"></i><span>Worktrees</span></button>
@@ -67,29 +66,28 @@
         <div class="listCaption">
           <h1><span id="listTitle" tabindex="-1">Repositories</span> <span id="total" role="status"></span></h1>
           <span id="projectPath" hidden></span>
-          <span id="repoSummary" hidden></span>
         </div>
       </div>
       <div id="repoViews" role="group" aria-label="Repository view" hidden>
-        <button id="commitsTab" aria-pressed="true"><i data-icon="commit"></i>Commits</button>
-        <button id="treesTab" aria-pressed="false"><i data-icon="branch"></i>Worktrees</button>
+        <button id="treesTab" aria-pressed="true"><i data-icon="branch"></i>Worktrees</button>
+        <button id="commitsTab" aria-pressed="false"><i data-icon="commit"></i>Commits</button>
         <button id="filesTab" title="Browse saved files"><i data-icon="folder"></i>All files</button>
       </div>
       <div class="treeControls">
         <label id="searchBox">
           <i data-icon="search"></i>
-          <input type="search" id="searchReviews" placeholder="Search commits, branches, repos or paths" aria-label="Search commits, branches, repos or paths" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+          <input type="search" id="searchReviews" placeholder="Find repositories or paths" aria-label="Find repositories or paths" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
           <kbd>/</kbd>
         </label>
         <label id="cleanFilter" hidden title="Hide worktrees confirmed to have no changes">
-          <input id="hideClean" type="checkbox" checked aria-controls="watchList"> Hide clean
+          <input id="hideClean" type="checkbox" aria-controls="watchList"> Hide clean
         </label>
         <label class="sort" id="worktreeSort" hidden><i data-icon="sort"></i>
           <select id="treeSort" aria-label="Sort worktrees">
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
             <option value="commit">Latest commit</option>
-            <option value="repo">Repository A–Z</option>
+            <option value="branch">Branch A–Z</option>
           </select><i data-icon="down"></i>
         </label>
         <button id="newStory" class="storyPrimary" hidden><i data-icon="plus"></i>New story</button>
@@ -114,10 +112,10 @@
       </span>
     </div>
     <div class="watchTable" id="watchTable">
-      <div id="tableHead" class="treeColumns"><span>Worktree &amp; latest commit</span><span>Changes</span><span id="dateCaption">Created</span><span>Actions</span></div>
+      <div id="tableHead" class="treeColumns" hidden><span>Worktree &amp; latest commit</span><span>Changes</span><span id="dateCaption">Created</span><span>Actions</span></div>
       <div id="watchList"></div>
       <div id="noTrees" class="nothing" hidden>
-        <i data-icon="folder"></i><h2>No worktrees found</h2>
+        <i data-icon="folder"></i><h2 id="emptyListTitle">No repositories found</h2>
         <p>Open a local Git folder or pass the checkout path when starting PeekCub.</p>
         <button id="emptyOpen" hidden><i data-icon="folder"></i>Open folder</button>
       </div>
@@ -126,10 +124,11 @@
         <h2 id="emptyReason"></h2>
         <div><button id="showClean" hidden>Show clean worktrees</button><button id="clearSearch" hidden>Clear search</button></div>
       </div>
-      <div class="pending" id="discovering"><i data-icon="refresh"></i>Finding local worktrees…</div>
+      <div class="pending" id="discovering"><i data-icon="refresh"></i><span id="discoveryLabel">Finding repositories…</span></div>
     </div>
     <div id="watchLegend" hidden>
       <span><i data-icon="branch"></i><span id="legendText">Saved changes against HEAD</span></span>
+      <span id="worktreeTotals" hidden><span id="changedTrees"></span><span id="treeDelta" class="numstat"></span></span>
       <span id="checked"></span>
     </div>
     <section id="commits" aria-labelledby="commitHeading" hidden>
@@ -279,6 +278,7 @@
   <form id="sliceForm" class="storyForm">
     <label id="storyChoice">Story<select id="storySelect"></select></label>
     <label id="storyNameField">Story name<input id="storyName" autocomplete="off" maxlength="120" placeholder="e.g. Checkout redesign"></label>
+    <label id="sliceRepoField">Repository<select id="sliceRepo" required></select></label>
     <label>Worktree<select id="sliceTree" required></select></label>
     <code id="sliceLocation"></code>
     <div class="sourceChoice" role="group" aria-label="Slice source">

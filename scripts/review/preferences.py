@@ -6,8 +6,8 @@ from threading import Lock
 from typing import Final
 
 CHOICES: Final = {
-    "sort": ("newest", "oldest", "commit", "repo"),
-    "landing": ("repos", "all", "stories"),
+    "sort": ("newest", "oldest", "commit", "branch"),
+    "landing": ("repos", "stories"),
     "startup": ("recent", "stories"),
     "layout": ("split", "inline"),
     "theme": ("dark", "light"),
@@ -20,7 +20,7 @@ class Preferences:
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
         self.lock = Lock()
-        self.values: dict[str, str | bool] = dict(sort="newest", hideClean=True)
+        self.values: dict[str, str | bool] = dict(sort="newest", hideClean=False)
         if path is None:
             return
         try:
@@ -30,6 +30,9 @@ class Preferences:
             return
         if not isinstance(saved, dict):
             return
+        # Retire the combined list without dropping the user's other choices.
+        if saved.get("landing") == "all":
+            self.values["landing"] = "repos"
         for name, options in CHOICES.items():
             if saved.get(name) in options:
                 self.values[name] = saved[name]

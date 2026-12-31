@@ -26,7 +26,7 @@ from local_git import ReviewError
 from worktrees import Record, Worktrees
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Locator, Page, Playwright, Request, Route
+    from playwright.sync_api import Expect, Locator, Page, Playwright, Request, Route
 
 MARKUP: Final = '</ScRiPt><example> "Ω"'
 
@@ -75,7 +75,7 @@ class DashboardCase(RepoCase):
         isolation.start()
         self.addCleanup(isolation.stop)
 
-    def browser_tools(self) -> tuple[Callable[..., object], Callable[[], ContextManager[Playwright]], str]:
+    def browser_tools(self) -> tuple[Expect, Callable[[], ContextManager[Playwright]], str]:
         try:
             from playwright.sync_api import expect, sync_playwright
         except ImportError:

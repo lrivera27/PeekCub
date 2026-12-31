@@ -10,7 +10,7 @@ If Windows asks which app to use, select the windowed Python interpreter (`pytho
 
 ## Run locally
 
-Use Python 3.10 or newer, Git on your PATH, and a browser. The app uses Python's standard library. You can run it directly from this checkout.
+Use Python 3.11 or newer, Git on your PATH, and a browser. The app uses Python's standard library. You can run it directly from this checkout.
 
 ```sh
 python -I -S -B scripts/server.py
@@ -22,15 +22,17 @@ Pass one or more checkout folders to limit discovery to those projects and their
 
 **Stories** is the first tab. To open it every time you start PeekCub, turn on **Menu → Start in Stories**. Turn it off to resume the last tab you chose. Reloading a page or going back keeps your current place.
 
-Repository cards show how many worktrees changed. Once all checks finish successfully, the green and red totals count added and removed lines across those worktrees.
+**Repositories** lists local projects by name and path. Select a card to open **Worktrees** or choose **Commits** on that card to go straight to its history. With a single project and no saved tab, PeekCub opens that project’s worktrees. The list of repositories loads without running Git in each project.
 
-**Commits** opens first inside a repository. Up to three worktrees with uncommitted changes appear above recent commits. **Show all** reveals the rest. Click a branch for the live diff or a commit for its changes against its first parent. A first commit starts from the empty tree. While reading a diff, use the result arrows or **Shift+↑** and **Shift+↓** to step through the loaded results.
+**Worktrees** shows the selected repository’s checkouts, newest first. You can open a branch while its change count and latest commit title are loading. New checkouts appear automatically, including clean ones. Turn on **Hide clean** to hide checkouts once PeekCub confirms they have no changes. PeekCub remembers this choice. Click the latest commit below a branch to review that revision.
+
+The footer totals the changes in matching worktrees once all checks succeed. Switching between **Commits** and **Worktrees** keeps their searches separate for each repository within the open window.
+
+**Commits** shows the selected repository’s history. Up to three worktrees with uncommitted changes appear above recent commits. **Show all** reveals the rest. Click a branch for the live diff or a commit for its changes against its first parent. A first commit starts from the empty tree. While reading a diff, use the result arrows or **Shift+↑** and **Shift+↓** to step through the loaded results.
 
 Choose a branch to follow its history, including branches without an open checkout. Search matches messages, authors, branch and tag labels, hashes of at least four characters and changed file paths. Matching commits appear first during search. Use **Load older commits** or **Search older commits** to continue. File and line totals load as rows come into view. Press **R** to refresh history and counts.
 
-**Worktrees** shows the checkouts of the current repository. **All worktrees** brings every open project together. Click a worktree to review saved changes or click its latest commit to read that revision. Clear **Hide clean** to see checkouts with no edits. Switching between Commits and Worktrees keeps their searches separate within the open window.
-
-Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results and **Tab** to reach **Add to story**.
+Press **/** to search, **Enter** to open the first match, or **↓** to move into the results. Use the arrow keys to move between results. Press **Tab** on a repository card to reach **Commits**, or on a worktree to reach **Add to story**.
 
 Open **Menu** in the upper right to switch themes or see keyboard shortcuts. In a diff, the menu also offers file commands such as **Go to line** and **Copy relative path**. Use **Esc** to dismiss it. PeekCub respects the system's reduced motion setting.
 
@@ -38,7 +40,7 @@ To disconnect every window using this session, return to a list and choose **Men
 
 ## Go back to your work
 
-Use the back arrow or **Esc** to return to the list you came from. For example, if you open a folder from **All worktrees**, going back brings you to **All worktrees** with the same search and scroll position. Esc clears an active search or closes a dialog first. Browser Back and Forward follow the same visits.
+Use the back arrow or **Esc** to return to the list you came from. If you open a different repository from **Worktrees**, going back restores the previous repository’s search and scroll position. Esc clears an active search or closes a dialog first. Browser Back and Forward follow the same visits.
 
 Within the open window, PeekCub remembers the file and position for each comparison. Switching commits, clearing graph search or returning to a branch brings you back to the selection you left when it is still available.
 
@@ -64,7 +66,7 @@ In the file tree, **Home** and **End** reach the first and last visible rows. **
 
 **All changes** combines saved files and the index. Saved changes compare against HEAD. If a file matches HEAD on disk but differs in the index, its row says **Staged** and its comparison ends at **Index**. If both versions changed, use **Staged** and **Unstaged** to inspect each step. The file counter shows the visible and total counts when a filter hides files.
 
-On Windows, PeekCub listens for saves while a live diff is open. When the same files are still in the review, it can update just the edited files. Changes to the index, branch or file list trigger a full check. Press **R** to request a full check at any time. If notifications are unavailable, the viewer polls Git.
+On Windows, PeekCub listens for changes in the selected repository, visible live Story slices, the open diff and **All files**. Saves, new commits and linked worktrees can appear between periodic checks. When the same files are still in the diff, PeekCub can update just the edited files. Changes to the index, branch or file list trigger a full check. Press **R** to request a full check at any time. If notifications are unavailable, the viewer polls Git.
 
 Large files and patches open in pages. Enter a page number and press Enter to jump. Binary and non-UTF-8 files show bytes before and after, with **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
 
@@ -72,7 +74,7 @@ PeekCub keeps the path list separate from the inline text budget. A blocked file
 
 ## Browse the Git graph
 
-From a list, select **Menu → Git graph**. Inside a repository, this opens its history directly. From Stories, Repositories or All worktrees, choose a repository if several are open. The graph includes branches without an open worktree.
+From a list, select **Menu → Git graph**. Inside a repository, this opens its history directly. From Stories or Repositories, choose a repository if several are open. The graph includes branches without an open worktree.
 
 Select a commit to see its changes against its first parent, or the empty tree for a root commit. A hollow point opens the working tree at that commit, including staged and unstaged edits. Use ↑ and ↓ while the graph has focus or Shift+↑ and Shift+↓ from the diff. Use the chevron to collapse or reopen the graph.
 
@@ -86,7 +88,7 @@ To compare two snapshots, select the starting commit, click **Compare from**, th
 
 **Review next** opens the first unreviewed slice in story order, even when the story is folded. It follows your search and skips slices already known to be empty, paused or blocked. You can still open those slices directly.
 
-Choose **Add to story** beside a commit to pin that exact revision, including a commit from another branch. For a live slice, choose **Add to story** beside a worktree. You can also start from **Stories → New story**. Give the story a name and choose its first slice. A slice opens in the same full-file diff viewer as a worktree.
+Choose **Add to story** beside a commit to pin that exact revision, including a commit from another branch. For a live slice, choose **Add to story** beside a worktree. You can also start from **Stories → New story**. Give the story a name, select a repository and choose a worktree for its first slice. You can add slices from other repositories to the same Story. A slice opens in the same full-file diff viewer as a worktree.
 
 | Choose | When to use it | What you see |
 | --- | --- | --- |
@@ -164,9 +166,9 @@ Stories are local to your user account and span sessions and repositories, inclu
 
 Open **Updates** in the toolbar or **Menu → PeekCub updates**, then choose **Check now**. The toolbar shows **Update available** when there’s a newer version. **Update and restart** installs the displayed revision and reopens the viewer. If a newer commit appears in the meantime, choose **Check now** to review it first.
 
-Official builds check PeekCub’s `main` branch on GitHub shortly after launch and every 10 minutes. A temporary bare Git directory keeps this separate from your checkouts. You can turn off automatic checks in the dialog and still check manually. A check never installs code.
+Official builds check PeekCub’s `main` branch on GitHub in the background when the viewer starts and every 10 minutes. Checks request commit history in a separate temporary Git directory. You can turn off automatic checks in the dialog and still check manually. A check never installs code.
 
-- A portable update builds a replacement archive from the verified Git revision, then swaps it into the same folder. Keep the app in a writable location.
+- A portable update downloads a snapshot of the offered revision and rechecks its history before building the replacement archive. Keep the app in a writable location.
 - When you run from source, only PeekCub’s own clean, primary `main` checkout can advance. Local edits, another branch or a Git operation in progress stop the update. Linked development worktrees stay untouched.
 - The app keeps settings and Stories. Sessions started with a fixed port or `--no-browser` offer **Update** and need a manual restart.
 

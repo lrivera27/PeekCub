@@ -97,7 +97,7 @@ button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,b
 #preferenceNotice{font-size:13px;margin:4px 20px}
 #liveBar{min-width:0;gap:11px;border-left:1px solid var(--line2);padding-left:14px;height:26px;font-size:13.5px}
 #backHome{flex:none;gap:6px;color:var(--sub);height:31px;padding:0 7px}
-#liveName,.watchLabel,.watchHint,.treeBranch,.treeRepo,#fileName,.folderName,.baseName,#liveDetail,.jumpExcerpt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+#liveName,.watchLabel,.watchHint,.treeBranch,#fileName,.folderName,.baseName,#liveDetail,.jumpExcerpt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 #liveName{font-weight:600;max-width:22vw;flex-shrink:2}
 #liveBranch:not(:empty){display:flex;align-items:center;gap:6px;color:var(--accent);background:var(--deep);border-radius:5px;font:12.5px var(--mono);padding:4px 8px;min-width:0}
 #liveBranch i svg{width:14px;height:14px}
@@ -107,7 +107,6 @@ button,.treeControls label,.sort{transition:background-color 110ms,color 110ms,b
 .watchContent{max-width:1280px;margin:0 auto;padding:clamp(26px,5vh,60px) clamp(20px,4vw,54px)}
 .watchHeading{justify-content:space-between;gap:20px;margin:0 0 24px}
 h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
-#repoSummary{display:block;margin-top:6px;color:var(--muted);font-size:14px}
 #total,#fileCount{font:600 12px/1.5 var(--ui);letter-spacing:0;padding:2px 8px;border-radius:7px;background:var(--track);color:var(--sub);white-space:nowrap}
 .treeControls{gap:10px}
 #openRepo,#searchBox,.fileQuery,.searchField,.sort,#cleanFilter,.jumpSearch input,.jumpSearch select{
@@ -154,7 +153,6 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
 .watchLabel,.watchHint{display:block}
 .watchLabel{font-size:14px;line-height:21px;color:var(--sub)}
 .treeMeta{gap:10px;min-width:0;line-height:23px}
-.treeRepo{font:630 16px var(--ui);letter-spacing:-.2px;max-width:45%}
 .treeBranch{color:var(--sel-ink);background:var(--deep);font:13px/21px var(--mono);padding-inline:7px;border-radius:5px}
 .treeCommit{display:flex;gap:9px;align-items:center;justify-self:stretch;grid-area:2/1;min-width:0;min-height:31px;
   padding:4px 8px;margin:0 var(--inset) 9px calc(var(--inset) + 48px);text-align:left;color:var(--info)}
@@ -254,7 +252,6 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
  .watchStats{padding:0;gap:8px}
  .watchLabel{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
  .treeBranch{font-size:12.5px}
- .treeRepo{font-size:15px}
  .treeCommit{grid-area:2/1;margin:0 8px 8px;gap:6px;padding:5px 6px;min-height:35px}
  .treeCommit .watchLabel{font-size:13px;line-height:18px}
  #watchLegend{flex-wrap:wrap}

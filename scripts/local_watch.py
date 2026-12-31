@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
+from contextlib import ExitStack
 from itertools import chain, islice
 import os
 from pathlib import Path
@@ -23,6 +24,13 @@ IndexStamp: TypeAlias = tuple[int, int, int]
 PathInventory: TypeAlias = tuple[tuple[str, IndexStamp | None], float, list[str], dict[str, str]]
 Snapshot: TypeAlias = tuple[str, str]
 Notification: TypeAlias = tuple[int, str]
+MAX_WAIT_HANDLES: Final = 64  # Windows MAXIMUM_WAIT_OBJECTS
+WAIT_MILLISECONDS: Final = 2000  # Bound abandoned requests after a tab change
+WAIT_TIMEOUT: Final = 258
+
+
+class ListActivity(TypedDict):
+    changed: str | None
 
 
 class WatchTarget(TypedDict):
@@ -349,6 +357,7 @@ class ChangeHint:
     def __init__(self, record: WatchTarget) -> None:
         self.handles: list[DirectoryWatch] = []
         self.waiting = Lock()
+        self.listening = Lock()
         self.deadline = 0.0
         self.generation = object()
         self.verification: Future[Snapshot | None] | None = None
@@ -422,7 +431,7 @@ class ChangeHint:
         if not _kernel or not self.handles or self.verification or time.monotonic() >= self.deadline:
             return False
         events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
-        return _kernel.WaitForMultipleObjects(len(events), events, False, 0) == 258  # WAIT_TIMEOUT
+        return _kernel.WaitForMultipleObjects(len(events), events, False, 0) == WAIT_TIMEOUT
 
     def token(self) -> object | None:
         # A different reader may consume events between two checks.
@@ -439,9 +448,8 @@ class ChangeHint:
             if delay <= 0:
                 return True
             events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
-            # Bound abandoned requests when a tab closes or changes worktrees.
-            state = _kernel.WaitForMultipleObjects(len(events), events, False, min(2000, int(delay * 1000)))
-            if state == 258:  # WAIT_TIMEOUT
+            state = _kernel.WaitForMultipleObjects(len(events), events, False, min(WAIT_MILLISECONDS, int(delay * 1000)))
+            if state == WAIT_TIMEOUT:
                 return time.monotonic() >= self.deadline
             return True if state < len(events) else None
         finally:
@@ -451,7 +459,36 @@ class ChangeHint:
         for handle in self.handles:
             handle.cancel()
         # Cancellation wakes any waiter. Keep its event handles valid until it exits.
-        with self.waiting:
+        with self.waiting, self.listening:
             for handle in self.handles:
                 handle.close()
             self.handles.clear()
+
+
+def wait_for_activity(watches: Mapping[str, ChangeHint]) -> ListActivity | None:
+    """Wake a list on its first save. Leave the event batches for the normal readers."""
+    if not _kernel:
+        return None
+    with ExitStack() as held:
+        owners: dict[int, str] = {}
+        for key, watch in watches.items():
+            # A list can still be waiting when the user opens a diff. Never
+            # borrow the foreground wait slot or consume a change notification.
+            if not watch.listening.acquire(blocking=False):
+                continue
+            held.callback(watch.listening.release)
+            for handle in watch.handles:
+                if handle.event is not None:
+                    owners[handle.event] = key
+            if len(owners) >= MAX_WAIT_HANDLES:
+                break
+        if not owners:
+            return None
+        selected = list(owners)[:MAX_WAIT_HANDLES]
+        events = (wintypes.HANDLE * len(selected))(*selected)
+        index = _kernel.WaitForMultipleObjects(len(events), events, False, WAIT_MILLISECONDS)
+        if index == WAIT_TIMEOUT:
+            return ListActivity(changed=None)
+        if index >= len(events):
+            return None
+        return ListActivity(changed=owners[selected[index]])

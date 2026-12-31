@@ -175,7 +175,7 @@ class GraphTests(DashboardCase):
         expect(page.locator("#liveName")).to_have_text(self.repo.name)
         expect(page.locator("#diff")).to_be_visible()
         page.locator("#backHome").click()
-        expect(page.locator("#listTitle")).to_have_text("All worktrees")
+        expect(page.locator("#listTitle")).to_have_text("Repositories")
         page.locator("#menuButton").click()
         page.locator("#openGraph").click()
         expect(page.locator(".graphRepo")).to_have_count(2)
@@ -192,7 +192,7 @@ class GraphTests(DashboardCase):
         expect(page.locator("#liveName")).to_have_text(second.name)
         expect(page.locator("#diff")).to_be_visible()
 
-    def test_graph_from_all_worktrees_and_repository_picker(self) -> None:
+    def test_graph_from_repositories_and_repository_picker(self) -> None:
         # Arrange
         expect, sync_playwright, binary = self.browser_tools()
         second = self.home.parent / "other-project"
@@ -206,7 +206,7 @@ class GraphTests(DashboardCase):
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(server.origin + "/#" + server.token)
-                page.locator("#browseAll").click()
+                expect(page.locator(".repoCard")).to_have_count(2)
                 page.locator("#updateBtn").evaluate("e=>{e.hidden=false;e.classList.add('available')}")
                 self._check_picker_widths(page, expect)
                 self._select_other_repository_by_keyboard(page, expect, second)
@@ -215,7 +215,7 @@ class GraphTests(DashboardCase):
                 page.locator(".graphRow:not(.graphLive)").last.click()
                 expect(page.locator("#liveBranch")).to_contain_text("Base")
                 page.go_back()
-                expect(page.locator("#listTitle")).to_have_text("All worktrees")
+                expect(page.locator("#listTitle")).to_have_text("Repositories")
                 page.locator("#menuButton").click()
                 page.locator("#openGraph").click()
                 expect(page.locator("#graphPicker")).to_be_visible()

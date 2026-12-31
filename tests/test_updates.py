@@ -50,6 +50,38 @@ class UpdateTests(DashboardCase):
         self.assertEqual(build, (self.tip, "main"))
         self.assertIsNone(source_build(self.home))
 
+    def test_first_enabled_check_starts_on_the_first_session_tick(self) -> None:
+        # Arrange
+        sut = self.updates
+        with patch("app_updates.compare_build", return_value={"state": "current"}) as compare:
+
+            # Act
+            sut.tick()
+
+            # Assert
+            self.assertEqual(self.finished()["state"], "current")
+            compare.assert_called_once()
+            self.assertGreater(sut.next_check, 0)
+
+    def test_fetch_returns_when_git_exits_without_a_fixed_post_fetch_delay(self) -> None:
+        # Arrange
+        cancelled = threading.Event()
+        self.home.mkdir()
+        with patch("app_updates._local", side_effect=["", app_updates.PROJECT + ".git", self.tip]), \
+                patch("app_updates.subprocess.Popen") as popen, patch.object(cancelled, "wait") as delay:
+            process = popen.return_value.__enter__.return_value
+            process.poll.side_effect = [None, 0]
+            process.returncode = 0
+            sut = app_updates._fetch
+
+            # Act
+            result = sut(self.home, "main", cancelled)
+
+            # Assert
+            self.assertEqual(result, self.tip)
+            delay.assert_not_called()
+            process.wait.assert_called_once()
+
     def test_update_requires_a_newer_descendant(self) -> None:
         # Arrange
         event = threading.Event()
@@ -94,7 +126,25 @@ class UpdateTests(DashboardCase):
                 self.assertIn("https://github.com/lrivera27/PeekCub.git", args)
                 self.assertIn("+refs/heads/main:refs/peekcub/latest", args)
                 self.assertIn("--no-recurse-submodules", args)
+                self.assertIn("--filter=tree:0", args)
                 self.assertNotIn(str(self.repo), repr(args))
+
+    def test_update_wait_is_authenticated_read_only_and_does_not_start_a_check(self) -> None:
+        # Arrange
+        self.updates.enable(False)
+        with running(Dashboard(roots=[self.repo])) as app:
+            app.updates = self.updates
+            self.assertEqual(fetch(app, "updates/wait", token="invalid")[0], 403)
+            self.assertEqual(fetch(app, "updates/wait", "POST")[0], 404)
+            sut = fetch
+
+            # Act
+            result = sut(app, "updates/wait")
+
+            # Assert
+            self.assertEqual(result, (200, self.updates.status()))
+            self.assertIsNone(self.updates.worker)
+            self.assertIsNone(self.updates.cache)
 
     def test_automatic_cadence_disable_and_offline_recovery(self) -> None:
         # Arrange
@@ -198,6 +248,7 @@ class UpdateTests(DashboardCase):
             # Assert
             status = self.finished()
             download.assert_called_once()
+            self.assertEqual(download.call_args.kwargs["scope"], app_updates.FetchScope.IDENTIFY)
             self.assertEqual(status["state"], "unrecognized")
             self.assertIsNone(status["version"])
             self.assertFalse(self.updates.install(self.tip))

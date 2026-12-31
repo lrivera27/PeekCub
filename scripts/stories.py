@@ -641,19 +641,19 @@ class StoryReader:
         self.item = item
         self.source = ref
 
-    def _read(self, ref: SliceReference, known: str | None, scope: str, force: bool,
+    def _read(self, ref: SliceReference, memo: Payload, known: str | None, scope: str, force: bool,
               changes: set[str] | None, delta: set[str] | None) -> Payload:
-        self.summary = None
         # A quiet list watch vouched for these counts before we copied them.
-        if not changes and "numstat" in self.memo:
+        if not changes and "numstat" in memo:
             delta = set()
         try:
-            result: Payload = pinned(ref, self.memo, known) if ref["tip"] else scan(
-                ref, detail=True, memo=self.memo, known=known, scope=scope, changes=None if force else delta)
+            result: Payload = pinned(ref, memo, known) if ref["tip"] else scan(
+                ref, detail=True, memo=memo, known=known, scope=scope, changes=None if force else delta)
         except OSError as exc:
             raise ReviewError("The original checkout is unavailable. Restore the folder or remove this slice.") from exc
-        if result["state"] != "unavailable":
-            self.summary = {k: v for k, v in result.items() if k != "model"}
+        with self.lock:
+            if self.memo is memo and result["state"] != "unavailable":
+                self.summary = {k: v for k, v in result.items() if k != "model"}
         return result
 
     def view(self, item: str, known: str | None = None, force: bool = False, scope: str = "saved", *,
@@ -667,22 +667,31 @@ class StoryReader:
             require(not ref["tip"] or scope == "saved", "Pinned commits have no live index.")
             if item != self.item or ref != self.source:
                 self._select(item, ref)
+            elif self.summary is None:
+                # A failed or still-running read cannot lend hints to its successor.
+                self.memo = {}
             cached = self.summary
             changes: set[str] | None = set()
             if self.watch:
                 active = known if partial and not force else None
                 changes = self.notifications.submit(self.checks.poll, self.watch, ref, cached, active, scope).result()
-            if (not force and changes == set() and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
-                    and (known == cached["version"] or cached["state"] == "clean") and count_current(self.memo)):
-                result = cached
-            else:
-                delta = changes if partial and cached and cached["version"] == known else None
-                result = self._read(ref, known, scope, force, changes, delta)
-            unavailable = result["state"] == "unavailable"
-            if reviewed and (unavailable or scope == "saved" and (result["skipped"] or reviewed != result["version"])):
-                self.store.clear_stale_review(item, reviewed)
-                reviewed = None
-            return dict(result, reviewed=bool(reviewed))
+            memo = self.memo
+            reusable = (not force and changes == set() and cached and cached["scope"] == ("commit" if ref["tip"] else scope)
+                        and (known == cached["version"] or cached["state"] == "clean") and count_current(memo))
+            if not reusable:
+                self.summary = None
+
+        # Git never holds the selection lock. Only the latest reader may publish hints.
+        if reusable and cached:
+            result = cached
+        else:
+            delta = changes if partial and cached and cached["version"] == known else None
+            result = self._read(ref, memo, known, scope, force, changes, delta)
+        unavailable = result["state"] == "unavailable"
+        if reviewed and (unavailable or scope == "saved" and (result["skipped"] or reviewed != result["version"])):
+            self.store.clear_stale_review(item, reviewed)
+            reviewed = None
+        return dict(result, reviewed=bool(reviewed))
 
 
 class StorySummaries:

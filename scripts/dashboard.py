@@ -24,8 +24,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
 from stories import StoryStore, StoryReader, StorySummaries, require_review, saved_checkout
-from local_watch import ChangeHint, count_current
-from worktrees import Record, WorktreeRow, Worktrees
+from local_watch import ChangeHint, ListActivity, count_current, wait_for_activity
+from worktrees import Record, RepositoryRow, WorktreeRow, Worktrees
 from local_git import ReviewError
 from contracts import Failure
 from review.files_orchestrator import FilesOrchestrator
@@ -46,7 +46,7 @@ Address: TypeAlias = tuple[str, int]
 
 @dataclass(frozen=True, slots=True)
 class Summary:
-    row: Payload
+    row: WorktreeRow
     valid: bool
 
 
@@ -100,9 +100,13 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.lanes = [threading.Lock() for _ in range(256)]
         self.clients = threading.BoundedSemaphore(12)
         self.readers = threading.BoundedSemaphore(self.reader_limit)
+        # A foreground read and its successor can run while counts fill the background pool.
+        self.foreground = threading.BoundedSemaphore(2)
         self.waiters = threading.BoundedSemaphore(3)
+        self.background_waiters = threading.BoundedSemaphore(2)
         self.cache: Counts = {}
         self.hints: dict[str, Payload] = {}
+        self.in_flight: dict[str, Payload] = {}
         self.watches: dict[str, ChangeHint] = {}
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
@@ -115,9 +119,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
                                               self.live_story_count)
         self.story_reader = StoryReader(self.stories, self.notifications, self.checks, self.story_summaries.open_hints)
         self.resolve_target = ResolveTargetUseCase(self.trees, self.stories)
-        files_orchestrator = FilesOrchestrator(self.resolve_target, OpenFilesUseCase(self.file_browser, self.readers))
+        files_orchestrator = FilesOrchestrator(self.resolve_target, OpenFilesUseCase(self.file_browser, self.foreground))
         self.reviews = ReviewProcessor(files_orchestrator, ReadStoryUseCase(
-            self.story_reader, self.story_summaries, self.readers))
+            self.story_reader, self.story_summaries, self.readers, self.foreground))
         self.pin_reader = threading.Lock()
         self.pin_preview: PinPreview | None = None
         self.stopping = threading.Event()
@@ -147,14 +151,21 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self.watches[key] = self.notifications.submit(ChangeHint, record).result()
         return self.watches[key]
 
-    def _summary(self, row: WorktreeRow) -> Summary:
+    def _summary(self, row: WorktreeRow, *, start_watch: bool = True) -> Summary:
         # Never block discovery on a diff still being calculated.
-        stale = {**row, "stale": True}
+        stale = row.copy()
+        stale["stale"] = True
         key = row["id"]
+        # A scoped list can be opened immediately. Only start the potentially
+        # expensive directory watch when its first count or diff is requested.
+        if not start_watch and key not in self.watches:
+            return Summary(stale, True)
         lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
-            return Summary(stale, False)
+            return Summary(stale, not start_watch)
         try:
+            if key in self.in_flight:
+                return Summary(stale, True)
             record = self.trees.get(key)
             if not record:
                 return Summary(stale, False)
@@ -165,7 +176,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 row["oid"] != cached["head"] or row["binding"] != cached.get("binding"))
             if (changes == set() and cached and not moved and cached["state"] in ("clean", "changed")
                     and cached.get("scope", "saved") == "saved" and count_current(self.hints.get(key))):
-                return Summary({**row, "summary": cached}, True)
+                current = row.copy()
+                current["summary"] = cached
+                return Summary(current, True)
 
             self.cache.pop(key, None)
             # Only Git metadata can invalidate the branch or tip.
@@ -175,27 +188,52 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             lane.release()
 
-    def _recent(self) -> list[Payload] | None:
-        recent = self.trees.recent()
+    def _recent(self, group: str | None) -> list[WorktreeRow] | None:
+        recent = self.trees.recent(group)
         if not recent:
             return None
-        rows: list[Payload] = []
+        rows: list[WorktreeRow] = []
         for row in recent:
-            summary = self._summary(row)
+            # A move can keep the same administrative folder. Until the
+            # first count installs a watch, verify the reciprocal pointers.
+            if group is not None and row["id"] not in self.watches:
+                try:
+                    self.trees.checkout(row["id"])
+                except (OSError, ValueError, ReviewError):
+                    return None
+            summary = self._summary(row, start_watch=group is None)
             if not summary.valid:
                 return None
             rows.append(summary.row)
         return rows
 
-    def list_trees(self, compact: bool = False, force: bool = False) -> list[Payload] | list[WorktreeRow]:
+    def repositories(self) -> list[RepositoryRow]:
+        projects = self.trees.repositories()
+        self._close_removed()
+        return projects
+
+    def list_trees(self, compact: bool = False, force: bool = False,
+                   group: str | None = None) -> list[WorktreeRow]:
         # Inventory and counts have different lifetimes.
-        recent = self._recent() if compact and not force else None
+        recent = self._recent(group) if compact and not force else None
         if recent is not None:
             return recent
-        items = self.trees.public()
-        existing = {item["id"] for item in items}
-        for identity in set(self.watches) - existing:
-            with self.worktree_lock(identity):
+        items = self.trees.public() if group is None else self.trees.in_project(group)
+        self._close_removed()
+        if compact:
+            return [self._summary(row, start_watch=group is None).row for row in items]
+        return items
+
+    def _close_removed(self) -> None:
+        for identity in list(self.watches):
+            if self.trees.get(identity) is not None:
+                continue
+            # A departing checkout may still have a reader. Retry cleanup on
+            # the next discovery instead of delaying newly arrived worktrees.
+            lane = self.worktree_lock(identity)
+            if not lane.acquire(blocking=False):
+                continue
+            try:
                 if self.trees.get(identity) is not None:
                     continue
                 watch = self.watches.pop(identity, None)
@@ -203,20 +241,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     watch.close()
                 self.cache.pop(identity, None)
                 self.hints.pop(identity, None)
-        if compact:
-            return [self._summary(row).row for row in items]
-        return items
+                self.in_flight.pop(identity, None)
+            finally:
+                lane.release()
 
     def selected_checkout(self, identity: object) -> Checkout:
         if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{32}", identity):
             raise ReviewError("Choose a worktree from the list.")
-        record = self.trees.get(identity)
-        if not record:
-            raise ReviewError("That worktree is no longer available. Refresh the list.")
-        checkout = Checkout.locate(Path(record["root"]))
-        if checkout.identity() != record["identity"] or str(checkout.store) != record["store"]:
-            raise ReviewError("Worktree replaced. Refresh the list.")
-        return checkout
+        return self.trees.checkout(identity)
 
     def story_hints(self, ref: Record, *, opening: bool = False, force: bool = False) -> Payload:
         """Share checked config and inventory hints, including counts for an open.
@@ -229,7 +261,9 @@ class Dashboard(ThreadingMixIn, TCPServer):
         if force:
             # User ignore settings can change outside the watched checkout.
             # An earlier worktree count must not undo this manual refresh.
-            self.cache.pop(key, None)
+            with self.worktree_lock(key):
+                self.cache.pop(key, None)
+                self.in_flight.pop(key, None)
             return {}
         lane = self.worktree_lock(key)
         if ref["tip"] or not lane.acquire(blocking=False):
@@ -380,7 +414,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self._verify_review(key, value)
 
         if action == "edit-slice":
-            with self.readers:
+            with self.foreground:
                 changed = self.stories.edit(action, key, value, known=known)
         else:
             changed = self.stories.edit(action, key, value, known=known)
@@ -391,14 +425,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
     def _verify_review(self, key: object, version: object) -> None:
         if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{16}", key):
             raise ReviewError("Choose an existing slice.")
-        with self.readers:
+        with self.foreground:
             current = self.story_reader.view(key, version, force=True)
         require_review(current, version)
 
     def _add_story(self, data: Payload) -> Payload:
         if data.keys() - {"action", "tree", "story", "title", "name", "commit", "base", "displayed"}:
             raise ReviewError("Choose a known worktree.")
-        with self.readers:
+        with self.foreground:
             result = self.stories.add(self.selected_checkout(data.get("tree")),
                                       title=data.get("title"), story=data.get("story"),
                                       name=data.get("name"), commit=data.get("commit"), base=data.get("base"),
@@ -411,7 +445,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
 
     def page(self, collection: str, key: str, scope: str, page: tuple[str, int]) -> Payload | None:
         # Resolve a version in a fresh comparison, never a client-provided path or revision.
-        with self.readers:
+        with self.foreground:
             target = Target(collection, key)
             # Require the same registration used by the foreground file browser.
             resolved = self.resolve_target.Execute(target)
@@ -455,6 +489,49 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 self.stopping.set()
         self.stopping.set()
 
+    def wait_for_project(self, group: str) -> ListActivity | None:
+        keys = self.trees.registered_ids(group)
+        watches = {key: watch for key in keys
+                   if key not in self.in_flight and (watch := self.watches.get(key)) is not None}
+        return self._wait_for_list(watches)
+
+    def wait_for_stories(self, items: object) -> ListActivity | None:
+        targets = self.stories.selected(items)
+        watches: dict[str, ChangeHint] = {}
+        with self.story_summaries.lock:
+            for key, ref in targets.items():
+                if ref["tip"]:
+                    continue
+                entry = self.story_summaries.recent.get(key)
+                # A live slice at HEAD may be sharing a worktree count.
+                same = entry and entry[1] and entry[1][0] == ref
+                watch = entry[0] if entry and same else self.watches.get(self.trees.story_key(ref))
+                if watch:
+                    watches[key] = watch
+        return self._wait_for_list(watches)
+
+    def _wait_for_list(self, watches: dict[str, ChangeHint]) -> ListActivity | None:
+        if not watches or not self.background_waiters.acquire(blocking=False):
+            return None
+        try:
+            return wait_for_activity(watches)
+        finally:
+            self.background_waiters.release()
+
+    def wait_for_file(self, target: Target, version: str) -> bool | None:
+        # Only the registered checkout and last successful file read own this watch.
+        resolved = self.resolve_target.Execute(target)
+        if isinstance(resolved, Failure):
+            return None
+        if resolved.value is None:
+            return None
+        with self.file_browser.lock:
+            last = self.file_browser.last
+            if self.file_browser.record != resolved.value or not last or last[2] != version:
+                return None
+            watch = self.file_browser.watch
+        return self._wait_for_watch(watch)
+
     def wait_for_change(self, collection: str, key: str, version: str) -> bool | None:
         # Hold neither a Git reader nor a worktree lock while the browser
         # waits. A timeout or a tab change must not delay another selection.
@@ -469,7 +546,10 @@ class Dashboard(ThreadingMixIn, TCPServer):
             return None
         if not cached or cached.get("version") != version:
             return True
-        if not self.waiters.acquire(blocking=False):
+        return self._wait_for_watch(watch)
+
+    def _wait_for_watch(self, watch: ChangeHint | None) -> bool | None:
+        if not watch or not self.waiters.acquire(blocking=False):
             return None
         try:
             return watch.wait()
@@ -490,26 +570,41 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 changes = None
             if not force and changes == set() and cached and self._matches(cached, detail, known, scope):
                 return cached
-            if identity not in self.hints:
-                self.hints[identity] = self.trees.config(identity)
-            with self.readers:
-                if self.stopping.is_set():
+            # Give this scan exclusive use of the old hints. A newer request
+            # starts independently and owns publication even if it finishes first.
+            memo = self.hints.pop(identity, None)
+            if memo is None:
+                memo = self.trees.config(identity)
+            self.in_flight[identity] = memo
+            self.cache.pop(identity, None)
+
+        incremental = not force and cached and (changes == set() or partial and cached.get("version") == known)
+        result: Payload | None = None
+        try:
+            with self.foreground if detail else self.readers:
+                if self.stopping.is_set() or self.trees.get(identity) != record:
                     return None
-                try:
-                    # An idle hint can reuse list counts. Sending a subset
-                    # also requires an opted-in client with the exact snapshot.
-                    incremental = (not force and cached and
-                                   (changes == set() or partial and cached.get("version") == known))
-                    result = scan(record, detail=detail, memo=self.hints[identity], known=known, scope=scope,
-                                  changes=changes if incremental else None)
-                except ReviewError as exc:
-                    result = dict(state="unavailable", reason=str(exc))
-                except (OSError, ValueError, TypeError, KeyError, IndexError):
-                    result = dict(state="unavailable", reason="Checkout or revision unavailable.")
-            if self.trees.get(identity) != record:
-                return None
-            self.cache[identity] = {k:v for k,v in result.items() if k != "model"}
-            return result
+                result = scan(record, detail=detail, memo=memo, known=known, scope=scope,
+                              changes=changes if incremental else None)
+        except ReviewError as exc:
+            result = dict(state="unavailable", reason=str(exc))
+        except (OSError, ValueError, TypeError, KeyError, IndexError):
+            result = dict(state="unavailable", reason="Checkout or revision unavailable.")
+        finally:
+            self._finish_read(identity, memo, result)
+        if self.trees.get(identity) != record:
+            return None
+        return result
+
+    def _finish_read(self, identity: str, memo: Payload, result: Payload | None) -> None:
+        with self.worktree_lock(identity):
+            if self.in_flight.get(identity) is not memo:
+                return
+            del self.in_flight[identity]
+            if result is None or self.trees.get(identity) is None:
+                return
+            self.hints[identity] = memo
+            self.cache[identity] = {key: value for key, value in result.items() if key != "model"}
 
     @staticmethod
     def _matches(cached: Payload, detail: bool, known: str | None, scope: str) -> bool:
@@ -607,6 +702,8 @@ class Request(BaseHTTPRequestHandler):
         return self.reply(200, True)
 
     def _updates(self, updates: AppUpdates) -> None:
+        if self.path == "/api/updates/wait" and self.command == "GET":
+            return self._wait_for_update(updates)
         if self.path == "/api/updates" and self.command == "POST":
             updates.tick(manual=True)
         if self.path == "/api/updates":
@@ -625,6 +722,15 @@ class Request(BaseHTTPRequestHandler):
             return self.reply(409)
         self.server.preferences.update("updates", value)
         return self.reply(200, updates.status())
+
+    def _wait_for_update(self, updates: AppUpdates) -> None:
+        if not self.server.background_waiters.acquire(blocking=False):
+            return self.reply(200, updates.status())
+        try:
+            result = updates.wait_for_result()
+        finally:
+            self.server.background_waiters.release()
+        return self.reply(200, result)
 
     def _open(self, choose_checkout: Callable[[], Path | None]) -> None:
         server = self.server

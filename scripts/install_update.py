@@ -14,8 +14,9 @@ import time
 from zipfile import BadZipFile, ZipFile
 import zlib
 
-from app_updates import InstallError, WINDOW, _command, _environment, _fetch, _local, source_build
-from updates.archive import package
+from app_updates import (FetchScope, IDENTIFY_REVISIONS, InstallError, WINDOW, _command, _environment,
+                         _fetch, _local, source_build)
+from updates.archive import matching_inputs, package
 from contracts import Failure
 from local_git import ReviewError, link, local_directory
 
@@ -28,17 +29,21 @@ def _require(condition: object, reason: str) -> None:
         raise InstallError(reason)
 
 
-def _fetch_release(directory: Path, current: str, latest: str, cancelled: Event) -> None:
-    """Use a new private object store. Check both the clicked ID and its ancestry again."""
+def _fetch_release(directory: Path, current: str, latest: str, cancelled: Event, history: Path | None) -> None:
+    """Check the clicked ID against a fresh fetch and recheck its ancestry."""
     try:
-        tip = _fetch(directory, "main", cancelled, full=True)
+        # Portable installs already have the commit graph from this session's
+        # check. Only the files at the announced tip are needed for packaging.
+        scope = FetchScope.SNAPSHOT if history is not None else FetchScope.COMPLETE
+        tip = _fetch(directory, "main", cancelled, scope=scope)
         _require(tip == latest, "A newer version appeared. Check again to review it before updating.")
-        _local(directory, "merge-base", "--is-ancestor", current, latest)
+        _require(not cancelled.is_set(), "Update cancelled.")
+        _local(history or directory, "merge-base", "--is-ancestor", current, latest)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError("Couldn’t verify the update from GitHub. Check your connection and try again.") from exc
 
 
-def _candidate(directory: Path, latest: str, path: Path | BytesIO) -> None:
+def _candidate(directory: Path, latest: str, path: Path | BytesIO, *, installed: dict[str, bytes] | None = None) -> None:
     """Build from commit data with the running app's packer. No checkout or downloaded build scripts."""
     source = directory / "snapshot.zip"
     try:
@@ -58,6 +63,10 @@ def _candidate(directory: Path, latest: str, path: Path | BytesIO) -> None:
                     raise ValueError("Expected a regular Git file")
                 return archive.read(obj)
 
+            # An input mismatch can only rule out a revision. A possible
+            # match still needs the full packer and archive comparison.
+            if installed is not None:
+                _require(matching_inputs(read, installed), "Different portable build.")
             package(path, read, (latest, "main"))
         with ZipFile(path) as app:
             _require(app.testzip() is None and b'id="diffPanes"' in app.read("viewer.html"),
@@ -178,13 +187,13 @@ class UpdateTarget:
 
             # Work newest first so a build identical to the tip is already current.
             deadline = time.monotonic() + 5
-            history = _local(directory, "rev-list", "--first-parent", "--max-count=32", latest)
+            history = _local(directory, "rev-list", "--first-parent", f"--max-count={IDENTIFY_REVISIONS}", latest)
             for revision in history.splitlines():
                 if cancelled.is_set() or time.monotonic() >= deadline:
                     break
                 candidate = BytesIO()
                 try:
-                    _candidate(directory, revision, candidate)
+                    _candidate(directory, revision, candidate, installed=files)
                 except InstallError:
                     continue  # Older commits can predate the current package format.
                 with ZipFile(candidate) as expected:
@@ -200,7 +209,7 @@ class UpdateTarget:
             pass
         return None
 
-    def apply(self, current: str, latest: str, cancelled: Event) -> str | None:
+    def apply(self, current: str, latest: str, cancelled: Event, *, history: Path | None = None) -> str | None:
         from updates.install_orchestrator import InstallRequest, InstallUpdateOrchestrator
         from updates.prepare_release import PrepareReleaseUseCase, ReleaseRequest
         from updates.publish import AdvanceCheckoutUseCase, ReplacePortableUseCase
@@ -214,7 +223,8 @@ class UpdateTarget:
             local_directory(self.entry.parent)
             self._validate(current)
             with tempfile.TemporaryDirectory(prefix="peekcub-release-", ignore_cleanup_errors=True) as tmp:
-                release = ReleaseRequest(Path(tmp), current, latest, cancelled)
+                archive_history = history if self.kind == "archive" else None
+                release = ReleaseRequest(Path(tmp), current, latest, cancelled, archive_history)
                 request = InstallRequest(release, self.entry, self.identity, self.restart)
                 # Recheck ancestry and package integrity before touching the selected installation
                 outcome = install_update_orchestrator.Orchestrate(request)

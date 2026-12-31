@@ -501,14 +501,14 @@ class Portable(DashboardCase):
 
                 # Assert
                 self.assertEqual(picked["group"], next(r["group"] for r in rows if r["location"] == str(other)))
-                self.assertEqual(fetch(server, "preferences/landing/all", "POST")[0], 200)
+                self.assertEqual(fetch(server, "preferences/landing/repos", "POST")[0], 200)
                 self.assertEqual(fetch(server, "preferences/landing/invalid", "POST")[0], 400)
                 self.assertEqual(fetch(server, "preferences/startup/stories", "POST")[0], 200)
                 self.assertEqual(fetch(server, "preferences/startup/invalid", "POST")[0], 400)
                 self.assertEqual(fetch(server, "preferences/sort/commit", "POST")[0], 200)
             with Dashboard(0, preferences=preferences) as reopened:
                 self.assertEqual(reopened.preferences.values, {
-                    "landing": "all", "startup": "stories", "sort": "commit", "hideClean": True})
+                    "landing": "repos", "startup": "stories", "sort": "commit", "hideClean": False})
             self.assertNotIn(str(other), preferences.read_text(encoding="utf-8"))
 
     def test_browser_repository_drilldown_and_history(self) -> None:
@@ -530,7 +530,7 @@ class Portable(DashboardCase):
                     expect(cards).to_have_count(2)
                     expect(page.locator("#listTitle")).to_have_text("Repositories")
                     expect(page.locator("#cleanFilter")).to_be_hidden()
-                    expect(cards.filter(has_text="second-location").locator(".repoStatus")).to_have_text("Clean")
+                    expect(page.locator(".watchRow")).to_have_count(0)
                     search = page.locator("#searchReviews")
                     search.fill("second-location")
                     expect(cards).to_have_count(1)
@@ -542,6 +542,8 @@ class Portable(DashboardCase):
                     # Assert
                     expect(page.locator("#projectPath")).to_have_text(str(other))
                     expect(search).to_have_value("")
+                    expect(page.locator(".watchIssue")).to_have_text("Clean")
+                    page.locator("#hideClean").check()
                     expect(page.locator("#emptyReason")).to_have_text("All worktrees are clean.")
                     (other / "math.py").write_text("edit in the second repository\n", encoding="utf-8")
                     changes = page.locator(".watchRow:visible")
@@ -559,13 +561,15 @@ class Portable(DashboardCase):
                     expect(cards).to_be_focused()
                     search.fill("")
                     expect(cards).to_have_count(2)
-                    page.locator("#browseAll").click()
-                    expect(changes).to_have_count(2)
+                    cards.filter(has_text=str(self.repo)).click()
+                    expect(changes).to_have_count(1)
+                    expect(changes.locator(".watchHint")).to_have_text(str(self.repo))
                     page.locator("#openRepo").click()
                     expect(page.locator("#projectPath")).to_have_text(str(other))
                     expect(changes).to_have_count(1)
                     page.go_back()
-                    expect(changes).to_have_count(2)
+                    expect(changes).to_have_count(1)
+                    expect(changes.locator(".watchHint")).to_have_text(str(self.repo))
                     page.go_forward()
                     expect(changes).to_have_count(1)
                     expect(page.locator("#projectPath")).to_have_text(str(other))

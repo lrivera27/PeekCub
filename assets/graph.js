@@ -119,7 +119,7 @@ function graphDivider(scroll){
   return {collapse};
 }
 
-function gitGraph({request,open}){
+function gitGraph({request,projectTrees,open}){
   const panel=$('graph'),list=$('graphRows'),branch=$('graphBranch'),search=$('graphSearch');
   const baseButton=$('graphBase'),more=$('graphMore'),status=$('graphStatus'),scroll=$('graphScroll');
   const divider=graphDivider(scroll);
@@ -228,9 +228,8 @@ function gitGraph({request,open}){
     const previous=restore?.previous;
     try{
       if(!older&&(refresh||!worktrees)){
-        const all=await request('worktrees','GET','',refresh);
+        const members=await projectTrees(repo.id,true);
         if(visit!==generation)return;
-        const members=all.filter(item=>item.group===repo.id);
         tree=(members.find(item=>item.primary)||members[0])?.id;
         if(!tree)throw Error('Repository unavailable');
         worktrees=new Map();
@@ -326,7 +325,7 @@ function gitGraph({request,open}){
   }
   function start(project,push=true){
     const restore=!push&&lastVisit?.group===project.id?lastVisit:null;
-    repo=project;tree=repo.members[0].id;
+    repo=project;tree=repo.members[0]?.id;
     if(!restore){
       comparisons.clear();
       unfiltered.clear();

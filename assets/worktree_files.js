@@ -1,14 +1,28 @@
 'use strict';
 // Keep only the active file in the reader. A new selection supersedes any
 // pending read, even if the user has already switched back to that file.
-function worktreeFiles(row,{request,current,home,state,message}){
+function worktreeFiles(row,{request,cancelReads,current,home,state,message}){
   const url=(row.slice?'stories/':'worktrees/')+row.id+'/files';
   let inventory='',content='',file=null,page=0,generation=0;
   let reading=false,refreshAgain=false,warning='';
+  let watching=null;
 
+  async function watch(){
+    if(watching!==null||document.hidden||!current()||!inventory||file&&!content)return;
+    const known=inventory+(content?'.'+content:'');
+    watching=generation;
+    try{
+      const signal=await request(url+'/wait','GET',known);
+      if(signal===null)return;
+    }catch{
+      return; // Periodic refresh resumes when notifications are unavailable.
+    }finally{watching=null}
+    if(!document.hidden&&current()&&!reading)refresh();
+  }
   function select(id,number){
     file=id;page=number;content='';
     generation++;
+    cancelReads();
     refresh();
   }
   function clear(){
@@ -17,7 +31,7 @@ function worktreeFiles(row,{request,current,home,state,message}){
     file=null;page=0;content='';
   }
   async function refresh(force=false){
-    if(!current())return;
+    if(!current()||watching===generation&&!force)return;
     if(reading){
       if(force)refreshAgain=true;
       return;
@@ -72,7 +86,7 @@ function worktreeFiles(row,{request,current,home,state,message}){
         const again=refreshAgain;
         refreshAgain=false;
         refresh(again);
-      }
+      }else watch();
     }
   }
   return {refresh};

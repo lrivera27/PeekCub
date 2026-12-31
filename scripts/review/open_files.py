@@ -38,7 +38,7 @@ class FileBrowser:
         if self.watch:
             self.watch.close()
         self.watch = self.record = self.last = None
-        self.memo.clear()
+        self.memo = {}
 
     def changes(self, record: Record) -> set[str] | None:
         if self.record != record or self.watch is None:
@@ -58,33 +58,40 @@ class OpenFilesUseCase:
         if request.record.get("tip"):
             return Failure("Choose a live slice to browse saved files.")
 
-        # Hold the foreground lane through both identity checks and the read.
+        # Bound foreground work while allowing a new selection to overtake a slow read.
         try:
-            with self.browser.lock, self.readers:
+            with self.readers:
                 return Success(self._read(request.record, request.selection))
         except ReviewError as error:
             return Failure.from_error(error)
 
     def _read(self, record: Record, selection: FileSelection) -> dict[str, object]:
-        checkout = saved_checkout(record)
-        changes = self.browser.changes(record)
-        # A quiet watch only vouches for the previous file and page.
-        previous = selection.file_id, selection.page, selection.known
-        if not selection.force and changes == set() and self.browser.last == previous:
-            return dict(unchanged=True)
+        with self.browser.lock:
+            checkout = saved_checkout(record)
+            changes = self.browser.changes(record)
+            # A quiet watch only vouches for the previous file and page.
+            previous = selection.file_id, selection.page, selection.known
+            if not selection.force and changes == set() and self.browser.last == previous:
+                return dict(unchanged=True)
 
-        self.browser.last = None
+            # An unfinished read owns its inventory. A successor starts fresh.
+            if self.browser.last is None:
+                self.browser.memo = {}
+            memo = self.browser.memo
+            self.browser.last = None
+
         inventory, _, content = selection.known.partition(".")
         result = browse(checkout, selection.file_id, selection.page, branch=record.get("branch"),
-                        known=inventory, memo=self.browser.memo, changes=None if selection.force else changes)
+                        known=inventory, memo=memo, changes=None if selection.force else changes)
         saved_checkout(record)
         source = result["source"]
         version = result["version"]
         if source:
             version += "." + source["version"]
         # A file lock can be released without a filesystem notification.
-        if source or not selection.file_id:
-            self.browser.last = selection.file_id, selection.page, version
+        with self.browser.lock:
+            if self.browser.memo is memo and (source or not selection.file_id):
+                self.browser.last = selection.file_id, selection.page, version
         if source and source["version"] == content:
             return {key: value for key, value in result.items() if key != "source"}
         return result

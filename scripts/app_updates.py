@@ -1,4 +1,5 @@
 """Check for PeekCub revisions and serialize explicit installs independently of review Git."""
+from enum import Enum
 import os
 from pathlib import Path
 import re
@@ -16,8 +17,18 @@ Build: TypeAlias = tuple[str, str] | None
 
 PROJECT: Final = "https://github.com/lrivera27/PeekCub"
 INTERVAL: Final = 10 * 60
-FIRST_CHECK: Final = 10
+IDENTIFY_REVISIONS: Final = 32
+FETCH_TIMEOUT_SECONDS: Final = 20
+CANCEL_POLL_SECONDS: Final = 0.2
+STATUS_WAIT_SECONDS: Final = 2
 WINDOW: Final = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class FetchScope(Enum):
+    HISTORY = ("--filter=tree:0",)
+    SNAPSHOT = ("--depth=1",)
+    IDENTIFY = (f"--depth={IDENTIFY_REVISIONS}",)
+    COMPLETE = ()
 
 
 def _command(*args: str) -> list[str]:
@@ -69,27 +80,36 @@ def installed_build() -> Build:
     return source_build(Path(__file__).resolve().parent.parent)
 
 
-def _fetch(directory: Path, branch: str, cancelled: threading.Event, *, full: bool = False) -> str:
-    # A disposable bare repository shares no refs, objects or config with a
-    # checkout. Only an explicit install needs more than the commit graph.
+def _fetch(directory: Path, branch: str, cancelled: threading.Event,
+           *, scope: FetchScope = FetchScope.HISTORY) -> str:
+    # A disposable bare repository shares no refs, objects or config with a checkout.
+    if cancelled.is_set():
+        raise InterruptedError()
     if not (directory / "HEAD").exists():
         _local(directory, "init", "--bare", "--quiet", "--template=")
     if cancelled.is_set():
         raise InterruptedError()
     if branch != "main" or _local(directory, "ls-remote", "--get-url", PROJECT + ".git") != PROJECT + ".git":
         raise OSError("The official update URL is unavailable")
-    options = [] if full else ["--filter=tree:0"]
+    if cancelled.is_set():
+        raise InterruptedError()
     command = _command("-c", "http.sslVerify=true", "-c", "fetch.fsckObjects=true",
                        "fetch", "--quiet", "--no-write-fetch-head", "--no-auto-gc",
-                       "--no-recurse-submodules", "--no-tags", *options,
+                       "--no-recurse-submodules", "--no-tags", *scope.value,
                        PROJECT + ".git", "+refs/heads/main:refs/peekcub/latest")
     with subprocess.Popen(command, cwd=directory, env=_environment(network=True), creationflags=WINDOW,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + FETCH_TIMEOUT_SECONDS
         while proc.poll() is None:
-            if cancelled.wait(0.2) or time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if cancelled.is_set() or remaining <= 0:
                 proc.kill()
                 raise TimeoutError()
+            # Return as soon as Git exits while still checking for cancellation.
+            try:
+                proc.wait(timeout=min(CANCEL_POLL_SECONDS, remaining))
+            except subprocess.TimeoutExpired:
+                continue
         if proc.returncode:
             raise OSError("Unable to check PeekCub")
     return _local(directory, "rev-parse", "--verify", "refs/peekcub/latest")
@@ -126,7 +146,7 @@ class AppUpdates:
         # when the user explicitly asks to identify it.
         self.manual_only = build is None
         self.enabled = enabled and not self.manual_only
-        self.next_check = time.monotonic() + FIRST_CHECK
+        self.next_check = 0.0
         self.result: dict[str, object] = {"state": "idle"}
         self.lock = threading.Lock()
         self.cancelled = threading.Event()
@@ -147,6 +167,14 @@ class AppUpdates:
                         target=self.target.kind if self.target else None,
                         canRestart=bool(self.target and self.target.restart), installing=self.installing,
                         installError=self.failure)
+
+    def wait_for_result(self) -> dict[str, object]:
+        # Never hold the lock the worker needs to publish its result.
+        with self.lock:
+            worker = self.worker
+        if worker is not None:
+            worker.join(STATUS_WAIT_SECONDS)
+        return self.status()
 
     def enable(self, enabled: bool) -> bool:
         with self.lock:
@@ -189,7 +217,8 @@ class AppUpdates:
         try:
             if not self.target or not self.revision:
                 raise InstallError("Check for updates again.")
-            reopen = self.target.apply(self.revision, revision, self.cancelled)
+            history = Path(self.cache.name) if self.cache is not None else None
+            reopen = self.target.apply(self.revision, revision, self.cancelled, history=history)
         except InstallError as exc:
             failure = str(exc)
         except Exception:
@@ -215,7 +244,7 @@ class AppUpdates:
             if revision:
                 result = compare_build(directory, revision, self.branch, self.cancelled)
             elif self.target is not None:
-                latest = _fetch(directory, self.branch, self.cancelled, full=True)
+                latest = _fetch(directory, self.branch, self.cancelled, scope=FetchScope.IDENTIFY)
                 revision = self.target.identify(directory, latest, self.cancelled)
                 result = compare_revision(directory, revision, latest) if revision else {"state": "unrecognized"}
         except InstallError:

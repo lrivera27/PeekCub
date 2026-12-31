@@ -14,7 +14,7 @@ from unittest.mock import patch
 from test_dashboard import DashboardCase
 from test_portable import fetch, running
 from test_stories import post
-from worktrees import WorktreeRow
+from worktrees import RepositoryRow, WorktreeRow
 from stories import Payload, SliceReference, Targets, reference, saved_checkout
 from dashboard import Dashboard
 import diff_data
@@ -433,6 +433,37 @@ class StoryLoadTests(DashboardCase):
             with self.app.worktree_lock(tree):
                 self.assertEqual(self.app.story_index()["counts"], {})
 
+    def test_a_slow_open_cannot_block_or_replace_the_next_slice(self) -> None:
+        # Arrange
+        first = self.add()
+        second = self.add(base="HEAD^")
+        entered, release = Event(), Event()
+        saved = self.stories.get(first)
+        assert saved is not None
+        delayed = self._delay_scan(saved[0]["baseline"], entered, release)
+        reader = self.app.story_reader
+        with patch("stories.scan", delayed), ThreadPoolExecutor(2) as workers:
+            slow = workers.submit(reader.view, first)
+            self.assertTrue(entered.wait(5))
+            sut = reader.view
+
+            # Act
+            fast = workers.submit(sut, second)
+
+            # Assert
+            try:
+                current = fast.result(timeout=5)
+                assert current is not None
+                self.assertEqual(current["count"], 3)
+            finally:
+                release.set()
+            old = slow.result(timeout=5)
+            assert old is not None and reader.summary is not None
+            self.assertEqual(old["state"], "clean")
+            self.assertEqual(reader.item, second)
+            self.assertEqual(reader.summary["version"], current["version"])
+            self.assertNotIn("model", reader.summary)
+
     def test_unrelated_slices_can_finish_while_one_scan_is_busy(self) -> None:
         # Arrange
         first = self.add()
@@ -722,14 +753,14 @@ class StoryLoadTests(DashboardCase):
         pin = self.add(commit="HEAD")
         self.app.preferences.values["landing"] = "stories"
         entered, release = Event(), Event()
-        discover = self.app.trees.public
+        discover = self.app.trees.repositories
 
-        def delayed() -> list[WorktreeRow]:
+        def delayed() -> list[RepositoryRow]:
             entered.set()
             release.wait(15)
             return discover()
 
-        with running(self.app) as app, sync_playwright() as pw, patch.object(app.trees, "public", delayed):
+        with running(self.app) as app, sync_playwright() as pw, patch.object(app.trees, "repositories", delayed):
             browser = pw.chromium.launch(executable_path=binary)
             page = browser.new_page(viewport=dict(width=1280, height=800))
             with closing(browser), ExitStack() as cleanup:

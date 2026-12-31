@@ -22,13 +22,15 @@ class ReadStoryUseCase:
     reader: StoryReader
     summaries: StorySummaries
     readers: BoundedSemaphore
+    foreground: BoundedSemaphore
 
     def Execute(self, request: StoryView) -> Result[dict[str, object] | None]:
         # The foreground reader has its own lane, while visible rows share a pool.
         try:
             if request.detail:
-                return Success(self.reader.view(request.key, request.known, request.force, request.scope,
-                                                partial=request.partial))
+                with self.foreground:
+                    return Success(self.reader.view(request.key, request.known, request.force, request.scope,
+                                                    partial=request.partial))
             with self.readers:
                 return Success(self.summaries.read(request.key, request.force))
         except ReviewError as error:

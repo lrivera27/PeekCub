@@ -3,13 +3,14 @@
 function updateNotice(request,reopen){
   const button=$('updateBtn'),auto=$('autoUpdate'),check=$('checkUpdate'),link=$('viewUpdate');
   const install=$('installUpdate'),warning=$('updateError');
-  let next=Infinity,pending=null,current=null,announced='',switching=false;
+  let next=Infinity,pending=null,current=null,announced='',switching=false,follow=null;
   function projectLink(){
     link.hidden=false;
     link.href='https://github.com/lrivera27/PeekCub#update-peekcub';
     text(link.firstChild,'Open PeekCub on GitHub ');
   }
   function show(info){
+    clearTimeout(follow);
     button.hidden=false;
     $('menuUpdate').hidden=false;
     const offline=info.state==='offline';
@@ -69,8 +70,11 @@ function updateNotice(request,reopen){
       }
     }else if(info.state==='unrecognized')projectLink();
     else link.removeAttribute('href');
-    next=installed?Infinity:working||info.checking?Date.now()+500:
-      info.enabled?Date.now()+Math.ceil(info.due*1000)+600:Infinity;
+    const busy=working||info.checking;
+    next=installed?Infinity:busy?Date.now():info.enabled?Date.now()+Math.ceil(info.due*1000):Infinity;
+    // Wait on the update worker independently of the dashboard's refresh
+    // cadence. A short delay also bounds retries if all wait slots are busy.
+    if(busy)follow=setTimeout(()=>{if(!document.hidden)refresh()},50);
     if(installed&&info.reopen&&!switching){
       switching=true;
       reopen(info.reopen);
@@ -84,13 +88,15 @@ function updateNotice(request,reopen){
     if(action)auto.disabled=check.disabled=install.disabled=true;
     try{
       const path=action==='install'?'updates/install/'+current.latest:
-        action==='on'||action==='off'?'updates/'+action:'updates';
+        action==='on'||action==='off'?'updates/'+action:
+        !action&&(current.installing||current.checking)?'updates/wait':'updates';
       const info=await request(path,action?'POST':'GET');
       if(!info)throw Error('Updates unavailable');
       if(pending===visit)show(info);
     }catch{
       if(pending!==visit)return;
       show(current);
+      clearTimeout(follow);
       next=Date.now()+1500;
       if(action){
         text(warning,action==='install'?'The update could not start. Check again for the latest version.':
