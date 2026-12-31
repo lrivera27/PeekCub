@@ -9,27 +9,8 @@ import threading
 import webbrowser
 
 from dashboard import Dashboard
-from local_git import link, local_directory, ReviewError
-
-
-def children(parent: Path, *, checkouts: bool = False) -> Iterator[Path]:
-    try:
-        local_directory(parent)
-        with os.scandir(parent) as entries:
-            for entry in entries:
-                try:
-                    # Skip ordinary project folders before running the full
-                    # checkout checks on every ancestor of every candidate.
-                    if not entry.is_dir(follow_symlinks=False) or link(entry.stat(follow_symlinks=False)):
-                        continue
-                    folder = Path(entry.path)
-                    if checkouts and not os.path.lexists(folder / ".git"):
-                        continue
-                    yield folder
-                except OSError:
-                    continue
-    except (OSError, ReviewError):
-        return
+from local_git import ReviewError
+from worktrees import children
 
 
 def discover() -> Iterator[Path]:
@@ -52,7 +33,7 @@ def choose_checkout() -> Path | None:
             root.withdraw()
             root.attributes("-topmost", True)
             chosen = filedialog.askdirectory(parent=root, mustexist=True,
-                                             title="PeekCub · Choose a Git repository or worktree")
+                                             title="PeekCub · Choose a repository or a folder of repositories")
         finally:
             root.destroy()
     except TclError as err:

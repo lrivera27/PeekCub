@@ -39,9 +39,22 @@ Find your work
   open dialog or clears a search first. Back and Forward remember each
   visit's search and scroll position within the open window.
 
-  Pass a repository or worktree path after PeekCub.pyzw to limit discovery
-  to that project. Open folder adds a project for this session if
-  Python includes the Windows folder dialog. The repository search matches
+  Choose Repositories > Add repositories or press Ctrl+O if Python includes
+  the Windows folder dialog. Choose a checkout to save and open it. Picking
+  a linked worktree saves its main repository.
+
+  Choose a parent folder to add several projects at once. PeekCub looks
+  inside direct children and one further level of grouping folders.
+  It skips links and stops at each repository. Filter by name or path,
+  check the folders you want, then choose Add.
+
+  A bookmark marks saved repositories. Open Saved to forget selected
+  folders without deleting files or Stories. Automatically discovered
+  projects still appear. Missing folders return when available again.
+
+  Pass a repository or worktree path after PeekCub.pyzw to limit that
+  launch to the specified project. Launch without paths to include saved
+  folders again. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
   title, branch, short hash, project and path. Turn on Hide clean to hide
   checkouts with no edits. PeekCub remembers this setting. Click a branch
@@ -201,8 +214,8 @@ What stays local
   update preference are saved in %LOCALAPPDATA%\PeekCub\preferences.json.
   Stories span sessions and repositories. Names, checkout paths, commit
   IDs, order and review fingerprints stay in %LOCALAPPDATA%\PeekCub\stories.sqlite3.
-  No file contents or patches are saved. File positions and folders
-  opened from the picker last for the session.
+  Chosen repository paths stay in %LOCALAPPDATA%\PeekCub\repositories.sqlite3.
+  No file contents or patches are saved. File positions last for the session.
 
 Review coverage
   Use a complete local checkout with a commit. Network drives, redirected

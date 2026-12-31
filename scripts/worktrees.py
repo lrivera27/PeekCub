@@ -1,4 +1,4 @@
-"""Session-only worktrees, discovered through Git's reciprocal checkout pointers."""
+"""Combine saved and discovered repositories. Validate each session’s checkout registrations."""
 from _thread import LockType
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +14,7 @@ from typing import Final, NotRequired, TypedDict, TypeAlias
 
 from live_git import Checkout, LiveRepo, Memo, pointer
 from local_git import ReviewError, link, local_directory
+from review.repository_store import RepositoryStore
 
 UNAVAILABLE: Final = (OSError, ValueError, ReviewError)
 INVENTORY_SECONDS: Final = 15
@@ -68,8 +69,7 @@ class Project:
     until: float = 0
 
     def description(self) -> RepositoryRow:
-        root = self.common.parent
-        return RepositoryRow(group=project_id(self.common), project=root.name, location=str(root))
+        return repository_row(self.common)
 
     def rows(self) -> list[WorktreeRow]:
         return [tree.row.copy() for tree in self.trees]
@@ -95,6 +95,46 @@ def project_id(common: Path) -> str:
     # A repo is identified by its shared Git directory, even when the picker
     # is pointed at a linked checkout or two projects have the same name.
     return digest(os.path.normcase(common))
+
+
+def repository_row(common: Path) -> RepositoryRow:
+    root = common.parent
+    return RepositoryRow(group=project_id(common), project=root.name, location=str(root))
+
+
+def children(parent: Path, *, checkouts: bool = False) -> Iterator[Path]:
+    try:
+        local_directory(parent)
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                try:
+                    # Skip ordinary project folders before running the full
+                    # checkout checks on every ancestor of every candidate.
+                    if not entry.is_dir(follow_symlinks=False) or link(entry.stat(follow_symlinks=False)):
+                        continue
+                    folder = Path(entry.path)
+                    if checkouts and not os.path.lexists(folder / ".git"):
+                        continue
+                    yield folder
+                except OSError:
+                    continue
+    except (OSError, ReviewError):
+        return
+
+
+def check_layout(common: Path) -> None:
+    """Check the local Git layout without starting Git or loading any history."""
+    head = (common / "HEAD").lstat()
+    if link(head) or not stat.S_ISREG(head.st_mode):
+        raise ReviewError("Choose the root folder of a Git repository or worktree.")
+    local_directory(common / "objects")
+    local_directory(common / "refs")
+
+
+def catalog_checkout(root: Path) -> Checkout:
+    checkout = Checkout.locate(root)
+    check_layout(checkout.common)
+    return checkout
 
 
 def worktree_stores(common: Path) -> Iterator[Path]:
@@ -161,9 +201,13 @@ def commit_titles(repo: LiveRepo, tips: Mapping[Path, str], cache: Titles) -> Ti
 
 
 class Worktrees:
-    def __init__(self, roots: Iterable[Path] | Callable[[], Iterable[Path]] = ()) -> None:
+    def __init__(self, roots: Iterable[Path] | Callable[[], Iterable[Path]] = (), *,
+                 store: RepositoryStore | None = None, restore: bool = True) -> None:
         self.roots: Callable[[], Iterable[Path]] = roots if isinstance(roots, Callable) else lambda: roots
+        self.store = store or RepositoryStore(None)
+        self.restore = restore
         self.selected: set[Path] = set()
+        self.warning = ""
         self.projects: dict[str, Project] = {}
         self.entries: dict[str, DiscoveredTree] = {}
         self.aliases: dict[str, str] = {}
@@ -172,14 +216,33 @@ class Worktrees:
         self.lock = Lock()
 
     def include(self, root: Path) -> RepositoryRow:
-        """Only the native picker supplies a path. Keep the choice in this session."""
-        checkout = Checkout.locate(root)
+        """Only a native folder choice can register a new repository."""
+        checkout = catalog_checkout(root)
         # Validate the Git directory without requiring an initial commit.
         LiveRepo(checkout).read("rev-parse", "--show-toplevel")
-        with self.discovery, self.lock:
-            self.selected.add(checkout.common.parent)
-            group = project_id(checkout.common)
-            return self.projects.setdefault(group, Project(checkout.common)).description()
+        return self.remember([checkout])[0]
+
+    def remember(self, checkouts: list[Checkout]) -> list[RepositoryRow]:
+        # A linked checkout can disappear after a merge. Its primary root stays useful.
+        projects = {project_id(checkout.common): checkout.common.parent for checkout in checkouts}
+        with self.discovery:
+            self.store.add(projects)
+            self.selected.update(projects.values())
+            with self.lock:
+                return [self.projects.setdefault(group, Project(root / ".git")).description()
+                        for group, root in projects.items()]
+
+    def saved(self) -> list[RepositoryRow]:
+        return [repository_row(root / ".git") for root in sorted(self.store.read().values())]
+
+    def saved_groups(self) -> list[str]:
+        with self.discovery:
+            return [project_id(root / ".git") for root in self.selected]
+
+    def forget(self, groups: list[str]) -> None:
+        with self.discovery:
+            self.store.forget(groups)
+            self.selected = {root for root in self.selected if project_id(root / ".git") not in groups}
 
     def repositories(self) -> list[RepositoryRow]:
         """Only identify local repositories here. Opening one pays for its Git reads."""
@@ -194,7 +257,14 @@ class Worktrees:
                 return [self.projects.setdefault(key, Project(path)).description() for key, path in projects.items()]
 
     def _locations(self) -> tuple[Path, ...]:
-        return tuple(dict.fromkeys((*self.roots(), *self.selected)))
+        if self.restore:
+            try:
+                self.selected = set(self.store.read().values())
+                self.warning = ""
+            except ReviewError as exc:
+                # Keep the last known folders and let automatic discovery continue.
+                self.warning = str(exc)
+        return tuple(dict.fromkeys((*self.roots(), *sorted(self.selected))))
 
     def _common_directories(self, locations: Iterable[Path]) -> Iterator[Path]:
         seen: set[Path] = set()
@@ -203,13 +273,7 @@ class Worktrees:
                 common = Checkout.locate(root).common
                 if common in seen:
                     continue
-                # A stray empty .git directory is not a checkout. Check only
-                # the layout, without following a link or parsing configuration.
-                head = (common / "HEAD").lstat()
-                if link(head) or not stat.S_ISREG(head.st_mode):
-                    continue
-                local_directory(common / "objects")
-                local_directory(common / "refs")
+                check_layout(common)
                 seen.add(common)
                 yield common
             except UNAVAILABLE:

@@ -20,15 +20,16 @@ if TYPE_CHECKING:
 
 
 MAX_ACTION_BYTES: Final = 8192
+MAX_FOLDER_ACTION_BYTES: Final = 256 * 1024  # A full folder preview sends one opaque ID per selection.
 SCOPES: Final = ("saved", "staged", "unstaged")
 FILE_VERSION: Final = re.compile(r"[0-9a-f]{64}(?:\.[0-9a-f]{64})?")
 PAGE_VERSION: Final = re.compile(r"[0-9a-f]{104}(?:[0-9a-f]{24})?")
 
 
-def _action(request: Request, operation: str) -> object:
+def _action(request: Request, operation: str, limit: int = MAX_ACTION_BYTES) -> object:
     length = request.headers.get("Content-Length", "")
     if (request.headers.get_content_type() != "application/json" or not length.isdigit() or
-            not 0 < int(length) <= MAX_ACTION_BYTES or request.headers.get("Transfer-Encoding")):
+            not 0 < int(length) <= limit or request.headers.get("Transfer-Encoding")):
         raise ReviewError(f"Send a small JSON {operation}.")
     return json.loads(request.rfile.read(int(length)))
 
@@ -53,7 +54,16 @@ class ReviewProcessor:
             return self._stories(request)
 
         if request.command == "GET" and path == "/api/repositories":
-            return request.reply(200, request.server.repositories())
+            return self._repositories(request)
+
+        if request.command == "GET" and path == "/api/repositories/saved":
+            try:
+                return request.reply(200, request.server.trees.saved())
+            except ReviewError as error:
+                return request.reply(400, dict(error=str(error)))
+
+        if request.command == "POST" and path in ("/api/repositories/add", "/api/repositories/forget"):
+            return self._folders(request)
 
         project = re.fullmatch(r"/api/repositories/([0-9a-f]{32})/(worktrees|titles|wait)", path)
         if project and not request.server.trees.contains(project[1]):
@@ -75,6 +85,42 @@ class ReviewProcessor:
         if request.command == "GET" and tree:
             return self._worktree(request, tree[1], bool(tree[2]))
         request.reply(404)
+
+    def _repositories(self, request: Request) -> None:
+        projects = request.server.repositories()
+        if request.headers.get("X-PeekCub-Catalog") == "1":
+            trees = request.server.trees
+            return request.reply(200, dict(repositories=projects, saved=trees.saved_groups(), warning=trees.warning))
+        return request.reply(200, projects)
+
+    def _folders(self, request: Request) -> None:
+        server = request.server
+        if not server.picker_lock.acquire(blocking=False):
+            return request.reply(409)
+        try:
+            data = _action(request, "repository selection", MAX_FOLDER_ACTION_BYTES)
+            adding = request.path == "/api/repositories/add"
+            fields = {"ticket", "groups"} if adding else {"groups"}
+            if not isinstance(data, dict) or data.keys() != fields:
+                raise ReviewError("Choose repositories from the list.")
+            groups = data["groups"]
+            if (not isinstance(groups, list) or not groups or
+                    not all(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key) for key in groups)):
+                raise ReviewError("Choose repositories from the list.")
+            selected = list(dict.fromkeys(groups))
+            if adding:
+                result = server.picker.add(data["ticket"], selected, server.stopping)
+                return request.reply(200, result)
+
+            server.trees.forget(selected)
+            # Reconcile existing registrations with automatically discovered roots.
+            return request.reply(200, dict(repositories=server.repositories(), saved=server.trees.saved_groups()))
+        except ReviewError as error:
+            return request.reply(400, dict(error=str(error)))
+        except (ValueError, RecursionError):
+            return request.reply(400, dict(error="Choose repositories from the list."))
+        finally:
+            server.picker_lock.release()
 
     def _graph(self, request: Request) -> None:
         server = request.server

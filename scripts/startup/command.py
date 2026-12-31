@@ -45,7 +45,8 @@ class ViewerCommand:
         folders: list[Path] = args.repos
         timer = None
         try:
-            with Dashboard(port=args.port, roots=folders or discover, preferences=self.settings) as server:
+            with Dashboard(port=args.port, roots=folders or discover, preferences=self.settings,
+                           restore_repositories=not folders) as server:
                 if not self._configure(server, args, folders):
                     return 1
                 timer = self._open(server, args)

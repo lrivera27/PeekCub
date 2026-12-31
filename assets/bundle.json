@@ -5,6 +5,7 @@
     "dashboard", "worktrees", "worktree_files", "live_git", "diff_data", "file_content", "local_git", "local_watch", "snapshot",
     "story/__init__", "story/arguments", "story/command", "story/watch_orchestrator", "story/register", "story/inspect_live", "story/show", "story/review", "story/edit", "story/export_skill", "story/saved_slice",
     "review/__init__", "review/processor", "review/resolve_target", "review/open_files", "review/files_orchestrator", "review/preferences", "review/read_story",
+    "review/repository_store", "review/repositories",
     "startup/__init__", "startup/desktop", "startup/command",
     "updates/__init__", "updates/archive", "updates/install_orchestrator", "updates/prepare_release", "updates/publish"
   ],

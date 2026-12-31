@@ -33,6 +33,8 @@ from review.open_files import FileBrowser, OpenFilesUseCase
 from review.preferences import Preferences
 from review.processor import ReviewProcessor
 from review.read_story import ReadStoryUseCase
+from review.repositories import AddRepositoriesUseCase, RepositoryPicker
+from review.repository_store import RepositoryStore
 from review.resolve_target import ResolveTargetUseCase, Target
 
 if TYPE_CHECKING:
@@ -78,13 +80,15 @@ class Dashboard(ThreadingMixIn, TCPServer):
     allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
     def __init__(self, port: int = 0, roots: Iterable[Path] | Callable[[], Iterable[Path]] = (),
-                 preferences: Path | None = None) -> None:
+                 preferences: Path | None = None, *, restore_repositories: bool = True) -> None:
         self.preferences = Preferences(preferences)
         self.choose_checkout: Callable[[], Path | None] | None = None
         self.updates: AppUpdates | None = None
         self.offline = False
         self.picker_lock = threading.Lock()
-        self.trees = Worktrees(roots)
+        store = RepositoryStore(preferences.with_name("repositories.sqlite3") if preferences else None)
+        self.trees = Worktrees(roots, store=store, restore=restore_repositories)
+        self.picker = RepositoryPicker(self.trees, AddRepositoriesUseCase(self.trees))
         if getattr(__loader__, "archive", None):
             self.shell = __loader__.get_data("viewer.html")
         else:
@@ -737,14 +741,15 @@ class Request(BaseHTTPRequestHandler):
         if not server.picker_lock.acquire(blocking=False):
             return self.reply(409)
         try:
+            server.picker.preview = None
             chosen = choose_checkout()
             if not chosen or server.stopping.is_set():
                 return self.reply(200, {})
-            return self.reply(200, server.trees.include(chosen))
+            return self.reply(200, server.picker.open(chosen))
         except ReviewError as exc:
             return self.reply(200, dict(error=str(exc)))
         except (OSError, ValueError):
-            return self.reply(200, dict(error="Choose the root folder of a local Git repository or worktree."))
+            return self.reply(200, dict(error="Choose a local Git repository or a folder containing repositories."))
         finally:
             server.picker_lock.release()
 

@@ -91,9 +91,11 @@
           </select><i data-icon="down"></i>
         </label>
         <button id="newStory" class="storyPrimary" hidden><i data-icon="plus"></i>New story</button>
-        <button id="openRepo" hidden title="Choose a local Git repository or worktree for this session (Ctrl+O)" aria-label="Open repository folder" aria-keyshortcuts="Control+O"><i data-icon="folder"></i><span>Open folder</span></button>
+        <button id="savedRepos" hidden title="Manage saved repositories" aria-label="Manage saved repositories" aria-haspopup="dialog"><i data-icon="bookmark"></i><span>Saved</span></button>
+        <button id="openRepo" hidden title="Choose a repository or a parent folder to add several (Ctrl+O)" aria-label="Add repositories" aria-keyshortcuts="Control+O"><i data-icon="folder"></i><span>Add repositories</span></button>
       </div>
     </div>
+    <p id="repoWarning" role="status" hidden></p>
     <p id="watchNotice" role="status"></p>
     <section id="stories" hidden aria-label="Tracked stories">
       <div id="storyList"></div>
@@ -116,8 +118,8 @@
       <div id="watchList"></div>
       <div id="noTrees" class="nothing" hidden>
         <i data-icon="folder"></i><h2 id="emptyListTitle">No repositories found</h2>
-        <p>Open a local Git folder or pass the checkout path when starting PeekCub.</p>
-        <button id="emptyOpen" hidden><i data-icon="folder"></i>Open folder</button>
+        <p id="emptyRepoHint">Pass one or more checkout paths when starting PeekCub.</p>
+        <button id="emptyOpen" hidden><i data-icon="folder"></i>Add repositories</button>
       </div>
       <div id="noResults" class="nothing" hidden>
         <i id="emptyIcon" data-icon="search"></i>
@@ -266,6 +268,28 @@
   <div class="dialogHead"><h2 id="stopTitle">Stop this session?</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>
   <p id="stopHint">All windows connected to this session will disconnect. Your Git files, stories and settings stay on this computer.</p>
   <div class="storyActions"><button data-close autofocus>Cancel</button><button id="confirmStop">Stop session</button></div>
+</dialog>
+<dialog id="repositoryDialog" aria-labelledby="repositoryTitle" aria-describedby="repositoryHelp">
+  <div class="dialogHead">
+    <h2 id="repositoryTitle">Add repositories</h2>
+    <button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button>
+  </div>
+  <div class="repositoryBody">
+    <p id="repositoryHelp"></p>
+    <div id="repositorySource"><i data-icon="folderOpen"></i><span class="repoLocation"></span></div>
+    <label class="searchField" id="repositorySearch"><i data-icon="search"></i><input type="search" id="filterRepositories" placeholder="Filter by name or path" aria-label="Filter repositories by name or path" autocomplete="off" spellcheck="false"></label>
+    <div id="repositorySelection">
+      <label><input id="selectRepositories" type="checkbox"> <span>Select all</span></label>
+      <span id="selectedRepositories" role="status"></span>
+    </div>
+    <div id="repositoryChoices" role="group" aria-label="Repository folders"></div>
+    <p id="repositoryEmpty" hidden></p>
+    <p id="repositoryError" role="alert" hidden></p>
+  </div>
+  <div class="storyActions">
+    <button id="cancelRepositories" data-close>Cancel</button>
+    <button id="applyRepositories" class="storyPrimary">Add selected</button>
+  </div>
 </dialog>
 <dialog id="graphPicker" aria-labelledby="graphPickerTitle">
   <div class="dialogHead"><h2 id="graphPickerTitle">Git graph · Choose a repository</h2><button class="tool" aria-label="Close" data-close><i data-icon="close"></i></button></div>

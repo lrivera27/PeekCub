@@ -435,7 +435,7 @@ class Portable(DashboardCase):
         self.assertEqual((status, picked["project"]), (200, self.repo.name))
         return picked
 
-    def test_folder_access_uses_native_choice_and_only_lasts_one_session(self) -> None:
+    def test_native_choices_stay_in_memory_without_a_settings_directory(self) -> None:
         # Arrange
         with running(Dashboard(port=0)) as server:
             self.assertEqual(fetch(server, "open", "POST")[0], 404)
@@ -449,7 +449,8 @@ class Portable(DashboardCase):
             self.assertEqual(fetch(server, "worktrees")[1], [])
             server.choose_checkout = lambda: None
             self.assertEqual(fetch(server, "open", "POST"), (200, {}))
-            server.choose_checkout = lambda: self.repo.parent
+            self.home.mkdir()
+            server.choose_checkout = lambda: self.home
             self.assertIn("error", fetch(server, "open", "POST")[1])
             self.assertEqual(fetch(server, "worktrees")[1], [])
             server.choose_checkout = choose

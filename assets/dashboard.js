@@ -17,7 +17,7 @@
     browse(id,'push',origin);
   });
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
-  let view=null,landing=null,catalogRequest=null;
+  let view=null,landing=null,catalogRequest=null,catalogRevision=0;
   let preparedStories=false;
   history.scrollRestoration='manual';
   let active=null, stopped=false, disconnected=false, selection=0;
@@ -59,19 +59,25 @@
     if(version)headers['X-PeekCub-Version']=version;
     if(path.endsWith('/view'))headers['X-PeekCub-Delta']='2';
     else if(path==='stories'&&method==='GET')headers['X-PeekCub-Delta']=active||force?'2':'1';
+    else if(path==='repositories')headers['X-PeekCub-Catalog']='1';
     else if(path.startsWith('worktrees')||path.endsWith('/worktrees'))headers['X-PeekCub-Delta']='1';
     if(force&&path!=='stories')headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
     if(path.endsWith('/view')||path.includes('/page/'))headers['X-PeekCub-Scope']=active.scope;
-    const timeout=path==='open'?undefined:AbortSignal.timeout(35000);
+    const picking=path==='open'||path==='repositories/add';
+    const timeout=picking?undefined:AbortSignal.timeout(35000);
     const signal=reading&&AbortSignal.any?AbortSignal.any([timeout,reading]):timeout;
     const response = await fetch('/api/' + path, {
       method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'same-origin',
       headers, body:payload?JSON.stringify(payload):undefined, signal,
-      keepalive:method==='POST'&&!reading&&path!=='open'&&!path.endsWith('/wait')
+      keepalive:method==='POST'&&!reading&&!picking&&!path.endsWith('/wait')&&path!=='repositories/forget'
     });
     if (response.status === 404) return null;
+    if(path.startsWith('repositories/')&&response.status===409)throw Error('Finish the other folder selection first.');
+    if(!response.ok&&path.startsWith('repositories/')&&response.status===400){
+      const data=await response.json();throw Error(data.error||'Could not save the repository selection.');
+    }
     if(!response.ok&&(path.startsWith('stories')||path.startsWith('graph'))&&response.status===400){
       const data=await response.json();throw Error(data.error||'Could not update Stories.');
     }
@@ -259,16 +265,23 @@
     $('browseRepos').setAttribute('aria-pressed',String(index||!!repo));
     $('browseStories').setAttribute('aria-pressed',String(story));
     $('stories').hidden=$('newStory').hidden=!story;
-    $('openRepo').hidden=!folderDialog||(story&&!!repos.size);
+    openRepo.hidden=!folderDialog||(story&&!!repos.size);
+    savedRepos.hidden=!index||!folderDialog&&!repos.hasSaved;
+    const label=index?'Add repositories':'Open folder';
+    text(openRepo.lastElementChild,label);
+    openRepo.setAttribute('aria-label',label);
+    setIcon(openRepo.firstElementChild,index?'plus':'folder');
+    text($('emptyRepoHint'),folderDialog?'Choose a Git repository or a parent folder to add several at once.':
+      'Pass one or more checkout paths when starting PeekCub.');
     $('repoList').hidden=!index;
     $('emptyOpen').hidden=!folderDialog;
     $('watchList').hidden=index||story;
     $('tableHead').hidden=$('cleanFilter').hidden=$('worktreeSort').hidden=index||story||history||!repo?.loaded;
     $('searchBox').hidden=!repos.size&&!story;
     searchBox.maxLength=history?200:524288;
-    searchBox.placeholder=story?'Find stories or slices':index?'Find repositories or paths':history?'Find commits or files':
+    searchBox.placeholder=story?'Find stories or slices':index?'Find repositories':history?'Find commits or files':
       'Find branches, commits or paths';
-    searchBox.title=history?'Find a commit, branch, author or file':searchBox.placeholder;
+    searchBox.title=history?'Find a commit, branch, author or file':index?'Find repositories or paths':searchBox.placeholder;
     searchBox.setAttribute('aria-label',searchBox.title);
   }
 
@@ -1026,12 +1039,14 @@
     const repo=repos.get(view);
     if(repo)return refreshProject(repo,force);
     if(catalogRequest)return;
-    const origin=current;
+    const origin=current,revision=catalogRevision;
     catalogRequest=request('repositories');
     try{
-      const items=await catalogRequest;
-      if(stopped||active||current!==origin)return;
-      repos.sync(items);
+      const data=await catalogRequest;
+      if(stopped||active||current!==origin||catalogRevision!==revision)return;
+      repos.sync(data.repositories||data,data.saved);
+      text($('repoWarning'),data.warning||'');
+      $('repoWarning').hidden=!data.warning;
       disconnected=false;
       if(!view){
         const preferred=resume?.view;
@@ -1047,7 +1062,10 @@
       if(!active)state('Live','ok');
     }catch{
       if(!stopped&&!active&&current===origin)reconnect();
-    }finally{catalogRequest=null}
+    }finally{
+      catalogRequest=null;
+      if(revision!==catalogRevision)poll();
+    }
   }
   $('treeSort').onchange=()=>{
     orderRows();
@@ -1060,24 +1078,55 @@
     clearTimeout(searchTimer);
     searchTimer=setTimeout(checkVisible,150);
   }
-  const openRepo=$('openRepo');
+  const openRepo=$('openRepo'),savedRepos=$('savedRepos');
+  const picker=repositoryDialog({request,changed:foldersChanged});
+  function foldersChanged(origin,result,count){
+    catalogRevision++;
+    const adding=!!result.added;
+    const n=adding?result.added.length:count;
+    const summary=(adding?'Saved ':'Forgot ')+n+(n===1?' repository':' repositories');
+    if(stopped)return;
+    if(active||current!==origin){
+      notify(result.skipped?.length?summary+' · '+result.skipped.length+' skipped':summary);
+      if(!active)poll();
+      return;
+    }
+    if(adding){
+      repos.merge(result.added);
+      browse('repos','open');
+    }else repos.sync(result.repositories,result.saved);
+    presentList();
+    filterRows();
+    if(result.skipped?.length){
+      text($('watchNotice'),summary+'. Unavailable or changed folders skipped. '+result.skipped.join(' · '));
+    }else notify(summary);
+    poll();
+  }
+
   $('emptyOpen').onclick=()=>openRepo.click();
-  openRepo.onclick=async()=>{
+  openRepo.onclick=()=>chooseFolders(false);
+  savedRepos.onclick=()=>chooseFolders(true);
+  async function chooseFolders(manage){
     if(stopped||active||openRepo.disabled)return;
     const origin=current;
-    openRepo.disabled=true;
-    $('watchNotice').textContent='';
+    openRepo.disabled=savedRepos.disabled=true;
+    text($('watchNotice'),'');
     try{
-      const result=await request('open','POST');
-      if(stopped||active||current!==origin)return;
+      const result=manage?await request('repositories/saved'):await request('open','POST');
+      if(stopped||active||current!==origin||hasModal())return;
+      openRepo.disabled=savedRepos.disabled=false;
+      (manage?savedRepos:openRepo).focus({preventScroll:true});
       if(result?.error){text($('watchNotice'),result.error);return}
+      if(manage||result?.ticket){picker.show(result,origin);return}
       if(!result?.group)return;
-      repos.include(result);
+      catalogRevision++;
+      repos.merge([result]);
       browse(result.group,'open');
-    }catch{
-      if(current===origin)text($('watchNotice'),'Could not open the folder. Pass the repository path when starting PeekCub.');
-    }finally{openRepo.disabled=false}
-  };
+      notify('Saved '+result.project);
+    }catch(error){
+      if(current===origin)text($('watchNotice'),manage?error.message:'Could not open the folder. Choose a local repository or a parent folder.');
+    }finally{openRepo.disabled=savedRepos.disabled=false}
+  }
   $('searchReviews').oninput=search;
   $('clearSearch').onclick=()=>{
     $('searchReviews').value='';
