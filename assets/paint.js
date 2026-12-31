@@ -3,8 +3,10 @@ const reserved=new Set('abstract as async auto bool boolean break case catch cha
 const syntax=/\/\/[^\n]*|\/\*.*?(?:\*\/|$)|#[^\n]*|[$@]?"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|\x60(?:[^\x60\\]|\\.)*(?:\x60|$)|[\p{L}_$][\p{L}\p{N}_$]*|\b(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d+)?)\b|=>|==|!=|<=|>=|&&|\|\||\?\?|\s+|./gu;
 const controlWords=new Set('break case catch continue else export finally for foreach from if import return switch throw try using while yield await'.split(' '));
 function syntaxOf(path){
+  const structured=structuredSyntax.language(path);
+  if(structured)return structured;
   if(/\.(?:md|txt|rst|csv|tsv|log|patch|diff)$/i.test(path))return 'plain';
-  if(/\.(?:py|pyw|rb|ps1|sh|yml|yaml|toml|ini)$/i.test(path))return 'hash';
+  if(/\.(?:py|pyw|rb|ps1|sh|yml|yaml|ini)$/i.test(path))return 'hash';
   if(/\.(?:s?css|less)$/i.test(path))return 'css';
   return 'code';
 }
@@ -28,16 +30,20 @@ function textMatches(value,regex,selected){
   return matches;
 }
 // Decorate slices of the original text without constructing markup from file contents.
-function renderCode(code,value,language,changes,regex,selected){
+function renderCode(code,value,language,changes,regex,selected,readTokens){
   const hits=regex?textMatches(value,regex,selected):[];
-  const tokens=language==='plain'||value.length>3500?[value]:value.match(syntax)||[];
+  const limit=language==='json'?65536:3500;
+  const plainLine=language==='plain'||value.length>limit;
+  const structured=!plainLine&&!!readTokens;
+  let tokens=plainLine?[value]:structured?readTokens():value.match(syntax)||[];
+  if(structured&&value.length>3500&&tokens.length>2048)tokens=[{end:value.length,kind:''}];
   let at=0,c=0,h=0,prev='',container=code,lastStyle='',plain='';
   function flush(){
     if(plain){container.append(plain);plain=''}
   }
   for(let n=0;n<tokens.length;n++){
-    const token=tokens[n],end=at+token.length;
-    const kind=tokens.length===1&&token.length>3500||language==='plain'?'':role(token,prev,tokens[n+1]?.trim()||tokens[n+2]?.trim(),language);
+    const token=tokens[n],end=structured?token.end:at+token.length;
+    const kind=plainLine?'':structured?token.kind:role(token,prev,tokens[n+1]?.trim()||tokens[n+2]?.trim(),language);
     while(at<end){
       while(changes[c]&&changes[c][1]<=at)c++;
       while(hits[h]&&hits[h][1]<=at)h++;
@@ -56,7 +62,7 @@ function renderCode(code,value,language,changes,regex,selected){
       else plain+=str;
       at=to;
     }
-    if(token.trim())prev=token;
+    if(!structured&&token.trim())prev=token;
   }
   flush();
 }

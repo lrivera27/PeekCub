@@ -167,6 +167,7 @@ class LiveRepo(Repository):
         super().__init__(checkout.store, root=checkout.root, common=checkout.common, memo=memo)
         self.common = checkout.common
         self.gitlinks: dict[str, str] = {}
+        self.has_attributes: bool | None = None
         self.recent_writes: list[str] = []
 
     @property
@@ -186,12 +187,13 @@ class LiveRepo(Repository):
         index_stamp = self.index_stamp()
         stamp = base, index_stamp
         cached = memo.get("paths")
-        if not cached or cached[0] != stamp or time.monotonic() >= cached[1]:
+        if not cached or cached.stamp != stamp or time.monotonic() >= cached.expires:
             cached = self._inventory_paths(base, stamp)
             memo["paths"] = cached
-        self.gitlinks = cached[3]
+        self.gitlinks = cached.gitlinks
+        self.has_attributes = cached.indexed_attributes
         index_time = index_stamp[1] if index_stamp else None
-        self.recent_writes = self.check_paths(cached[2], index_time)
+        self.recent_writes = self.check_paths(cached.paths, index_time)
         return index_stamp
 
     def _inventory_paths(self, base: str, stamp: tuple[str, IndexStamp | None]) -> PathInventory:
@@ -221,7 +223,8 @@ class LiveRepo(Repository):
             prefix = folder + "/" if folder else ""
             paths.update((prefix+".gitattributes", prefix+".gitignore"))
         # Never cache the result of a filesystem check, only the names to examine.
-        return stamp, time.monotonic()+60, sorted(paths | (directories - {""})), gitlinks
+        names = sorted(paths | (directories - {""}))
+        return PathInventory(stamp, time.monotonic()+60, names, gitlinks, b".gitattributes\0" in tracked)
 
     def check_paths(self, paths: Collection[str], index_time: int | None = None) -> list[str]:
         # Paths are validated and sorted so a linked parent is rejected
@@ -236,6 +239,9 @@ class LiveRepo(Repository):
             require(not link(entry) and (stat.S_ISDIR(entry.st_mode) or
                     stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1),
                     "A tracked or selected path is linked or unsafe. Live review paused.")
+            # The guard already visits possible attribute files in each parent.
+            if not self.has_attributes and name.endswith(".gitattributes"):
+                self.has_attributes = True
             # A scheduling hint only. Git still determines every changed path.
             if index_time and entry.st_mtime_ns > index_time and stat.S_ISREG(entry.st_mode):
                 recent.append(name)
@@ -672,8 +678,8 @@ def comparison(repo: LiveRepo, files: Changes, base: str, tip: str, binding: str
         # Raw patch and new-file digests already cover all source bytes.
         # Avoid serializing the same potentially large text a second time.
         identity = change
-        if "patch" in change or "digest" in change:
-            identity = {k: v for k, v in change.items() if k not in ("hunks", "crlf")}
+        if "patch" in change or "digest" in change or "encoding" in change:
+            identity = {k: v for k, v in change.items() if k not in ("hunks", "crlf", "decodedBase")}
         versions[name] = source + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
         if page is not None and versions[name] == page[0]:
             start = None if scope == "unstaged" else base

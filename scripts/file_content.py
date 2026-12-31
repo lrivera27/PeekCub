@@ -1,16 +1,19 @@
 """Read new files and large changes without keeping source in the server cache."""
 import codecs
 from contextlib import contextmanager
+from copy import copy
 from hashlib import sha256
 from io import BytesIO
 from itertools import zip_longest
 import os
 import stat
 from pathlib import Path
-from typing import BinaryIO, ContextManager, Final, Iterator, TypedDict
+from typing import BinaryIO, ContextManager, Final, Iterator, Mapping, TypedDict
 
-from local_git import Repository, ReviewError, link, local_directory, safe_path
+from local_git import Repository, ReviewError, ReviewLimit, link, local_directory, read_bounded, safe_path
 from snapshot import Change, require
+from encoded_text import (CONTROLS, SAMPLE_BYTES, EncodedPage, TextPreview, decode_change,
+                      encoding_name, large_text, structured_file, wide_encoding)
 
 
 class Page(TypedDict, total=False):
@@ -18,6 +21,7 @@ class Page(TypedDict, total=False):
     pages: int
     text: str
     sizes: list[int]
+    preview: list[TextPreview]
     offset: int
     before: str
     after: str
@@ -83,49 +87,71 @@ def new_file(repo: Repository, name: str, *, detail: bool) -> Change:
         return dict(change, note=str(exc), blocked=True)
 
 
+def _file_encoding(source: BinaryIO, path: str) -> str | None:
+    if not structured_file(path):
+        return None
+    sample = source.read(SAMPLE_BYTES)
+    source.seek(0)
+    return wide_encoding(sample)
+
+
 def read_added(repo: Repository, source: BinaryIO, change: Change, detail: bool) -> Change:
     change = change.copy()
     digest = sha256() if detail else None
-    decoder = codecs.getincrementaldecoder("utf8")()
+    codec = _file_encoding(source, change["path"])
+    decoder = codecs.getincrementaldecoder(codec or "utf8")()
     size = lines = 0
-    last = b""
+    last = ""
     note = None
     capacity = min(repo.source_limit, repo.remaining)
     content = bytearray() if detail else None
     for block in iter(lambda: source.read(65536), b""):
         if digest is not None:
             digest.update(block)
+        first = size == 0
         size += len(block)
-        lines += block.count(b"\n")
-        last = block[-1:]
-        if b"\0" in block:
+        if not codec and b"\0" in block:
             note = "Binary file"
-        if not note:
-            try:
-                decoder.decode(block)
-            except UnicodeDecodeError:
-                note = "Non-UTF-8 file"
-        if note or size > capacity or lines > repo.lines_left:
+        if note:
+            continue
+        try:
+            text = decoder.decode(block)
+        except UnicodeDecodeError:
+            note = "Binary file" if codec else "Non-UTF-8 file"
+            continue
+        if codec and first:
+            text = text.removeprefix("\ufeff")
+        if codec and CONTROLS.search(text):
+            note = "Binary file"
+            continue
+        lines += text.count("\n")
+        last = text[-1:] or last
+        if size > capacity or lines > repo.lines_left:
             content = None
-        if content is not None:
-            content.extend(block)
+        if content is None:
+            continue
+        content.extend(text.encode("utf8") if codec else block)
+        if len(content) > capacity:
+            content = None
     if not note and decoder.getstate()[0]:
-        note = "Non-UTF-8 file"
+        note = "Binary file" if codec else "Non-UTF-8 file"
     change["size"] = size
     if digest is not None:
         change["digest"] = digest.hexdigest()
     if note:
         return dict(change, note=note, view="bytes")
-    if not size:
+    if codec:
+        change["encoding"] = encoding_name(codec)
+    if not last:
         return dict(change, note="Empty file")
-    if last != b"\n":
+    if last != "\n":
         lines += 1
         change["noNewline"] = [False, True]
     if not detail:
         return dict(change, counts=(lines, 0))
     if content is None or lines > repo.lines_left:
         return dict(change, counts=(lines, 0), note="Large text file", view="text")
-    repo.remaining -= size
+    repo.remaining -= max(size, len(content))
     repo.lines_left -= lines
     change["hunks"] = [((1, 1), ([], repo.text_lines(bytes(content))))]
     return change
@@ -139,18 +165,21 @@ def fingerprint(repo: Repository, name: str) -> str:
     return digest.hexdigest()
 
 
-def text_page(stream: BinaryIO, number: int, view: str, expected: str | None = None) -> Page:
+def text_page(stream: BinaryIO, number: int, view: str, expected: str | None = None,
+              codec: str | None = None) -> Page:
     start = number * TEXT_PAGE
     stop = start + TEXT_PAGE
     offset = 0
     pieces = []
     digest = sha256()
-    decoder = codecs.getincrementaldecoder("utf8")(errors="backslashreplace")
+    decoder = codecs.getincrementaldecoder(codec or "utf8")(errors="backslashreplace")
     while True:
         block = stream.read(65536)
         if expected:
             digest.update(block)
         decoded = decoder.decode(block, final=not block)
+        if codec and offset == 0:
+            decoded = decoded.removeprefix("\ufeff")
         end = offset + len(decoded)
         if end > start and offset < stop:
             pieces.append(decoded[max(0, start-offset):stop-offset])
@@ -175,13 +204,69 @@ def side(repo: Repository, change: Change, after: bool) -> Iterator[BinaryIO]:
         yield BytesIO()
 
 
+def encoded_changes(repo: Repository, candidates: list[Change], *, detail: bool) -> Iterator[Change]:
+    """Read both sides of a group of encoded files in Git order, sharing immutable objects."""
+    if not candidates:
+        return
+    objects = dict.fromkeys(oid for change in candidates for oid in change["objects"] if oid.strip("0"))
+    # Bound the raw batch separately. Charge each decoded comparison below,
+    # including repeated uses of a blob and saved files read outside Git.
+    try:
+        blobs = dict(copy(repo).blobs(objects))
+    except ReviewLimit:
+        for change in candidates:
+            yield large_text(change)
+        return
+    for change in candidates:
+        yield _encoded_change(repo, change, blobs, detail)
+
+
+def _encoded_change(repo: Repository, change: Change, blobs: Mapping[str, bytes | None], detail: bool) -> Change:
+    if change.get("mode") == "Symbolic link" or change["kind"] not in ("A", "M", "D"):
+        return change
+    before, after = change["objects"]
+    old = blobs[before] if before.strip("0") else b""
+    if old is None or len(old) > repo.remaining:
+        return large_text(change)
+    limit = min(repo.source_limit, repo.remaining - len(old))
+    on_disk = change["kind"] != "D" and not after.strip("0")
+    if on_disk:
+        with saved_file(repo, change["path"]) as stream:
+            new = read_bounded(stream, limit)
+    else:
+        new = blobs[after] if after.strip("0") else b""
+    if new is None or len(new) > limit:
+        return large_text(change)
+    decoded = decode_change(change, old, new, repo.lines_left, detail=detail)
+    if decoded is None:
+        return change
+    if decoded.get("view") == "encoded":
+        return decoded
+    if detail and on_disk:
+        decoded["digest"] = sha256(new).hexdigest()
+    repo.remaining -= len(old) + len(new)
+    added, removed = decoded["counts"]
+    base_lines = len(decoded["decodedBase"]) if "decodedBase" in decoded else removed
+    repo.lines_left -= base_lines + added
+    return decoded
+
+
 def byte_page(repo: Repository, change: Change, number: int) -> Page:
     result = Page(view="bytes", pages=0, sizes=[0, 0], offset=number*BYTE_PAGE)
     digest = sha256()
+    # Reuse the byte comparison pass for oversized files. Invalid text
+    # anywhere in the stream leaves the exact byte comparison available.
+    preview = [EncodedPage(), EncodedPage()] if change.get("view") == "encoded" else []
     with side(repo, change, False) as before, side(repo, change, True) as after:
         pairs = zip_longest(iter(lambda: before.read(BYTE_PAGE), b""),
                             iter(lambda: after.read(BYTE_PAGE), b""), fillvalue=b"")
         for index, (old, new) in enumerate(pairs):
+            if preview:
+                try:
+                    preview[0].read(old, index == number)
+                    preview[1].read(new, index == number)
+                except UnicodeError:
+                    preview = []
             result["pages"] += 1
             result["sizes"][0] += len(old)
             result["sizes"][1] += len(new)
@@ -195,6 +280,11 @@ def byte_page(repo: Repository, change: Change, number: int) -> Page:
                 result.setdefault("nextChange", index)
     require("digest" not in change or digest.hexdigest() == change["digest"],
             "File changed. Refresh the review.")
+    if preview:
+        try:
+            result["preview"] = [item.finish() for item in preview]
+        except UnicodeError:
+            return result
     return result
 
 
@@ -202,11 +292,12 @@ def read_page(repo: Repository, change: Change, number: int, base: str | None, *
               end: str | None) -> Page:
     view = change.get("view", "patch")
     require(not change.get("blocked"), "Cannot open this file safely.")
-    if view == "bytes":
+    if view in ("bytes", "encoded"):
         result = byte_page(repo, change, number)
     elif view == "text":
         with saved_file(repo, change["path"]) as source:
-            result = text_page(source, number, view, change["digest"])
+            codec = _file_encoding(source, change["path"])
+            result = text_page(source, number, view, change["digest"], codec)
     else:
         require(not change.get("untracked"), "Open this file in the full review.")
         restored = {change["path"]: change["recreated"]} if "recreated" in change else {}

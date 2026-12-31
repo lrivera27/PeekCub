@@ -323,23 +323,33 @@ class Repository:
 
     def base_files(self, objects: Mapping[str, str]) -> dict[str, list[str] | None]:
         """Read immutable text in one bounded Git process per worktree refresh."""
-        if not objects:
-            return {}
+        for path in objects:
+            safe_path(path)
+        blobs: dict[str, list[str] | None] = {}
+        for oid, data in self.blobs(objects.values()):
+            try:
+                blobs[oid] = self.text_lines(data) if data is not None else None
+            except UnicodeDecodeError:
+                blobs[oid] = None
+        return {path: blobs[oid] for path, oid in objects.items()}
+
+    def blobs(self, objects: Iterable[str]) -> Iterator[tuple[str, bytes | None]]:
+        """Read a bounded batch of exact blob IDs, once per distinct object."""
         # --raw already resolved the exact source blob on both tree and index
         # comparisons. Never walk the tree again for every path or reread a
         # moving index. A seekable input also avoids blocking on two full pipes.
         copies: dict[str, int] = {}
-        for path, oid in objects.items():
-            safe_path(path)
+        for oid in objects:
             if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid):
                 raise ReviewError("Invalid base object in Git diff.")
             copies[oid] = copies.get(oid, 0) + 1
+        if not copies:
+            return
         with tempfile.TemporaryFile() as names:
             for oid in copies:
                 names.write((oid + "\n").encode("ascii"))
             names.seek(0)
-            data = self.read("cat-file", "--batch", "--buffer", stdin=names, content=True)
-        blobs: dict[str, list[str] | None] = {}
+            data = self.read("cat-file", "--batch", "--buffer", stdin=names, content=True, objects_only=True)
         offset = 0
         for oid, count in copies.items():
             start = data.index(b"\n", offset) + 1
@@ -356,17 +366,10 @@ class Repository:
                 extra = (count - 1) * (end + 1 - offset)
                 lines = (count - 1) * data.count(b"\n", offset, end + 1)
                 self._charge(extra, lines)
-            if end-start > self.source_limit:
-                blobs[oid] = None
-            else:
-                try:
-                    blobs[oid] = self.text_lines(data[start:end])
-                except UnicodeDecodeError:
-                    blobs[oid] = None
+            yield oid, data[start:end] if end-start <= self.source_limit else None
             offset = end+1
         if offset != len(data):
             raise ReviewError("Unexpected base file output.")
-        return {path: blobs[oid] for path, oid in objects.items()}
 
     @staticmethod
     def text_lines(blob: bytes) -> list[str] | None:

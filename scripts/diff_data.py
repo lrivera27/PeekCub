@@ -2,13 +2,15 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
+from dataclasses import dataclass
 from hashlib import sha256
 import os
 import tempfile
 from threading import Lock
 from typing import TYPE_CHECKING, Final, Iterable, Mapping, NamedTuple, Sequence, TypeAlias, TypedDict
 
-from file_content import fingerprint, new_file
+from encoded_text import structured_file
+from file_content import encoded_changes, fingerprint, new_file
 from local_git import ReviewError, ReviewLimit, safe_path
 from local_watch import CountStamp
 from snapshot import Change, Changes, parse_inventory, parse_patch
@@ -62,9 +64,12 @@ def tracked(repo: LiveRepo, base: str | None, *, staged: bool = False, end: str 
         changes = parse_patch(patch) if patch else {}
     # Raw live changes have no destination blob. A digest covers a paged
     # patch and verifies the file read by a later byte comparison.
+    candidates = [item for name, item in changes.items() if item.get("view") == "bytes" and structured_file(name)]
+    for change in encoded_changes(repo, candidates, detail=True):
+        changes[change["path"]] = change
     for path, change in changes.items():
-        needs_disk = "patch" not in change or change.get("view") == "bytes"
-        if needs_disk and change["kind"] != "D" and not change["objects"][1].strip("0"):
+        needs_disk = "patch" not in change or change.get("view") in ("bytes", "encoded")
+        if needs_disk and "digest" not in change and change["kind"] != "D" and not change["objects"][1].strip("0"):
             change["digest"] = fingerprint(repo, path)
     return changes
 
@@ -101,19 +106,33 @@ def reconcile_untracked(repo: LiveRepo, files: Changes, index: Index, names: lis
     return saved | changes, [name for name in names if name not in restored]
 
 
-def numstat(entries: Iterable[bytes]) -> Counts:
-    # With -z a filename is always literal, and --no-renames gives exactly
-    # one NUL-delimited record per path.
-    result = {}
+@dataclass(frozen=True, slots=True)
+class Numstat:
+    files: Counts
+    candidates: set[str]
+    text_paths: set[str]
+
+
+def numstat(entries: Iterable[bytes]) -> Numstat:
+    # Git reports dashes for binary files, including UTF-16. Explicit
+    # attributes can also force Git to count encoded bytes as lines.
+    result: Counts = {}
+    candidates: set[str] = set()
+    text_paths: set[str] = set()
     for entry in entries:
-        if entry:
-            plus, minus, name = entry.split(b"\t", 2)
-            result[name.decode("utf8")] = (0, 0) if plus == b"-" else (int(plus), int(minus))
-    return result
+        if not entry:
+            continue
+        plus, minus, raw = entry.split(b"\t", 2)
+        name = raw.decode("utf8")
+        result[name] = (0, 0) if plus == b"-" else (int(plus), int(minus))
+        if structured_file(name):
+            (candidates if plus == b"-" else text_paths).add(name)
+    return Numstat(result, candidates, text_paths)
 
 
 # The extra inventory read pays off only for many edits. Allow one large
 # worktree at a time to use extra Git processes across all dashboard readers.
+MAX_PATH_ARGS: Final = 12_000
 MIN_PARALLEL_PATHS: Final = 1024
 READ_JOBS: Final = 4
 MAX_READ_JOBS: Final = 8
@@ -140,7 +159,7 @@ def path_groups(paths: list[bytes]) -> list[list[str]]:
                 path = folder
             filters[path] = None
         # Leave room for Git's own options and quoting on Windows.
-        if sum(len(name)+3 for name in filters) > 12_000:
+        if sum(len(name)+3 for name in filters) > MAX_PATH_ARGS:
             return []
         names = [name.decode("utf8") for name in filters]
         for name in names:
@@ -222,6 +241,57 @@ def large_counts(repo: LiveRepo, base: str | None, args: Sequence[str]) -> bytes
         _large_read.release()
 
 
+def _forced_text(repo: LiveRepo, names: Iterable[str], *, historical: bool) -> set[str]:
+    """Git can report byte-oriented line totals if a diff attribute forces UTF-16 into text mode."""
+    paths = dict.fromkeys(names)
+    if not paths:
+        return set()
+    if not historical and repo.has_attributes is False and not os.path.lexists(repo.common / "info" / "attributes"):
+        return set()
+    # A single lookup for every selected revision. Historical comparisons
+    # use committed attributes, independently of edits in the worktree.
+    options = ("--source=HEAD",) if historical else ()
+    with tempfile.TemporaryFile() as source:
+        for path in paths:
+            safe_path(path)
+            source.write(path.encode("utf8") + b"\0")
+        source.seek(0)
+        try:
+            attributes = repo.read("check-attr", *options, "--stdin", "-z", "diff", stdin=source.fileno())
+        except ReviewError:
+            # Older Git versions lack --source. Keep Git's original counts
+            # when we cannot check historical attributes in isolation.
+            if historical:
+                return set()
+            raise
+    fields = attributes.split(b"\0")
+    if len(fields) != 3 * len(paths) + 1 or fields[-1]:
+        raise ReviewError("Incomplete Git attribute lookup.")
+    forced: set[str] = set()
+    for i, name in enumerate(paths):
+        if fields[3*i] != name.encode("utf8") or fields[3*i+1] != b"diff":
+            raise ReviewError("Unexpected Git attribute order.")
+        if fields[3*i+2] not in (b"unspecified", b"unset"):
+            forced.add(name)
+    return forced
+
+
+def _selected_paths(names: Iterable[str]) -> list[str]:
+    # Leave room for quoting on Windows. With no pathspec, select the
+    # exact names from the complete inventory returned by Git instead.
+    paths = list(dict.fromkeys(names))
+    for path in paths:
+        safe_path(path)
+    return paths if sum(len(name.encode("utf8")) + 3 for name in paths) <= MAX_PATH_ARGS else []
+
+
+def _encoded_records(entries: list[bytes], paths: set[str]) -> list[Change]:
+    files = parse_inventory(b"\0".join(entries))
+    if paths - files.keys():
+        raise ReviewError("File changed while counting. Retrying.")
+    return [change for name, change in files.items() if name in paths and change.get("view") in (None, "bytes")]
+
+
 def _counts(repo: LiveRepo, tip: str | None, staged: bool = False, end: str | None = None, *,
             index_file: str | None = None, memo: Memo | None = None, raw: bytes | None = None) -> Counts:
     args = repo.diff_args(tip, "-z", "--numstat", staged=staged, end=end)
@@ -229,7 +299,16 @@ def _counts(repo: LiveRepo, tip: str | None, staged: bool = False, end: str | No
         raw = large_counts(repo, tip, args)
     if raw is None:
         raw = repo.read(*args, objects_only=bool(end), index_file=index_file)
-    result = numstat(raw.split(b"\0"))
+    counts = numstat(raw.split(b"\0"))
+    counts.candidates.update(_forced_text(repo, counts.text_paths, historical=end is not None))
+    if counts.candidates:
+        args = repo.diff_args(tip, "--raw", "-z", "--numstat", staged=staged, end=end)
+        records = repo.read(*args, *_selected_paths(counts.candidates), objects_only=bool(end), index_file=index_file)
+        candidates = _encoded_records(records.split(b"\0"), counts.candidates)
+        for change in encoded_changes(repo, candidates, detail=False):
+            counts.files[change["path"]] = line_counts(change)
+        return counts.files
+    result = counts.files
     if (memo is not None and result and all(plus or minus for plus, minus in result.values())
             and sum(plus + minus for plus, minus in result.values()) < repo.lines_left):
         memo["numstat"] = tip, raw
@@ -260,7 +339,13 @@ def first_parent_counts(repo: LiveRepo, bases: Mapping[str, str | None]) -> dict
     return _tree_counts(repo, pairs, "--diff-merges=first-parent")
 
 
-def _tree_counts(repo: LiveRepo, pairs: Sequence[tuple[str, str, str | None]], *options: str) -> dict[str, Payload]:
+Comparison: TypeAlias = tuple[str, str, str | None]
+
+
+def _tree_entries(repo: LiveRepo, pairs: Sequence[Comparison], options: Sequence[str],
+                  candidates: Iterable[str] | None = None) -> dict[str, list[bytes]]:
+    paths = _selected_paths(candidates) if candidates is not None else []
+    identifiers = ("--raw",) if candidates is not None else ()
     with tempfile.TemporaryFile() as requests:
         for _, tip, base in pairs:
             # A root has no parent commit. --root compares it to the empty tree.
@@ -268,10 +353,11 @@ def _tree_counts(repo: LiveRepo, pairs: Sequence[tuple[str, str, str | None]], *
             requests.write((tip + parent + "\n").encode("ascii"))
         requests.seek(0)
         raw = repo.read("diff-tree", "--stdin", "--always", "--root", "-r", *options, *repo.diff_options(),
-                        "--ignore-submodules=none", "--numstat", "-z", "--", objects_only=True, stdin=requests)
+                        "--ignore-submodules=none", *identifiers, "--numstat", "-z", "--", *paths,
+                        objects_only=True, stdin=requests)
 
-    # Every header is the requested commit ID followed by NUL. A file entry
-    # always has tabs. Require the entire ordered sequence before using any count.
+    # Each commit ID precedes optional raw header/path pairs, then the
+    # tab-delimited numstat entries. Verify the entire ordered selection.
     fields = raw.split(b"\0")
     results = {}
     pos = 0
@@ -280,12 +366,35 @@ def _tree_counts(repo: LiveRepo, pairs: Sequence[tuple[str, str, str | None]], *
             raise ReviewError("Unexpected commit order in Git summary.")
         pos += 1
         start = pos
+        while identifiers and pos < len(fields) and fields[pos].startswith(b":"):
+            pos += 2
         while pos < len(fields) and b"\t" in fields[pos]:
             pos += 1
-        results[key] = totals(numstat(fields[start:pos]))
+        results[key] = fields[start:pos]
     if pos != len(fields) - 1 or fields[pos]:
         raise ReviewError("Incomplete Git summary.")
     return results
+
+
+def _tree_counts(repo: LiveRepo, pairs: Sequence[Comparison], *options: str) -> dict[str, Payload]:
+    rows = _tree_entries(repo, pairs, options)
+    counts = {key: numstat(entries) for key, entries in rows.items()}
+    text_paths = (path for row in counts.values() for path in row.text_paths)
+    forced = _forced_text(repo, text_paths, historical=True)
+    for row in counts.values():
+        row.candidates.update(forced & row.text_paths)
+    # Only files with unreliable counts need IDs. Batch all visible revisions
+    # together, including repeated occurrences of a file in different commits.
+    selected = [pair for pair in pairs if counts[pair[0]].candidates]
+    if selected:
+        names = (path for key, _, _ in selected for path in counts[key].candidates)
+        raw = _tree_entries(repo, selected, options, names)
+        pending = [(key, change) for key, entries in raw.items()
+                   for change in _encoded_records(entries, counts[key].candidates)]
+        candidates = encoded_changes(repo, [change for _, change in pending], detail=False)
+        for (key, _), change in zip(pending, candidates, strict=True):
+            counts[key].files[change["path"]] = line_counts(change)
+    return {key: totals(row.files) for key, row in counts.items()}
 
 
 def summary(repo: LiveRepo, tip: str, binding: str, index: Index, names: list[str], links: Changes,
@@ -366,7 +475,7 @@ def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], pr
         hunks = change["hunks"]
         added, removed = line_counts(change)
         item: Payload = dict(path=path, version=version, kind=kind, note=change["note"], added=added, removed=removed)
-        for key in ("noNewline", "crlf", "target", "mode", "size", "view", "blocked", "gitlink"):
+        for key in ("noNewline", "crlf", "target", "mode", "encoding", "size", "view", "blocked", "gitlink"):
             if key in change:
                 item[key] = change[key]
         modified = kind == "M" and bool(hunks) and not item["note"]
@@ -383,11 +492,12 @@ def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], pr
         diff.append(item)
 
     try:
-        sources = repo.base_files({path: files[path]["objects"][0] for path in need_base})
+        sources = repo.base_files({path: files[path]["objects"][0] for path in need_base
+                                   if "decodedBase" not in files[path]})
     except ReviewLimit:
         sources = dict.fromkeys(need_base)
     for path, item in need_base.items():
-        lines = sources[path]
+        lines = files[path]["decodedBase"] if "decodedBase" in files[path] else sources[path]
         if lines is None:
             item.update(note="Git patch", view="patch")
             item.pop("edits", None)

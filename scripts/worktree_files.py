@@ -13,11 +13,13 @@ from file_content import BYTE_PAGE, require_regular, saved_file
 from live_git import Checkout, LiveRepo
 from local_git import ReviewError, link, local_directory, safe_path
 from snapshot import require
+from encoded_text import encoding_name, decode_text, structured_file, wide_encoding
 
 TEXT_PAGE: Final = 1024 * 1024
 TEXT_EDGE: Final = 4096
 # A UTF-8 character can leave three continuation bytes and a CRLF at EOF.
 TEXT_TRAILER: Final = 3 + len(b"\r\n")
+WIDE_TRAILER: Final = 2 + len("\r\n".encode("utf-16-le"))
 SAMPLE_SIZE: Final = 65536
 MAX_SCAN_ENTRIES: Final = 400_000
 MAX_EXCLUDE_LENGTH: Final = 8192
@@ -44,6 +46,7 @@ class FileSource(TypedDict):
     page: int
     pages: int
     view: str
+    encoding: NotRequired[str]
     note: NotRequired[str]
 
 
@@ -253,15 +256,35 @@ def text_boundary(data: bytes, offset: int, eof: bool) -> int:
     return offset
 
 
-def text_block(source: BinaryIO, size: int, number: int, pages: int) -> tuple[bytes, int]:
+def wide_boundary(data: bytes, offset: int, eof: bool, codec: str) -> int:
+    """A UTF-16 page must start on a complete code point, preferably after a newline."""
+    if offset == 0 or offset == len(data):
+        return offset
+    newline = "\n".encode(codec)
+    if data[offset-2:offset] == newline:
+        return offset
+    for at in range(offset, min(len(data), offset + TEXT_EDGE) - 1, 2):
+        if data[at:at+2] == newline and (not eof or at+2 < len(data)):
+            return at+2
+    order = "little" if codec == "utf-16-le" else "big"
+    previous = int.from_bytes(data[offset-2:offset], order)
+    return offset+2 if 0xd800 <= previous <= 0xdbff else offset
+
+
+def text_block(source: BinaryIO, size: int, number: int, pages: int,
+               codec: str | None = None) -> tuple[bytes, int]:
     start = number * TEXT_PAGE
     stop = size if number + 1 == pages else start + TEXT_PAGE
-    origin = max(0, start - 1)
+    origin = max(0, start - (2 if codec else 1))
     source.seek(origin)
     count = min(size, stop + TEXT_EDGE) - origin
     data = source.read(count)
     require(len(data) == count, "File changed during refresh. Retrying.")
     eof = origin + len(data) == size
+    if codec:
+        first = wide_boundary(data, start - origin, eof, codec)
+        last = wide_boundary(data, stop - origin, eof, codec)
+        return data[first:last], origin + first
     first = text_boundary(data, start - origin, eof)
     last = text_boundary(data, stop - origin, eof)
     return data[first:last], origin + first
@@ -293,15 +316,18 @@ def read_source(repo: LiveRepo, selected: FileRow, number: int, binary_hint: obj
         size = entry.st_size
         stamp = (selected["id"], entry.st_dev, entry.st_ino, entry.st_mtime_ns, entry.st_ctime_ns, size)
         sample = source.read(SAMPLE_SIZE)
-        binary = binary_hint == stamp or not text_sample(sample, len(sample) == size)
+        codec = wide_encoding(sample) if structured_file(selected["path"]) else None
+        binary = binary_hint == stamp or not codec and not text_sample(sample, len(sample) == size)
         discovered: SourceStamp | None = None
         lines: list[str] | None = None
         if not binary:
-            number, pages = page_number(number, size - TEXT_TRAILER, TEXT_PAGE)
-            data, offset = text_block(source, size, number, pages)
+            trailer = WIDE_TRAILER if codec else TEXT_TRAILER
+            number, pages = page_number(number, size - trailer, TEXT_PAGE)
+            data, offset = text_block(source, size, number, pages, codec)
             try:
-                lines = repo.text_lines(data)
-            except UnicodeDecodeError:
+                text = decode_text(data, codec, first=offset == 0).encode("utf8") if codec else data
+                lines = repo.text_lines(text)
+            except UnicodeError:
                 lines = None
         if not binary and lines is None:
             discovered = stamp
@@ -319,6 +345,8 @@ def read_source(repo: LiveRepo, selected: FileRow, number: int, binary_hint: obj
         version.update(data)
         result = FileSource(id=selected["id"], path=selected["path"], version=version.hexdigest(),
                             size=size, lines=lines, page=number, pages=pages, view=view)
+        if view == "text" and codec:
+            result["encoding"] = encoding_name(codec)
         if not size:
             result["note"] = "Empty file"
         return result, discovered

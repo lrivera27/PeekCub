@@ -2,7 +2,8 @@
 
 // Keep the sidebar and file navigation live while reading one bounded page.
 function pagedFile(panes,file,load,labels,saved){
-  let current;
+  let current,hex=saved?.hex||false;
+  const language=structuredSyntax.language(file.path),format=language?.toUpperCase();
   const viewer=el('section','pageViewer'),bar=el('div','pageBar'),body=el('pre','pageBody');
   body.tabIndex=0;
   body.setAttribute('aria-label',file.path);
@@ -17,8 +18,18 @@ function pagedFile(panes,file,load,labels,saved){
   }
   function controls(data){
     const {number,pages,sizes}=data;
-    const title=sizes?file.note+' · '+sizes.map(n=>n.toLocaleString()).join(' → ')+' bytes':file.note;
+    const name=data.preview?format+' preview':file.note;
+    const title=sizes?name+' · '+sizes.map(n=>n.toLocaleString()).join(' → ')+' bytes':name;
     bar.replaceChildren(el('strong','',title));
+    if(data.preview){
+      const toggle=el('button','smallButton',hex?'Show '+format:'Show hex');
+      toggle.onclick=()=>{
+        hex=!hex;
+        text(toggle,hex?'Show '+format:'Show hex');
+        contents(data);
+      };
+      bar.append(toggle);
+    }
     if(pages<2)return;
     if(data.previousChange!=null)button('Previous difference',data.previousChange);
     button('Previous page',number-1,number>0);
@@ -83,6 +94,52 @@ function pagedFile(panes,file,load,labels,saved){
     }
     body.append(el('div','byteLegend','− '+labels[0]+'    + '+labels[1]),lines);
   }
+  function previewPage(value,changes=[]){
+    const code=el('code','previewPage');
+    const rows=value.split('\n'),read=structuredSyntax.reader(language,rows);
+    // New files may contain an entire page of tiny tokens. Bound the
+    // number of spans just as the regular reader bounds its visible rows.
+    let budget=4096,start=0,index=0;
+    for(let n=0;n<rows.length;n++){
+      if(n)code.append('\n');
+      if(budget<=0){
+        code.append(rows.slice(n).join('\n'));
+        break;
+      }
+      // Page-wide changes use character offsets. Clip each one to this
+      // source line so syntax and changed fragments can share their spans.
+      const end=start+rows[n].length,edits=[];
+      while(changes[index]&&changes[index][1]<=start)index++;
+      for(let i=index;changes[i]&&changes[i][0]<end;i++){
+        edits.push([Math.max(0,changes[i][0]-start),Math.min(end,changes[i][1])-start]);
+      }
+      start=end+1;
+      renderCode(code,rows[n],language,edits,null,-1,()=>{
+        const ranges=read(n);
+        budget-=ranges.length+1;
+        return ranges;
+      });
+    }
+    return code;
+  }
+  function contents(data){
+    body.replaceChildren();
+    if(data.preview&&!hex){
+      const pair=el('div','previewPages');
+      const edits=wordChanges(data.preview[0].text,data.preview[1].text,true);
+      data.preview.forEach(({text,encoding},side)=>{
+        if(!encoding)return;
+        const pane=el('section',side?'after':'before');
+        const heading=[side?'After':'Before',labels[side],encoding].join(' · ');
+        pane.append(el('strong','',heading),previewPage(text,edits[side]));
+        pair.append(pane);
+      });
+      body.append(pair);
+    }else if(data.view==='bytes')bytes(data);
+    else if(data.view==='patch')patch(data.text.replaceAll('\r','␍'));
+    else if(language)body.append(previewPage(data.text));
+    else body.textContent=data.text;
+  }
   async function show(number,position){
     current=number;
     const navigating=bar.contains(document.activeElement);
@@ -94,10 +151,7 @@ function pagedFile(panes,file,load,labels,saved){
       if(!viewer.isConnected)return;
       if(!data||data.reason)throw Error(data?.reason||'File unavailable. Refresh the review.');
       controls(data);
-      body.replaceChildren();
-      if(data.view==='bytes')bytes(data);
-      else if(data.view==='patch')patch(data.text.replaceAll('\r','␍'));
-      else body.textContent=data.text;
+      contents(data);
       body.scrollTop=position?.top||0;
       body.scrollLeft=position?.left||0;
     }catch(error){
@@ -110,5 +164,5 @@ function pagedFile(panes,file,load,labels,saved){
     }
   }
   show(saved?.number||0,saved);
-  return ()=>({number:current,top:body.scrollTop,left:body.scrollLeft});
+  return ()=>({number:current,top:body.scrollTop,left:body.scrollLeft,hex});
 }

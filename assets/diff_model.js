@@ -182,20 +182,26 @@ function upperBound(values,number){
 
 // Token matching is independent of the language highlighter. Preserve whitespace
 // differences and refine one-token replacements to the changed characters.
-function wordChanges(a,b){
-  const none=[[],[]];
-  if(!a||!b||a===b||a.length+b.length>6000)return none;
+function wordChanges(a,b,structured){
+  const result=[[],[]];
+  if(!a||!b||a===b)return result;
+  let i=0,j=0,oldAt=0,newAt=0;
+  // A minified file can be one long line. Trim common ends in linear
+  // time whenever the quadratic token comparison would exceed its budget.
+  function changedMiddle(){
+    if(structured)delta(a.length,b.length);
+    return result;
+  }
+  if(a.length+b.length>6000)return changedMiddle();
   const tokens=s=>Array.from(s.matchAll(/[\p{L}\p{N}_$]+|\s+|=>|==|!=|>=|<=|&&|\|\||\?\?|\S/gu));
   const x=tokens(a),y=tokens(b),m=x.length,n=y.length;
-  if(!m||!n||m*n>36000)return none;
+  if(!m||!n||m*n>36000)return changedMiddle();
   const width=n+1,score=new Uint16Array((m+1)*width);
   for(let i=m-1;i>=0;i--)for(let j=n-1;j>=0;j--){
     const k=i*width+j;
     const weight=x[i][0]===y[j][0]?(x[i][0].trim()?Math.min(16,x[i][0].length)+2:1):0;
     score[k]=Math.max(score[k+width],score[k+1],score[k+width+1]+weight);
   }
-  let i=0,j=0,oldAt=0,newAt=0;
-  const result=[[],[]];
   function delta(oldEnd,newEnd){
     let left=oldAt,right=newAt;
     const limit=Math.min(oldEnd-left,newEnd-right);
@@ -230,7 +236,7 @@ function wordRanges(doc,side,line){
   const left=side?other:line,right=side?line:other;
   if(!doc.words.has(left)){
     if(doc.words.size>=1000)doc.words.clear();
-    doc.words.set(left,wordChanges(doc.lines[0][left-1],doc.lines[1][right-1]));
+    doc.words.set(left,wordChanges(doc.lines[0][left-1],doc.lines[1][right-1],!!doc.tokens));
   }
   return doc.words.get(left)[side];
 }

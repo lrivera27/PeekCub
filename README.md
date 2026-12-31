@@ -82,7 +82,9 @@ In the file tree, **Home** and **End** reach the first and last visible rows. **
 
 On Windows, PeekCub listens for changes in the selected repository, visible live Story slices, the open diff and **All files**. Saves, new commits and linked worktrees can appear between periodic checks. When the same files are still in the diff, PeekCub can update just the edited files. Changes to the index, branch or file list trigger a full check. Press **R** to request a full check at any time. If notifications are unavailable, the viewer polls Git.
 
-Large files and patches open in pages. Enter a page number and press Enter to jump. Binary and non-UTF-8 files show bytes before and after, with **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
+**Changes** and **All files** highlight SQL, JSON and TOML. SQL highlighting distinguishes keywords, types, quoted identifiers and comments. JSON keys and values keep their original spelling and order, including in JSONC and JSON Lines. TOML highlighting distinguishes table headers, dotted keys, dates and multiline strings. Use **Inline** or **Split** to compare the original text. PeekCub never runs SQL or connects to a database.
+
+PeekCub reads UTF-8 and recognizes UTF-16 SQL, JSON and TOML files with a byte order mark or a clear byte pattern. Large files and patches open in pages. Enter a page number and press Enter to jump. Tracked UTF-16 files over the inline limit have a text preview with **Show hex** for the original bytes. **Paged** marks files compared by byte offset and excluded from line totals. Binary files and unsupported encodings show bytes before and after. Use **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
 
 PeekCub keeps the path list separate from the inline text budget. A blocked file stays in the list with the reason. If PeekCub cannot verify the inventory or Git ignore rules, the review pauses. An incomplete slice cannot be marked reviewed. Git-ignored new files remain private. A submodule entry shows commit changes, removal, or uncommitted work. Review files inside the submodule separately.
 

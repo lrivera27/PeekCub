@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     import sqlite3
 
 from live_git import Checkout, LiveChecks, LiveRepo, pinned, scan
-from local_watch import ChangeHint, count_current
+from local_watch import ChangeHint, PathInventory, count_current
 from local_git import MAX_INPUT, ReviewError, local_directory
 from snapshot import require
 from worktrees import Record, digest, project_id, worktree_id
@@ -723,7 +723,7 @@ class StorySummaries:
             result["numstat"] = counts
             budget -= len(counts[1])
         paths = memo.get("paths")
-        if isinstance(paths, tuple) and not paths[3] and self._fits(paths[2], budget):
+        if isinstance(paths, PathInventory) and not paths.gitlinks and self._fits(paths.paths, budget):
             result["paths"] = paths
         index = memo.get("index")
         if isinstance(index, tuple) and not index[2]:

@@ -15,6 +15,8 @@ class Change(TypedDict, total=False):
     note: str | None
     objects: list[str]
     mode: str
+    encoding: str
+    decodedBase: list[str]
     view: str
     counts: tuple[int, int]
     hunks: list[Hunk]

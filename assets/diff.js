@@ -13,7 +13,7 @@ const Diff=(()=>{
   const foldFiles=$('foldFiles'),fileWindow=fileTreeWindow(list,treeButton);
   let tree=null,visible=null;
   const inventory=new Map();
-  let additions=0,deletions=0,metaStamp=null;
+  let additions=0,deletions=0,paged=0,metaStamp=null;
   const filterFolders=new Set();
   let matches=[],selectedSide=1,listOpen=true,split=false,grouped=true,resizeFrame=0;
   let search=null,hit=null,sensitive=false,searchTimer,changedRows=[],positionsBeforeSearch=null;
@@ -201,19 +201,33 @@ const Diff=(()=>{
     $('diff').hidden=true;
   }
 
+  const withoutLineTotals=file=>file.view==='encoded'&&!file.added&&!file.removed?1:0;
+  function fileTotals(target,added,removed,previews){
+    if(!previews)return stats(target,added,removed);
+    const key=added+':'+removed+':'+previews;
+    if(target.dataset.stat===key)return;
+    if(added||removed)stats(target,added,removed);
+    else target.replaceChildren();
+    const label=el('span','pagedTotal',previews===1?'Paged':previews+' paged');
+    label.title='Line counts exclude large files compared by byte offset';
+    target.dataset.stat=key;
+    target.append(label);
+  }
+
   function orderFiles(){
     const samePaths=refreshFileTree(tree,files,grouped);
     if(!samePaths)tree=buildFileTree(files,grouped);
     files=tree.files;
-    additions=deletions=0;
+    additions=deletions=paged=0;
     if(snapshot.browse)return samePaths;
     for(const node of tree.leaves){
       inventory.get(node.path).node=node;
       const f=node.file;
       additions+=f.added;
       deletions+=f.removed;
+      paged+=withoutLineTotals(f);
     }
-    stats($('overallStats'),additions,deletions);
+    fileTotals($('overallStats'),additions,deletions,paged);
     return samePaths;
   }
   function applyUpdates(next){
@@ -237,10 +251,11 @@ const Diff=(()=>{
       node.file=files[node.start]=file;
       additions+=file.added-old.added;
       deletions+=file.removed-old.removed;
+      paged+=withoutLineTotals(file)-withoutLineTotals(old);
       const row=visible.fileRows.get(file.path),button=fileWindow.buttons.get(row);
       if(button)paintTreeButton(row,button);
     }
-    stats($('overallStats'),additions,deletions);
+    fileTotals($('overallStats'),additions,deletions,paged);
     if(current&&redraw)drawFile('resume',{partial:true});
   }
   function browse(data,requested,saved,read){
@@ -340,7 +355,7 @@ const Diff=(()=>{
     else if(f.target)name.append(el('small','fileDir','  Staged'));
     if(!grouped&&directory(f.path))name.append(el('small','fileDir','  '+directory(f.path)));
     const num=el('span','numstat');
-    stats(num,f.added,f.removed);
+    fileTotals(num,f.added,f.removed,withoutLineTotals(f));
     button.replaceChildren(glyph,name,num);
   }
   function visibleAncestor(path){
@@ -557,7 +572,7 @@ const Diff=(()=>{
     const [old,newer]=file.noNewline||[];
     text($('ending'),old||newer?'No final newline '+(old&&newer?'on both sides':old?'before':'after'):'');
     // Keep the focused commit button in place across live saves.
-    const stamp=JSON.stringify([...labels(),file.kind,file.mode]);
+    const stamp=JSON.stringify([...labels(),file.kind,file.mode,file.encoding]);
     if(stamp===metaStamp)return;
     metaStamp=stamp;
     const meta=$('meta');
@@ -568,6 +583,7 @@ const Diff=(()=>{
     badge.dataset.kind=file.kind;
     meta.append(badge);
     if(file.mode)meta.append(el('code','',file.mode));
+    if(file.encoding)meta.append(el('code','',file.encoding));
   }
   function showPath(path){
     // Keep a scrolled path in place and avoid a forced layout on every save.
@@ -585,7 +601,7 @@ const Diff=(()=>{
   function fileHeader(){
     const f=source||now();
     showPath(f.path);
-    if(!source)stats($('fileStats'),f.added,f.removed);
+    if(!source)fileTotals($('fileStats'),f.added,f.removed,withoutLineTotals(f));
     updateMeta();
     const single=!!source||!!f.note||f.kind==='A'||f.kind==='D';
     $('sideBySide').disabled=single;
@@ -636,6 +652,9 @@ const Diff=(()=>{
     layout=layoutDocument(doc,paired);
     changedRows=layout.sections.map(h=>h.start);
     doc.language=source?.view==='bytes'?'plain':syntaxOf(f.path);
+    if(doc.language!=='plain'&&structuredSyntax.language(f.path)){
+      doc.tokens??=doc.lines.map(lines=>structuredSyntax.reader(doc.language,lines));
+    }
     const sides=paired?[0,1]:[f.kind==='D'?0:1];
     for(const side of sides){
       if(paired){
@@ -767,8 +786,9 @@ const Diff=(()=>{
     gutter.append(el('b','',change?(side?'+':'−'):''));
     const code=el('code');
     const target=hit?.row===n&&(hit.side===side||!change)?hit.start:-1;
+    const readTokens=doc.tokens?()=>doc.tokens[side](number-1):null;
     renderCode(code,doc.lines[side][number-1],doc.language,
-      change?wordRanges(doc,side,number):[],search?.regex,target);
+      change?wordRanges(doc,side,number):[],search?.regex,target,readTokens);
     if(change&&doc.crlf){
       const cr=doc.crlf[side].has(number);
       const final=doc.file.noNewline?.[side]&&number===doc.lines[side].length;

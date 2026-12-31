@@ -11,7 +11,7 @@ import stat
 import struct
 from threading import Lock
 import time
-from typing import TYPE_CHECKING, Final, TypeAlias, TypedDict
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias, TypedDict
 
 from local_git import ReviewError, link, local_directory, safe_path
 
@@ -21,12 +21,19 @@ if TYPE_CHECKING:
 
 FileStamp: TypeAlias = tuple[int, int, int, int, int]
 IndexStamp: TypeAlias = tuple[int, int, int]
-PathInventory: TypeAlias = tuple[tuple[str, IndexStamp | None], float, list[str], dict[str, str]]
 Snapshot: TypeAlias = tuple[str, str]
 Notification: TypeAlias = tuple[int, str]
 MAX_WAIT_HANDLES: Final = 64  # Windows MAXIMUM_WAIT_OBJECTS
 WAIT_MILLISECONDS: Final = 2000  # Bound abandoned requests after a tab change
 WAIT_TIMEOUT: Final = 258
+
+
+class PathInventory(NamedTuple):
+    stamp: tuple[str, IndexStamp | None]
+    expires: float
+    paths: list[str]
+    gitlinks: dict[str, str]
+    indexed_attributes: bool
 
 
 class ListActivity(TypedDict):
@@ -99,8 +106,8 @@ class CountStamp:
         # Keep list reuse cheap even on very large worktrees. Native watches
         # and periodic scans still cover every file, including newly added ones.
         # Small checkouts can also cover the first save of a clean tracked file.
-        if inventory and len(inventory[2]) <= self.max_files:
-            names = chain(names, inventory[2])
+        if inventory and len(inventory.paths) <= self.max_files:
+            names = chain(names, inventory.paths)
         selected = {""}
         for name in islice(names, self.max_files):
             safe_path(name)

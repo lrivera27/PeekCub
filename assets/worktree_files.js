@@ -116,7 +116,7 @@ function sourceSummary(file){
     bytes>=1024?(bytes/1024).toFixed(1)+' KB':bytes===1?'1 byte':bytes+' bytes';
   const kind=file.view==='bytes'?'Hex preview':file.pages>1?'Text preview':
     count.toLocaleString()+(count===1?' line':' lines');
-  return kind+' · '+size;
+  return [kind,file.encoding,size].filter(Boolean).join(' · ');
 }
 
 function sourceMeta(file,read){

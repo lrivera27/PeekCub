@@ -113,8 +113,13 @@ Review a change
   skip untracked files under bin/ and obj/ at any depth, even without a
   .gitignore. All files still lists them if Git allows them. Tracked and
   staged changes remain visible.
+  Changes and All files highlight SQL, JSON and TOML, including UTF-8
+  and recognized UTF-16 files. Use Inline or Split to compare changes.
+  PeekCub never runs SQL or connects to a database.
   Large files and patches open in pages. Enter a page number and press
-  Enter to jump. Binary and non-UTF-8 files show bytes before and after.
+  Enter to jump. Large tracked UTF-16 files offer a text preview and
+  Show hex. These byte-based pages do not contribute line totals.
+  Binary files and unsupported encodings show bytes before and after.
   Next difference jumps to the next page containing a changed byte.
   The file tree groups changes by folder. Click a folder to collapse it,
   Alt+click to toggle all its descendants, or use Collapse all above the tree.
