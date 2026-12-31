@@ -211,10 +211,9 @@ def commit_titles(repo: LiveRepo, tips: Mapping[Path, str], cache: Titles) -> Ti
 
 class Worktrees:
     def __init__(self, roots: Iterable[Path] | Callable[[], Iterable[Path]] = (), *,
-                 store: RepositoryStore | None = None, restore: bool = True) -> None:
+                 store: RepositoryStore | None = None) -> None:
         self.roots: Callable[[], Iterable[Path]] = roots if isinstance(roots, Callable) else lambda: roots
         self.store = store or RepositoryStore(None)
-        self.restore = restore
         self.selected: set[Path] = set()
         self.layout = RepositoryOrder()
         self.warning = ""
@@ -249,14 +248,6 @@ class Worktrees:
         with self.discovery:
             return [project_id(root / ".git") for root in self.selected]
 
-    def catalog(self, available: list[RepositoryRow]) -> list[RepositoryRow]:
-        """Keep saved folders visible without registering an unverified checkout."""
-        present = {row["group"] for row in available}
-        with self.discovery:
-            saved = [repository_row(root / ".git") for root in sorted(self.selected)]
-        missing: list[RepositoryRow] = [{**row, "unavailable": True} for row in saved if row["group"] not in present]
-        return [*available, *missing]
-
     def arrange(self, data: object) -> VisibleOrder:
         change = order_change(data)
         groups = {change.group} if isinstance(change, Favorite) else set(change.groups)
@@ -285,14 +276,19 @@ class Worktrees:
                 for group in self.projects.keys() - projects.keys():
                     self._forget(self.projects.pop(group))
                 self.locations = locations
-                return [self.projects.setdefault(key, Project(path)).description() for key, path in projects.items()]
+                rows = [self.projects.setdefault(key, Project(path)).description() for key, path in projects.items()]
+            # Missing folders retain their cards but never receive a worktree registration.
+            for root in sorted(self.selected):
+                row = repository_row(root / ".git")
+                if row["group"] not in projects:
+                    rows.append({**row, "unavailable": True})
+            return rows
 
     def _locations(self) -> tuple[Path, ...]:
         try:
             snapshot = self.store.snapshot()
             self.layout = snapshot.layout
-            if self.restore:
-                self.selected = set(snapshot.folders.values())
+            self.selected = set(snapshot.folders.values())
             self.warning = ""
         except ReviewError as exc:
             # Keep the last known folders and let automatic discovery continue.
@@ -353,7 +349,7 @@ class Worktrees:
     def public(self) -> list[WorktreeRow]:
         """Keep the original full-inventory route available to existing clients."""
         repositories = self.repositories()
-        groups = [repo["group"] for repo in repositories]
+        groups = [repo["group"] for repo in repositories if not repo.get("unavailable")]
         if len(groups) <= 1:
             return [row for group in groups for row in self._refresh(group, "titles")]
         with ThreadPoolExecutor(max_workers=3) as pool:

@@ -98,7 +98,6 @@ class ReviewProcessor:
         projects = request.server.repositories()
         if request.headers.get("X-PeekCub-Catalog") == "1":
             trees = request.server.trees
-            projects = trees.catalog(projects)
             layout = trees.layout.visible({project["group"] for project in projects})
             return request.reply(200, dict(repositories=projects, saved=trees.saved_groups(),
                                            layout=layout, warning=trees.warning))
@@ -134,8 +133,7 @@ class ReviewProcessor:
 
             server.trees.forget(selected)
             # Reconcile existing registrations with automatically discovered roots.
-            projects = server.trees.catalog(server.repositories())
-            return request.reply(200, dict(repositories=projects, saved=server.trees.saved_groups()))
+            return request.reply(200, dict(repositories=server.repositories(), saved=server.trees.saved_groups()))
         except ReviewError as error:
             return request.reply(400, dict(error=str(error)))
         except (ValueError, RecursionError):

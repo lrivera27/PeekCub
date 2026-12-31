@@ -373,7 +373,10 @@ class RepositoryFolderTests(DashboardCase):
         moved = self.folder / "offline"
         self.one.rename(moved)
         with Dashboard(preferences=self.preferences) as reopened:
-            self.assertEqual(reopened.repositories(), [])
+            offline, = reopened.repositories()
+            self.assertTrue(offline["unavailable"])
+            self.assertEqual(offline["group"], self.first)
+            self.assertEqual(reopened.list_trees(), [])
             self.assertEqual(reopened.trees.saved()[0]["group"], self.first)
             moved.rename(self.one)
             sut = reopened.repositories
@@ -446,18 +449,18 @@ class RepositoryFolderTests(DashboardCase):
             row, = reopened.repositories()
             self.assertEqual(row["location"], str(self.two))
 
-    def test_explicit_cli_scope_does_not_expand_to_the_saved_list(self) -> None:
+    def test_explicit_roots_include_the_saved_list_without_duplicate_projects(self) -> None:
         # Arrange
         with self._session(self.one) as app:
             self._open(app)
-        with Dashboard(roots=[self.two], preferences=self.preferences, restore_repositories=False) as scoped:
+        with Dashboard(roots=[self.two], preferences=self.preferences) as scoped:
             sut = scoped.repositories
 
             # Act
-            row, = sut()
+            rows = sut()
 
             # Assert
-            self.assertEqual(row["location"], str(self.two))
+            self.assertCountEqual([row["group"] for row in rows], [self.first, self.second])
             self.assertEqual(scoped.trees.saved()[0]["location"], str(self.one))
 
     def test_database_failure_does_not_hide_automatically_discovered_folders(self) -> None:

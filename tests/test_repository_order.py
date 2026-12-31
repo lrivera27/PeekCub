@@ -109,7 +109,7 @@ class RepositoryOrderTests(RepositoryOrderCase):
         self._arranged()
         self.cedar.rename(self.home.parent / "Offline")
         with Dashboard(preferences=self.preferences) as app:
-            self.assertEqual(len(app.repositories()), 3)
+            self.assertEqual(len(app.repositories()), 4)
             sut = app.trees.arrange
 
             # Act
@@ -122,11 +122,10 @@ class RepositoryOrderTests(RepositoryOrderCase):
             reopened.repositories()
             self.assertEqual(reopened.trees.layout, RepositoryOrder((self.c, self.d), (self.d, self.a, self.c, self.b)))
 
-    def test_scoped_launch_applies_preferences_only_to_requested_repositories(self) -> None:
+    def test_launch_with_paths_includes_all_saved_projects_and_their_preferences(self) -> None:
         # Arrange
         self._arranged()
-        with running(Dashboard(roots=[self.dune, self.atlas], preferences=self.preferences,
-                               restore_repositories=False)) as app:
+        with running(Dashboard(roots=[self.dune, self.atlas], preferences=self.preferences)) as app:
             sut = fetch
 
             # Act
@@ -134,9 +133,9 @@ class RepositoryOrderTests(RepositoryOrderCase):
 
             # Assert
             assert isinstance(catalog, dict)
-            self.assertEqual(catalog["layout"], {"favorites": [self.d], "order": [self.d, self.a]})
-            self.assertEqual(len(catalog["repositories"]), 2)
-            self.assertEqual(catalog["saved"], [])
+            self.assertEqual(catalog["layout"], {"favorites": [self.c, self.d], "order": self.custom})
+            self.assertEqual(len(catalog["repositories"]), 4)
+            self.assertCountEqual(catalog["saved"], self.original)
 
     def test_other_windows_can_add_stars_without_losing_an_existing_move(self) -> None:
         # Arrange

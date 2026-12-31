@@ -80,14 +80,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
     allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
 
     def __init__(self, port: int = 0, roots: Iterable[Path] | Callable[[], Iterable[Path]] = (),
-                 preferences: Path | None = None, *, restore_repositories: bool = True) -> None:
+                 preferences: Path | None = None) -> None:
         self.preferences = Preferences(preferences)
         self.choose_checkout: Callable[[], Path | None] | None = None
         self.updates: AppUpdates | None = None
         self.offline = False
         self.picker_lock = threading.Lock()
         store = RepositoryStore(preferences.with_name("repositories.sqlite3") if preferences else None)
-        self.trees = Worktrees(roots, store=store, restore=restore_repositories)
+        self.trees = Worktrees(roots, store=store)
         self.picker = RepositoryPicker(self.trees, AddRepositoriesUseCase(self.trees))
         if getattr(__loader__, "archive", None):
             self.shell = __loader__.get_data("viewer.html")
