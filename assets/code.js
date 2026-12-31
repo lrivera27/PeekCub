@@ -19,7 +19,8 @@ const codeSyntax=(()=>{
     cpp:/\/[/*]|R"[^()\\\s]{0,16}\(|"|(?<!\d)'|'(?!\d)/g,
     nested:/\/[/*]|"""|["']/g,
     rust:/\/[/*]|r#*"|"|'(?![A-Za-z_]\w*\b(?!'))/g,
-    css:/\/\*|["']/g,
+    css:/\burl\((?=\s*(?:[a-z][\w+.-]*:)?\/\/)|\/\*|["']/gi,
+    stylesheet:/\burl\((?=\s*(?:[a-z][\w+.-]*:)?\/\/)|\/[/*]|["']/gi,
     python:/"""|'''|["'#]/g,
     ruby:/^=begin(?=\s|$)|["'#]/g,
     powershell:/<#|@["'](?=\r?$)|\x60.|["'#]/g,
@@ -39,6 +40,7 @@ const codeSyntax=(()=>{
     if(/\.rs$/i.test(path))return 'rust';
     if(/\.(?:kt|kts|swift|scala)$/i.test(path))return 'nested';
     if(/\.css$/i.test(path))return 'css';
+    if(/\.(?:scss|less)$/i.test(path))return 'stylesheet';
     if(/\.(?:py|pyw|pyi)$/i.test(path))return 'python';
     if(/\.rb$/i.test(path))return 'ruby';
     if(/\.(?:ps1|psm1|psd1)$/i.test(path))return 'powershell';
@@ -79,10 +81,12 @@ const codeSyntax=(()=>{
     if(marker==='<!--')return {end:'-->',kind:'comment'};
     if(marker==='=begin')return {end:'=end',kind:'comment'};
     if(marker==='<![CDATA[')return {end:']]>',kind:'string',multi:true};
+    if(marker.endsWith('(')&&(language==='css'||language==='stylesheet'))return {end:')',kind:'string',escape:'\\'};
     if(language==='cpp'&&marker.startsWith('R"'))return {end:')'+marker.slice(2,-1)+'"',kind:'string',multi:true};
     if(language==='rust'&&marker[0]==='r')return {end:'"'+marker.slice(1,-1),kind:'string',multi:true};
     if(language==='powershell'&&marker[0]==='@')return {end:marker[1]+'@',kind:'string',multi:true};
     const quote=marker.at(-1),verbatim=marker.includes('@');
+    if(language==='shell'&&quote==="'")return {end:quote,kind:'string',multi:true};
     if(language==='powershell')return {end:quote,kind:'string',multi:true,escape:quote==='"'?'\x60':'',doubled:true};
     if(language==='javascript'&&quote==='\x60')return {end:quote,kind:'string',multi:true,template:true,escape:'\\'};
     const triple=marker.endsWith(quote.repeat(3));
@@ -142,6 +146,8 @@ const codeSyntax=(()=>{
   // looks like a block opener. Only try a literal where an expression fits.
   const regexLiteral=/\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^\\/\[])+\/[dgimsuvy]*/y;
   function regexEnd(value,start){
+    // The slash of a JSX closing tag belongs to the tag.
+    if(value[start-1]==='<')return start+1;
     let prior=start-1;
     while(prior>=0&&/\s/.test(value[prior]))prior--;
     const returned=prior>=5&&value.startsWith('return',prior-5);
@@ -190,6 +196,9 @@ const codeSyntax=(()=>{
       }
       if(language==='powershell'&&marker[0]==='\x60')continue;
       if(language==='shell'&&marker[0]==='\\')continue;
+      // An apostrophe in running text does not open an attribute value.
+      const markup=language==='markup'||language==='razor';
+      if(markup&&marker==="'"&&/[\p{L}\p{N}]/u.test(value[start-1]||''))continue;
       const span=opening(marker,language);
       if(state)span.parent=state;
       state=span;

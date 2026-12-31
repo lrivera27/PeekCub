@@ -348,3 +348,26 @@ class CommentSyntaxTests(StructuredBrowserCase):
             "e.sh": ["# size"],
             "f.yml": ["# end"],
         })
+
+    def test_comments_after_tags_urls_and_apostrophes_are_still_visible(self) -> None:
+        # Arrange
+        self.file("a.tsx", "const element = <div>Example</div>; /* note\ninside */\n")
+        self.file("b.html", "<p>Don't forget</p> <!-- note\ninside -->\n")
+        self.file("c.scss", ".logo { background: url(https://example.org/icon.png); /* note\ninside */ }\n")
+        self.file("d.sh", "echo 'C:\\' # note\n# next\n")
+        self.file("e.razor", "<div>It's ready</div> @* note\ninside *@\n")
+        self.file("f.less", ".logo { background: url(//example.org/icon.png); } // note\n")
+        sut = self._checkout()
+
+        # Act
+        sut.click()
+
+        # Assert
+        self._expect_files({
+            "a.tsx": ["/* note", "inside */"],
+            "b.html": ["<!-- note", "inside -->"],
+            "c.scss": ["/* note", "inside */"],
+            "d.sh": ["# note", "# next"],
+            "e.razor": ["@* note", "inside *@"],
+            "f.less": ["// note"],
+        })
