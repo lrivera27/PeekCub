@@ -317,8 +317,8 @@ class InventoryBrowserTests(InventoryCase):
         # Arrange
         self.git("worktree", "add", "-q", "--detach", str(self.linked))
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
-        self.page.route("**/api/worktrees/*", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
+        self.page.route("**/api/worktrees/*", lambda route: held.append(route))
         self.card.click()
         self.expect(self.find(".watchRow").filter(has_text="Detached HEAD")).to_be_visible()
         sut = self.git
@@ -400,7 +400,7 @@ class InventoryBrowserTests(InventoryCase):
         # Arrange
         self.git("worktree", "add", "-q", "-b", "second", str(self.linked))
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
         with self.page.expect_request("**/api/repositories/*/titles"):
             self.card.click()
         second = self.find(".watchRow").nth(1)
@@ -422,8 +422,8 @@ class InventoryBrowserTests(InventoryCase):
         self.page.add_init_script("window.setInterval=()=>0")
         self.page.reload()
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
-        self.page.route("**/api/worktrees/*", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
+        self.page.route("**/api/worktrees/*", lambda route: held.append(route))
         with (self.page.expect_request("**/api/repositories/*/wait"),
               self.page.expect_request("**/api/repositories/*/titles"),
               self.page.expect_request("**/api/worktrees/*")):
@@ -446,7 +446,7 @@ class InventoryBrowserTests(InventoryCase):
     def test_adding_a_story_before_labels_arrive_uses_the_actual_commit(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
         oid = self.git("rev-parse", "HEAD").decode().strip()
         with self.page.expect_request("**/api/repositories/*/titles"):
             self.card.click()
@@ -469,7 +469,7 @@ class InventoryBrowserTests(InventoryCase):
         self.file("draft.md", "working\n")
         held: list[Route] = []
         graphs: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
         self.page.route("**/api/repositories/*/wait", lambda route: route.fulfill(body="null"))
         self.page.route("**/api/graph", lambda route: self._record(route, graphs))
         with self.page.expect_request("**/api/repositories/*/titles"):

@@ -246,7 +246,7 @@ class StoryCommandTests(DashboardCase):
             with closing(browser):
                 page = browser.new_page(viewport=dict(width=1100, height=600))
                 requests = []
-                page.on("request", requests.append)
+                page.on("request", lambda request: requests.append(request))
                 page.goto(app.origin + "/#" + app.token)
                 repos_tab = page.locator("#browseRepos")
                 stories_tab = page.get_by_role("button", name="Stories", exact=True)

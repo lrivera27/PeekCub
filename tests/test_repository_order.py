@@ -428,7 +428,7 @@ class RepositoryOrderBrowserTests(RepositoryOrderCase):
     def test_refresh_started_before_an_edit_cannot_reset_a_new_star(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**/api/repositories", held.append, times=1)
+        self.page.route("**/api/repositories", lambda route: held.append(route), times=1)
         with self.page.expect_request("**/api/repositories"):
             self.find("#refresh").click()
         stale = held[0].fetch()
@@ -447,7 +447,7 @@ class RepositoryOrderBrowserTests(RepositoryOrderCase):
     def test_multiple_edits_stay_responsive_while_the_first_save_is_pending(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**" + ORDER_PATH, held.append, times=1)
+        self.page.route("**" + ORDER_PATH, lambda route: held.append(route), times=1)
         with self.page.expect_request("**" + ORDER_PATH):
             self._control("Cedar-Lib", ".repoFavorite").click()
         sut = self._control("Birch", ".repoFavorite")
@@ -482,7 +482,7 @@ class RepositoryOrderBrowserTests(RepositoryOrderCase):
     def test_conflicting_order_recovers_the_other_windows_newer_positions(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**" + ORDER_PATH, held.append, times=1)
+        self.page.route("**" + ORDER_PATH, lambda route: held.append(route), times=1)
         self._control("Dune", ".repoMove").click()
         with self.page.expect_request("**" + ORDER_PATH):
             self.find("#repoFirst").click()

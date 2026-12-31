@@ -157,8 +157,8 @@ class NavigationTests(DashboardCase):
     def test_spawned_checkout_opens_while_titles_and_counts_are_pending(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/titles", held.append)
-        self.page.route("**/api/worktrees/*", held.append)
+        self.page.route("**/api/repositories/*/titles", lambda route: held.append(route))
+        self.page.route("**/api/worktrees/*", lambda route: held.append(route))
         with self.page.expect_request("**/api/worktrees/*"), self.page.expect_request("**/api/repositories/*/titles"):
             self.open_worktrees()
         self.expect(self.find(".watchIssue")).to_have_text("Checking…")
@@ -185,7 +185,7 @@ class NavigationTests(DashboardCase):
         main, first, second = self.app.list_trees(group=project_id(self.store))
         held: list[Route] = []
         path = "**/api/worktrees/"
-        self.page.route(path + "*", held.append, times=3)
+        self.page.route(path + "*", lambda route: held.append(route), times=3)
         with (self.page.expect_request(path + main["id"]), self.page.expect_request(path + first["id"]),
               self.page.expect_request(path + second["id"])):
             self.open_worktrees()
@@ -219,7 +219,7 @@ class NavigationTests(DashboardCase):
     def test_late_inventory_cannot_replace_the_repository_selected_next(self) -> None:
         # Arrange
         held: list[Route] = []
-        self.page.route("**/api/repositories/*/worktrees", held.append, times=1)
+        self.page.route("**/api/repositories/*/worktrees", lambda route: held.append(route), times=1)
         with self.page.expect_request("**/api/repositories/*/worktrees"):
             self.open_worktrees()
         self.find("#backRepos").click()
@@ -512,7 +512,7 @@ class NavigationTests(DashboardCase):
     def test_folder_result_does_not_redirect_after_leaving_its_list(self) -> None:
         # Arrange
         delayed = []
-        self.page.route("**/api/open", delayed.append)
+        self.page.route("**/api/open", lambda route: delayed.append(route))
         self.open_worktrees()
         with self.page.expect_request("**/api/open"):
             self.find("#openRepo").click()

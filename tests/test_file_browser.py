@@ -213,7 +213,7 @@ class FileBrowserTests(DashboardCase):
         self.expect_source("def compute")
         held: list[Route] = []
         path = "**/api/worktrees/*/files/*/0"
-        self.page.route(path, held.append, times=1)
+        self.page.route(path, lambda route: held.append(route), times=1)
         with self.page.expect_request(path):
             self.file_item("new text.txt").click()
         sut = self.file_item("util.py")

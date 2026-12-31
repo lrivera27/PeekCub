@@ -47,8 +47,10 @@ class InstallTests(DashboardCase):
         self.assertEqual(branch, "main")
         env = git_environment()
         env["GIT_ALLOW_PROTOCOL"] = "file"
+        # Filtered fetches reject a leading slash in the promisor remote name.
         for args in (("init", "--bare", "-q", "--template="),
-                     ("fetch", "--quiet", "--no-tags", *scope.value, str(self.repo), self.latest + ":refs/peekcub/latest")):
+                     ("fetch", "--quiet", "--no-tags", *scope.value,
+                      self.repo.as_uri(), self.latest + ":refs/peekcub/latest")):
             subprocess.run(["git", "-c", "core.hooksPath=" + os.devnull, *args],
                            cwd=directory, env=env, check=True, timeout=12)
         return self.latest

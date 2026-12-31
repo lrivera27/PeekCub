@@ -783,7 +783,7 @@ class StoryTests(DashboardCase):
             page = browser.new_page()
             page.set_default_timeout(8000)
             held = []
-            page.route("**/api/stories/counts", held.append, times=1)
+            page.route("**/api/stories/counts", lambda route: held.append(route), times=1)
             with page.expect_request("**/api/stories/counts"):
                 page.goto(app.origin + "/#" + app.token)
             find = page.locator

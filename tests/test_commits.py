@@ -273,7 +273,7 @@ class CommitNavigation(DashboardCase):
         # Arrange
         self.start()
         held: list[Route] = []
-        self.page.route("**/api/graph/diff", held.append, times=1)
+        self.page.route("**/api/graph/diff", lambda route: held.append(route), times=1)
         with self.page.expect_request("**/api/graph/diff"):
             self.find(".commitRow").first.click()
         self.expect(self.find("#resultPosition")).to_have_text("2 / 3")
@@ -446,7 +446,7 @@ class CommitNavigation(DashboardCase):
         # Arrange
         self.start()
         held = []
-        self.page.route("**/api/stories", held.append, times=1)
+        self.page.route("**/api/stories", lambda route: held.append(route), times=1)
         with self.page.expect_request("**/api/stories"):
             self.find(".pinCommit").first.click()
         self.find("#treesTab").click()
@@ -479,7 +479,7 @@ class CommitNavigation(DashboardCase):
         search = self.find("#searchReviews")
         rows = self.find(".commitTitle")
         delayed = []
-        self.page.route("**/api/graph", delayed.append, times=1)
+        self.page.route("**/api/graph", lambda route: delayed.append(route), times=1)
         with self.page.expect_request("**/api/graph"):
             search.fill("math.py")
         search.fill("Base")
