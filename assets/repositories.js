@@ -1,7 +1,7 @@
 'use strict';
 // The catalog contains only repository identities. A visit fills in that
 // project's worktrees and keeps the controls available for Back and Forward.
-function repositoryIndex(open,saveOrder){
+function repositoryIndex(open,saveOrder,prepare){
   const cards=new Map(),list=$('repoList');
   let saved=new Set();
   const layout=repositoryOrder(cards,saveOrder);
@@ -27,6 +27,12 @@ function repositoryIndex(open,saveOrder){
     commits.onclick=()=>open(id,'commits',commits);
     entry.append(node,commits);
     const repo={id,entry,node,bookmark,name,location,search:(name+' '+location).toLowerCase(),members:[],loaded:false};
+    // Ignore the pointer passing through a card on its way down the list.
+    // A press or keyboard focus is already an explicit target.
+    let hover;
+    node.onpointerenter=()=>{hover=setTimeout(()=>prepare(repo),60)};
+    node.onpointerleave=()=>clearTimeout(hover);
+    node.onpointerdown=node.onfocus=()=>prepare(repo);
     layout.attach(repo,heading);
     return repo;
   }
@@ -79,11 +85,14 @@ function repositoryIndex(open,saveOrder){
     });
   }
 
-  function update(repo,members){
-    repo.members=members;
-    repo.loaded=true;
-    repo.signature=members.map(row=>row.id+':'+row.oid+':'+row.binding).join('|');
+  function inventory(members){
     locationHints(members);
+    return {members,loaded:true,signature:signature(members)};
+  }
+
+  function signature(members){
+    // An unresolved checkout and a confirmed unborn branch are distinct.
+    return members.map(row=>row.id+':'+(row.pendingTip&&!row.oid?'?':row.oid)+':'+row.binding).join('|');
   }
 
   function filter(terms){
@@ -97,7 +106,7 @@ function repositoryIndex(open,saveOrder){
     return shown;
   }
 
-  return {sync,merge,update,filter,all:layout.ordered,
+  return {sync,merge,inventory,signature,filter,all:layout.ordered,
     get hasSaved(){return !!saved.size},
     get:id=>cards.get(id),get size(){return cards.size},
     results:()=>list.querySelectorAll('.repoEntry:not([hidden]) .repoCard')};

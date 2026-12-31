@@ -192,12 +192,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
         finally:
             lane.release()
 
-    def _recent(self, group: str | None) -> list[WorktreeRow] | None:
+    def _recent(self, group: str | None, names_only: bool) -> list[WorktreeRow] | None:
         recent = self.trees.recent(group)
         if not recent:
             return None
         rows: list[WorktreeRow] = []
         for row in recent:
+            if row.get("pendingTip") and not names_only:
+                return None
             # A move can keep the same administrative folder. Until the
             # first count installs a watch, verify the reciprocal pointers.
             if group is not None and row["id"] not in self.watches:
@@ -217,12 +219,12 @@ class Dashboard(ThreadingMixIn, TCPServer):
         return projects
 
     def list_trees(self, compact: bool = False, force: bool = False,
-                   group: str | None = None) -> list[WorktreeRow]:
+                   group: str | None = None, *, names_only: bool = False) -> list[WorktreeRow]:
         # Inventory and counts have different lifetimes.
-        recent = self._recent(group) if compact and not force else None
+        recent = self._recent(group, names_only) if compact and not force else None
         if recent is not None:
             return recent
-        items = self.trees.public() if group is None else self.trees.in_project(group)
+        items = self.trees.public() if group is None else self.trees.in_project(group, names_only=names_only)
         self._close_removed()
         if compact:
             return [self._summary(row, start_watch=group is None).row for row in items]
@@ -497,7 +499,10 @@ class Dashboard(ThreadingMixIn, TCPServer):
         keys = self.trees.registered_ids(group)
         watches = {key: watch for key in keys
                    if key not in self.in_flight and (watch := self.watches.get(key)) is not None}
-        return self._wait_for_list(watches)
+        # While the first counts run, no completed tree may own an available
+        # watch. A new linked checkout should still wake the selected list.
+        early = self.trees.watch_directory(group) if keys and not watches else None
+        return self._wait_for_list(watches, early)
 
     def wait_for_stories(self, items: object) -> ListActivity | None:
         targets = self.stories.selected(items)
@@ -514,11 +519,13 @@ class Dashboard(ThreadingMixIn, TCPServer):
                     watches[key] = watch
         return self._wait_for_list(watches)
 
-    def _wait_for_list(self, watches: dict[str, ChangeHint]) -> ListActivity | None:
-        if not watches or not self.background_waiters.acquire(blocking=False):
+    def _wait_for_list(self, watches: dict[str, ChangeHint], early: Path | None = None) -> ListActivity | None:
+        if not watches and early is None:
+            return None
+        if not self.background_waiters.acquire(blocking=False):
             return None
         try:
-            return wait_for_activity(watches)
+            return wait_for_activity(watches, early)
         finally:
             self.background_waiters.release()
 

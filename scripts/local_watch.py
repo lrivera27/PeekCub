@@ -465,12 +465,27 @@ class ChangeHint:
             self.handles.clear()
 
 
-def wait_for_activity(watches: Mapping[str, ChangeHint]) -> ListActivity | None:
+def _initial_event(directory: Path | None, held: ExitStack) -> dict[int, str]:
+    if directory is None:
+        return {}
+    # This one-shot read starts and closes on this request's thread.
+    # It can't consume the events the worktree counts still need.
+    try:
+        watch = DirectoryWatch(directory)
+    except (OSError, ReviewError):
+        return {}
+    held.callback(watch.close)
+    if watch.event is None:
+        return {}
+    return {watch.event: "inventory"}
+
+
+def wait_for_activity(watches: Mapping[str, ChangeHint], early: Path | None = None) -> ListActivity | None:
     """Wake a list on its first save. Leave the event batches for the normal readers."""
     if not _kernel:
         return None
     with ExitStack() as held:
-        owners: dict[int, str] = {}
+        owners = _initial_event(early, held)
         for key, watch in watches.items():
             # A list can still be waiting when the user opens a diff. Never
             # borrow the foreground wait slot or consume a change notification.

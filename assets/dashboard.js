@@ -11,11 +11,12 @@
   const repoModes=new Map(),expandedLive=new Set();
   // Leave recent commits within reach even in a busy repository.
   const livePreview=3;
+  const projectInterval=1200;
   let current=resume||{};
   const repos=repositoryIndex((id,mode,origin)=>{
     repoModes.set(id,mode);
     browse(id,'push',origin);
-  },saveRepositoryOrder);
+  },saveRepositoryOrder,prepareProject);
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
   let view=null,landing=null,catalogRequest=null,catalogRevision=0;
   let preparedStories=false;
@@ -53,13 +54,14 @@
     return request(path,method,version,force,payload,reader.signal);
   }
 
-  async function request(path, method='GET', version='', force=false, payload=null, reading=null) {
+  async function request(path, method='GET', version='', force=false, payload=null, reading=null, namesOnly=false) {
     const headers={Authorization:'Bearer '+token};
     if(path.startsWith('window/'))headers['X-PeekCub-Window']=windowID;
     if(version)headers['X-PeekCub-Version']=version;
     if(path.endsWith('/view'))headers['X-PeekCub-Delta']='2';
     else if(path==='stories'&&method==='GET')headers['X-PeekCub-Delta']=active||force?'2':'1';
     else if(path==='repositories')headers['X-PeekCub-Catalog']='1';
+    else if(namesOnly||path.endsWith('/titles'))headers['X-PeekCub-Delta']='2';
     else if(path.startsWith('worktrees')||path.endsWith('/worktrees'))headers['X-PeekCub-Delta']='1';
     if(force&&path!=='stories')headers['X-PeekCub-Refresh']='1';
     if(payload)headers['Content-Type']='application/json';
@@ -89,8 +91,39 @@
     return response.json();
   }
 
-  function projectTrees(id,force=false){
-    return request('repositories/'+id+'/worktrees','GET','',force);
+  function projectTrees(id,force=false,namesOnly=false){
+    return request('repositories/'+id+'/worktrees','GET','',force,null,null,namesOnly);
+  }
+
+  // Prepare only the pointed-at project, with no Git commands, watches or
+  // counts. Keep a single detached list and share an in-flight request.
+  let prepared=null;
+  async function prepareProject(repo){
+    if(stopped||active||document.hidden||view!=='repos'||repo.loaded||repo.request||
+       repo.entry.hidden||repos.get(repo.id)!==repo||prepared?.repo===repo)return;
+    const next={repo,request:projectTrees(repo.id,true,true),started:Date.now()};
+    prepared=next;
+    try{
+      const items=await next.request;
+      if(prepared!==next||repos.get(repo.id)!==repo)return;
+      if(!items?.length){prepared=null;return}
+      const members=items.map(({summary,stale,...item})=>createRow(item));
+      next.inventory=repos.inventory(members);
+      next.order=$('treeSort').value;
+      next.rows=arrangeRows(members,next.order);
+      next.content=rowContent(next.rows);
+    }catch{
+      if(prepared===next)prepared=null;
+    }
+  }
+  function takePrepared(repo){
+    const next=prepared;
+    prepared=null;
+    if(!repo||next?.repo!==repo||repo.loaded||showingCommits())return;
+    if(next.inventory)Object.assign(repo,next.inventory);
+    // An older preview is usable immediately but needs a fresh membership check.
+    if(!next.inventory||Date.now()-next.started<projectInterval)repo.firstRequest=next.request;
+    return next;
   }
 
   // Share a single wait per list. Coalesce bursts of editor writes, then
@@ -159,27 +192,41 @@
   const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
 
   let orderedRows=[];
-  function orderRows(){
-    const order=$('treeSort').value;
+  function arrangeRows(members,order){
     const field=order==='commit'?'committed':'created';
-    text($('dateCaption'),field==='committed'?'Committed':'Created');
-    const members=repos.get(view)?.members||[];
     const ordered=[...members].sort((a,b)=>{
-      const branch=collator.compare(a.label,b.label);
-      if(order==='branch'&&branch)return branch;
+      const branch=order==='branch'&&collator.compare(a.label,b.label);
+      if(branch)return branch;
       const left=a[field],right=b[field];
       if((left==null)!==(right==null))return left==null?1:-1;
       return (order==='oldest'?left-right:right-left)||collator.compare(a.location,b.location);
     });
-    const list=$('watchList');
-    if(orderedRows[0]?.group!==ordered[0]?.group)list.replaceChildren();
-    ordered.forEach((row,n)=>{
-      if(list.children[n]!==row.entry)list.insertBefore(row.entry,list.children[n]||null);
+    for(const row of ordered){
+      if(row.dateField===field&&row.timestamp===row[field])continue;
+      row.dateField=field;
+      row.timestamp=row[field];
       const timestamp=row[field],date=timestamp?new Date(timestamp*1000):null;
       const caption=field==='committed'?'Committed':'Created';
       text(row.date,date?dateLabel.format(date):'Date unavailable');
       text(row.hour,date?timeLabel.format(date):caption);
       row.when.title=date?caption+' '+row.date.textContent+' '+row.hour.textContent:'Creation time unavailable on this filesystem';
+    }
+    return ordered;
+  }
+  function rowContent(rows){
+    const batch=document.createDocumentFragment();
+    for(const row of rows)batch.append(row.entry);
+    return batch;
+  }
+  function orderRows(preview=null){
+    const order=$('treeSort').value,list=$('watchList');
+    text($('dateCaption'),order==='commit'?'Committed':'Created');
+    const ready=preview?.order===order;
+    const ordered=ready?preview.rows:arrangeRows(repos.get(view)?.members||[],order);
+    if(orderedRows[0]?.group!==ordered[0]?.group){
+      list.replaceChildren(ready?preview.content:rowContent(ordered));
+    }else ordered.forEach((row,n)=>{
+      if(list.children[n]!==row.entry)list.insertBefore(row.entry,list.children[n]||null);
     });
     orderedRows=ordered;
   }
@@ -190,7 +237,9 @@
     text(row.heading,row.subject||(row.committed==null?'':'(no subject)'));
     text(row.branchName,branch);
     text(row.hash,row.oid.slice(0,8));
-    row.latest.hidden=!row.oid;
+    // Reserve the commit line while it resolves so later rows stay put.
+    row.latest.hidden=!row.oid&&!row.pendingTip;
+    row.latest.disabled=!row.oid;
     row.latest.title=['Open latest commit',row.subject,row.oid].join('\n');
     row.latest.setAttribute('aria-label','Open latest commit on '+branch+' · '+row.hash.textContent+' · '+row.heading.textContent);
     row.add.setAttribute('aria-label','Add '+row.project+' · '+branch+' to story');
@@ -411,6 +460,7 @@
     }
     if(previous!==next)advanceSelection();
     view=next;
+    const preview=takePrepared(repos.get(next));
     disconnected=false;
     if(!restoring)route(how!=='replace',how==='replace'?null:previous);
     if(view==='stories')stories.refresh();
@@ -422,7 +472,7 @@
         $('treeSort').value=visit.sort;
       }
     }
-    orderRows();
+    orderRows(preview);
     if(saved?.ref!=null)commits.filters.set(view,saved.ref);
     searchBox.value=saved?.query||'';
     $('watchNotice').textContent='';
@@ -877,13 +927,13 @@
   }
 
   async function summary(row,force=false){
-    const binding=row.binding,oid=row.oid,visit=selection;
-    const wanted=()=>!stopped&&view===row.group&&visit===selection&&row!==active&&row.binding===binding&&
-      row.oid===oid&&orderedRows.includes(row);
+    const binding=row.binding,oid=row.oid,visit=selection,pending=row.pendingTip;
+    const wanted=data=>!stopped&&view===row.group&&visit===selection&&row!==active&&row.binding===binding&&
+      (row.oid===oid||pending&&data?.head===row.oid)&&orderedRows.includes(row);
     row.busy=true;
     try{
       const data=await readSelection('worktrees/'+row.id,'GET','',force);
-      if(wanted()){
+      if(wanted(data)){
         row.lastCheck=Date.now();
         paintRow(row,data||{state:'unavailable',reason:'Refreshing…'});
       }
@@ -924,7 +974,7 @@
 
   async function watchProject(repo){
     if(!repo||active||stopped||repo.request||repos.get(view)!==repo)return;
-    if(!repo.members.some(row=>row.lastCheck&&!row.busy))return;
+    if(!repo.members.length)return;
     repo.listen??=listListener();
     const signal=await repo.listen('repositories/'+repo.id+'/wait');
     if(!signal||active||repos.get(view)!==repo)return;
@@ -933,23 +983,35 @@
   }
 
   async function loadTitles(repo){
-    if(repo.readingTitles||!repo.members.some(row=>row.oid&&row.committed==null))return;
+    const members=repo.members;
+    if(repo.readingTitles||!members.some(row=>row.pendingTip||row.oid&&row.committed==null))return;
     repo.readingTitles=true;
     try{
       const titles=await readSelection('repositories/'+repo.id+'/titles');
-      if(stopped||!titles)return;
-      for(const row of repo.members){
-        const title=titles[row.oid];
-        if(!title||row.committed!=null)continue;
-        [row.committed,row.subject]=title;
+      if(stopped||!titles||members!==repo.members)return;
+      let moved=false;
+      for(const row of members){
+        const title=titles[row.id];
+        if(!title)continue;
+        if(!row.pendingTip&&row.oid===title.oid&&row.committed===title.committed&&row.subject===title.subject)continue;
+        // The graph already read Git directly. Learning a tip for the first
+        // time isn't a new commit and mustn't restart a pending search.
+        if(row.tipKnown&&row.oid!==title.oid)moved=true;
+        row.tipKnown=true;
+        row.pendingTip=false;
+        Object.assign(row,title);
         describe(row);
       }
+      if(moved)repo.signature=repos.signature(members);
       if(view!==repo.id||active)return;
       if($('treeSort').value==='commit')orderRows();
       filterRows();
       checkVisible();
     }catch{/* The branch and its diff remain usable. Retry missing titles next poll. */}
-    finally{repo.readingTitles=false}
+    finally{
+      repo.readingTitles=false;
+      if(!active&&!stopped&&view===repo.id&&members!==repo.members)loadTitles(repo);
+    }
   }
 
   function syncRows(repo,items){
@@ -972,6 +1034,11 @@
         row.subject=item.subject;
         describe(row);
       }
+      if(row.pendingTip!==!!item.pendingTip){
+        row.pendingTip=!!item.pendingTip;
+        describe(row);
+      }
+      if(!row.pendingTip||row.oid)row.tipKnown=true;
       members.push(row);
       if((disconnected||stale)&&row.lastCheck){
         row.lastCheck=0;
@@ -988,7 +1055,7 @@
     disconnected=false;
     for(const row of previous.values())row.entry.remove();
     if(previous.size||changed){
-      repos.update(repo,members);
+      Object.assign(repo,repos.inventory(members));
       orderRows();
       presentList();
       filterRows();
@@ -1018,7 +1085,8 @@
       if(force)repo.again=true;
       return;
     }
-    repo.request=projectTrees(repo.id,force||!repo.loaded);
+    repo.request=repo.firstRequest||projectTrees(repo.id,force||!repo.loaded,!showingCommits());
+    repo.firstRequest=null;
     try{
       const items=await repo.request;
       if(stopped||active||repos.get(view)!==repo)return;
@@ -1040,7 +1108,7 @@
       const again=repo.again;
       repo.again=false;
       if(again&&!active&&!stopped&&repos.get(view)===repo)poll(true);
-      else if(repo.members.some(row=>row.lastCheck))watchProject(repo);
+      else watchProject(repo);
     }
   }
 
@@ -1289,7 +1357,7 @@
       if(active.slice&&due)lastList=Date.now();
     }else{
       if(due)lastList=Date.now();
-      const interval=repos.get(view)?1200:view==='stories'?15000:2600;
+      const interval=repos.get(view)?projectInterval:view==='stories'?15000:2600;
       if(!lastInventory||Date.now()-lastInventory>=interval){lastInventory=Date.now();poll()}
     }
   }

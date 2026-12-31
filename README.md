@@ -36,7 +36,9 @@ On Windows, choose **Repositories → Add repositories** or press **Ctrl+O** wit
 
 PeekCub stores the chosen paths, favorites and order in `repositories.sqlite3` beside its settings. The folder picker requires Python’s standard Tk support.
 
-**Worktrees** shows the selected repository’s checkouts, newest first. You can open a branch while its change count and latest commit title are loading. New checkouts appear automatically, including clean ones. Turn on **Hide clean** to hide checkouts once PeekCub confirms they have no changes. PeekCub remembers this choice. Click the latest commit below a branch to review that revision.
+**Worktrees** shows the selected repository’s checkouts, newest first. Hover over a repository card or focus it with the keyboard and PeekCub prepares its list from local checkout metadata. You can open a branch as soon as it appears. Git resolves commit IDs, titles and change counts in the background. Click the latest commit below a branch to review that revision.
+
+New worktrees appear automatically. On Windows, PeekCub listens for new checkouts even while the first counts are pending. Turn on **Hide clean** to hide checkouts once PeekCub confirms they have no changes. PeekCub remembers this choice.
 
 The footer totals the changes in matching worktrees once all checks succeed. Switching between **Commits** and **Worktrees** keeps their searches separate for each repository within the open window.
 

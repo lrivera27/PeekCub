@@ -76,14 +76,18 @@ class ReviewProcessor:
             return request.reply(200, request.server.wait_for_project(project[1]))
         if request.command == "GET" and project and project[2] == "titles":
             with request.server.readers:
-                titles = request.server.trees.titles(project[1])
+                trees = request.server.trees
+                by_checkout = request.headers.get("X-PeekCub-Delta") == "2"
+                titles = trees.labels(project[1]) if by_checkout else trees.titles(project[1])
             return request.reply(200, titles)
 
         if request.command == "GET" and (project or path == "/api/worktrees"):
-            compact = request.headers.get("X-PeekCub-Delta") == "1"
+            mode = request.headers.get("X-PeekCub-Delta")
+            names_only = project is not None and mode == "2"
+            compact = mode == "1" or names_only
             force = request.headers.get("X-PeekCub-Refresh") == "1"
             group = project[1] if project else None
-            return request.reply(200, request.server.list_trees(compact, force, group))
+            return request.reply(200, request.server.list_trees(compact, force, group, names_only=names_only))
 
         tree = re.fullmatch(r"/api/worktrees/([0-9a-f]{32})(/view)?", path)
         if request.command == "GET" and tree:

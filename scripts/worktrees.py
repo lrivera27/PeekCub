@@ -10,9 +10,9 @@ import stat
 import time
 from pathlib import Path
 from threading import Lock
-from typing import Final, NotRequired, TypedDict, TypeAlias
+from typing import Final, Literal, NotRequired, TypedDict, TypeAlias
 
-from live_git import Checkout, LiveRepo, Memo, pointer
+from live_git import Checkout, LiveRepo, Memo, branch_name
 from local_git import ReviewError, link, local_directory
 from review.repository_order import Favorite, RepositoryOrder, VisibleOrder, order_change
 from review.repository_store import RepositoryStore
@@ -21,6 +21,7 @@ UNAVAILABLE: Final = (OSError, ValueError, ReviewError)
 INVENTORY_SECONDS: Final = 15
 Titles: TypeAlias = dict[str, tuple[int, str]]
 Config: TypeAlias = dict[str, object]
+Inventory: TypeAlias = Literal["names", "tips", "titles"]
 
 
 class CheckoutIdentity(TypedDict):
@@ -41,31 +42,36 @@ class RepositoryRow(TypedDict):
     location: str
 
 
-class WorktreeRow(RepositoryRow):
-    id: str
-    binding: str
-    created: float | None
+class CommitLabel(TypedDict):
     committed: int | None
     oid: str
     subject: str
+
+
+class WorktreeRow(RepositoryRow, CommitLabel):
+    id: str
+    binding: str
+    created: float | None
     label: str
     primary: bool
+    pendingTip: NotRequired[bool]
     stale: NotRequired[bool]
     summary: NotRequired[dict[str, object]]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class DiscoveredTree:
     row: WorktreeRow
     record: Record
     config: Memo
-    alias: str | None
+    alias: str | None = None
 
 
 @dataclass(slots=True)
 class Project:
     common: Path
     discovery: LockType = field(default_factory=Lock)
+    history: LockType = field(default_factory=Lock)
     trees: list[DiscoveredTree] = field(default_factory=list)
     until: float = 0
 
@@ -74,6 +80,13 @@ class Project:
 
     def rows(self) -> list[WorktreeRow]:
         return [tree.row.copy() for tree in self.trees]
+
+    def labels(self) -> dict[str, CommitLabel]:
+        labels: dict[str, CommitLabel] = {}
+        for tree in self.trees:
+            row = tree.row
+            labels[row["id"]] = CommitLabel(oid=row["oid"], committed=row["committed"], subject=row["subject"])
+        return labels
 
     def current(self) -> bool:
         if not self.trees or time.monotonic() >= self.until:
@@ -154,13 +167,7 @@ def siblings(common: Path) -> Iterator[Checkout]:
         pass
     for store in worktree_stores(common):
         try:
-            local_directory(store)
-            dot = pointer(store / "gitdir")
-            if dot.name != ".git":
-                continue
-            checkout = Checkout.locate(dot.parent)
-            if checkout.store == store:
-                yield checkout
+            yield Checkout.from_store(store)
         except UNAVAILABLE:
             continue
 
@@ -212,7 +219,7 @@ class Worktrees:
         self.warning = ""
         self.projects: dict[str, Project] = {}
         self.entries: dict[str, DiscoveredTree] = {}
-        self.aliases: dict[str, str] = {}
+        self.by_root: dict[str, DiscoveredTree] = {}
         self.locations: tuple[Path, ...] = ()
         self.discovery = Lock()
         self.lock = Lock()
@@ -306,6 +313,13 @@ class Worktrees:
                 return []
             return [tree.row["id"] for tree in project.trees]
 
+    def watch_directory(self, group: str) -> Path | None:
+        with self.lock:
+            project = self.projects.get(group)
+            if project is None or not project.trees:
+                return None
+            return project.common.parent if project.trees[0].row["primary"] else project.common
+
     def recent(self, group: str | None = None) -> list[WorktreeRow] | None:
         # A repository visit never walks the discovery roots again. The
         # caller still checks notifications before reusing a saved count.
@@ -331,32 +345,36 @@ class Worktrees:
         repositories = self.repositories()
         groups = [repo["group"] for repo in repositories]
         if len(groups) <= 1:
-            return [row for group in groups for row in self._refresh(group, True)]
+            return [row for group in groups for row in self._refresh(group, "titles")]
         with ThreadPoolExecutor(max_workers=3) as pool:
-            results = pool.map(self._refresh, groups, [True] * len(groups))
+            results = pool.map(self._refresh, groups, ["titles"] * len(groups))
             return [row for rows in results for row in rows]
 
-    def in_project(self, group: str) -> list[WorktreeRow]:
-        return self._refresh(group, False)
+    def in_project(self, group: str, *, names_only: bool = False) -> list[WorktreeRow]:
+        return self._refresh(group, "names" if names_only else "tips")
 
-    def _refresh(self, group: str, include_titles: bool) -> list[WorktreeRow]:
+    def _refresh(self, group: str, inventory: Inventory) -> list[WorktreeRow]:
         with self.lock:
             project = self.projects.get(group)
         if project is None:
             return []
-        # Independent projects may load concurrently. Leave the last verified
-        # registrations available to other windows during the Git read.
-        with project.discovery:
-            trees = self._project_rows(project, include_titles)
+        # Story and graph callers need resolved commits. A slow Git process
+        # in another window must not queue the interactive list behind it.
+        with project.discovery if inventory == "names" else project.history:
+            with self.lock:
+                previous = project.trees
+            trees = self._project_rows(project, inventory)
             with self.lock:
                 if self.projects.get(group) is not project:
                     return []
+                if inventory != "names" and project.trees is not previous:
+                    # Return only still-registered IDs to the history caller.
+                    # Never publish older branch names over a fresh list.
+                    return [tree.row.copy() for tree in trees if tree.row["id"] in self.entries]
                 self._forget(project)
                 for tree in trees:
-                    key = tree.row["id"]
-                    self.entries[key] = tree
-                    if tree.alias:
-                        self.aliases[tree.alias] = key
+                    self.entries[tree.row["id"]] = tree
+                    self.by_root[tree.record["root"]] = tree
                 project.trees = trees
                 project.until = time.monotonic() + INVENTORY_SECONDS
                 return project.rows()
@@ -364,12 +382,13 @@ class Worktrees:
     def _forget(self, project: Project) -> None:
         for tree in project.trees:
             self.entries.pop(tree.row["id"], None)
-            if tree.alias:
-                self.aliases.pop(tree.alias, None)
+            if self.by_root.get(tree.record["root"]) is tree:
+                self.by_root.pop(tree.record["root"])
 
-    def _project_rows(self, project: Project, include_titles: bool) -> list[DiscoveredTree]:
-        """All siblings share one Git worktree list and one cache of immutable subjects."""
+    def _project_rows(self, project: Project, inventory: Inventory) -> list[DiscoveredTree]:
+        """Register real checkouts first. The interactive list defers Git to its labels request."""
         common = project.common
+        group = project_id(common)
         tips: dict[Path, str] | None = None
         config: Memo = {}
         entries: list[DiscoveredTree] = []
@@ -387,57 +406,77 @@ class Worktrees:
                 # the same config can reuse the flags from the main checkout.
                 known = previous.get(key)
                 config = (known.config if known else config).copy()
-                repo = LiveRepo(checkout, memo=config)
-                branch = repo.branch()
+                branch = branch_name(checkout.store)
                 entry = checkout.store.stat()
                 created = getattr(entry, "st_birthtime", entry.st_ctime if os.name == "nt" else None)
-                if tips is None:
+                repo = None if inventory == "names" else LiveRepo(checkout, memo=config)
+                if repo is not None and tips is None:
                     tips = heads(repo)
-                    titles = commit_titles(repo, tips, titles) if include_titles else titles
-                oid = tips.get(root, "")
+                    titles = commit_titles(repo, tips, titles) if inventory == "titles" else titles
+                previous_oid = known.row["oid"] if known and known.row["binding"] == branch else ""
+                oid = tips.get(root, "") if tips is not None else previous_oid
                 committed, subject = titles.get(oid, (None, ""))
             except UNAVAILABLE:
                 continue
             record = Record(root=str(root), store=str(checkout.store), identity=identity)
-            row = WorktreeRow(id=key, group=project_id(common), project=common.parent.name,
+            row = WorktreeRow(id=key, group=group, project=common.parent.name,
                               binding=branch, created=created, committed=committed,
                               oid=oid, subject=subject, label=branch or "Detached HEAD",
                               location=str(root), primary=root == common.parent)
+            if tips is None:
+                row["pendingTip"] = True
             # The key includes all three directory identities. A replacement
             # must verify its alternate Windows identifiers again.
-            alias = known.alias if known else self._alias(checkout, identity)
+            alias = known.alias if known else None
             entries.append(DiscoveredTree(row, record, config, alias))
         return entries
-
-    def _alias(self, checkout: Checkout, identity: list[list[int]]) -> str | None:
-        alternate = checkout.alternate_identity(identity)
-        if not alternate or alternate == identity:
-            return None
-        return worktree_id(checkout.root, alternate)
 
     def _known_titles(self, project: Project) -> Titles:
         return {row["oid"]: (row["committed"], row["subject"]) for row in project.rows()
                 if row["committed"] is not None}
 
     def titles(self, group: str) -> Titles:
-        """Fill visible tip labels after the browser has usable worktree IDs."""
+        """Keep the original commit-keyed response for clients that already have tips."""
+        labels = self.labels(group)
+        return {item["oid"]: (item["committed"], item["subject"]) for item in labels.values()
+                if item["committed"] is not None}
+
+    def labels(self, group: str) -> dict[str, CommitLabel]:
+        """Resolve tips together after the browser has usable worktree IDs."""
         with self.lock:
             project = self.projects.get(group)
             if project is None or not project.trees:
                 return {}
-            first = project.trees[0]
-            tips = {Path(tree.row["location"]): tree.row["oid"] for tree in project.trees if tree.row["oid"]}
+            trees = project.trees
+            first = trees[0]
+            pending = any(tree.row.get("pendingTip") for tree in trees)
+            tips = {Path(tree.record["root"]): tree.row["oid"] for tree in trees if tree.row["oid"]}
             known = self._known_titles(project)
-        if set(tips.values()) <= known.keys():
-            return known
+            if not pending and set(tips.values()) <= known.keys():
+                return project.labels()
+            memo = first.config.copy()
+
+        # Never hold a discovery lock across Git. A new checkout can appear
+        # while the old labels are still being read.
         checkout = self.checkout(first.row["id"])
-        titles = commit_titles(LiveRepo(checkout, memo=first.config.copy()), tips, known)
+        repo = LiveRepo(checkout, memo=memo)
+        if pending:
+            tips = heads(repo)
+            registered = {Path(tree.record["root"]) for tree in trees}
+            tips = {root: oid for root, oid in tips.items() if root in registered}
+        titles = commit_titles(repo, tips, known)
         with self.lock:
-            for tree in project.trees:
-                oid = tree.row["oid"]
-                if oid in titles:
-                    tree.row["committed"], tree.row["subject"] = titles[oid]
-        return titles
+            if self.projects.get(group) is not project or project.trees is not trees:
+                return {}
+            for tree in trees:
+                oid = tips.get(Path(tree.record["root"]), "")
+                tree.row["oid"] = oid
+                tree.row["committed"], tree.row["subject"] = titles.get(oid, (None, ""))
+                tree.row.pop("pendingTip", None)
+                # LiveRepo checks the exact config bytes before using flags.
+                if not tree.config:
+                    tree.config.update(memo)
+            return project.labels()
 
     def checkout(self, key: str) -> Checkout:
         record = self.get(key)
@@ -451,7 +490,29 @@ class Worktrees:
     def story_key(self, ref: CheckoutIdentity) -> str:
         key = worktree_id(ref["root"], ref["identity"])
         with self.lock:
-            return self.aliases.get(key, key)
+            tree = self.by_root.get(ref["root"])
+            if tree is None or key in self.entries:
+                return key
+            registered = tree.row["id"]
+            if tree.alias is not None:
+                return registered if tree.alias == key else key
+
+        # Only a Story from a different Windows Python can need the other
+        # directory ID format. A path match alone must never grant access.
+        if os.name != "nt":
+            return key
+        try:
+            checkout = self.checkout(registered)
+            alternate = checkout.alternate_identity(tree.record["identity"])
+        except UNAVAILABLE:
+            return key
+        if alternate != ref["identity"]:
+            return key
+        with self.lock:
+            if self.entries.get(registered) is not tree:
+                return key
+            tree.alias = key
+            return registered
 
     def config(self, key: str) -> Config:
         with self.lock:

@@ -630,7 +630,10 @@ function storyView({request,readSelection,repos,projectTrees,listen,open,active,
     if(!group)return;
     let members;
     try{
-      members=row?repos.get(group).members:await projectTrees(group,true);
+      const known=row&&repos.get(group).members;
+      // A displayed branch can already open a diff while Git resolves its
+      // commit. A Story must start from a confirmed baseline.
+      members=known&&!known.some(item=>item.pendingTip)?known:await projectTrees(group,true);
     }catch{/* Offer another selection without losing the story name. */}
     if(!current())return;
     if(!members?.length){

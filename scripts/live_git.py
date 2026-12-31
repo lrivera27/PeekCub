@@ -48,6 +48,19 @@ def pointer(file: Path, prefix: str = "") -> Path:
     return Path(os.path.normpath(file.parent / line[len(prefix):]))
 
 
+def branch_name(store: Path) -> str:
+    """Read the checkout label without starting Git. Only Git resolves commits."""
+    path = store / "HEAD"
+    entry = path.lstat()
+    require(stat.S_ISREG(entry.st_mode) and not link(entry) and entry.st_nlink == 1 and entry.st_size < 8192,
+            "Invalid checkout HEAD.")
+    head = path.read_text(encoding="utf-8").strip()
+    if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+        return ""
+    require(head.startswith("ref: refs/heads/") and "\n" not in head, "Cannot identify the checked out branch.")
+    return head.removeprefix("ref: refs/heads/")
+
+
 @dataclass(frozen=True)
 class Checkout:
     root: Path
@@ -87,15 +100,28 @@ class Checkout:
         require(not link(entry), "Linked .git paths are unsupported.")
         if stat.S_ISDIR(entry.st_mode):
             return cls(root, dot, dot)
-        # Only Git's reciprocal, non-bare linked-worktree layout is supported.
-        store = pointer(dot, "gitdir: ")
+        linked = cls._registration(pointer(dot, "gitdir: "))
+        require(linked.root == root, "This worktree has moved or been replaced.")
+        return cls(root, linked.store, linked.common)
+
+    @classmethod
+    def from_store(cls, store: Path) -> Checkout:
+        """Verify the same reciprocal pointers when discovery starts inside .git/worktrees."""
+        linked = cls._registration(store)
+        local_directory(linked.root)
+        require(pointer(linked.root / ".git", "gitdir: ") == store, "This worktree has moved or been replaced.")
+        return linked
+
+    @classmethod
+    def _registration(cls, store: Path) -> Checkout:
         common = store.parent.parent
         require(store.parent.name == "worktrees" and common.name == ".git",
                 "Expected Git worktree metadata.")
         local_directory(store)
-        require(pointer(store / "commondir") == common and pointer(store / "gitdir") == dot,
-                "This worktree has moved or been replaced.")
-        return cls(root, store, common)
+        require(pointer(store / "commondir") == common, "This worktree has moved or been replaced.")
+        dot = pointer(store / "gitdir")
+        require(dot.name == ".git", "Expected Git worktree metadata.")
+        return cls(dot.parent, store, common)
 
 
 def standard_excludes(repo: LiveRepo) -> str | None:
@@ -260,11 +286,7 @@ class LiveRepo(Repository):
             return ""
 
     def branch(self) -> str:
-        head = (self.store / "HEAD").read_text(encoding="utf-8").strip()
-        if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
-            return ""
-        require(head.startswith("ref: refs/heads/"), "Cannot identify the checked out branch.")
-        return head.removeprefix("ref: refs/heads/")
+        return branch_name(self.store)
 
     def same_head(self, binding: str, tip: str) -> bool:
         """Confirm a previously resolved tip. Never choose a revision from these files."""

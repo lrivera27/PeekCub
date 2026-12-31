@@ -156,6 +156,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
 .treeBranch{color:var(--sel-ink);background:var(--deep);font:13px/21px var(--mono);padding-inline:7px;border-radius:5px}
 .treeCommit{display:flex;gap:9px;align-items:center;justify-self:stretch;grid-area:2/1;min-width:0;min-height:31px;
   padding:4px 8px;margin:0 var(--inset) 9px calc(var(--inset) + 48px);text-align:left;color:var(--info)}
+.treeCommit:disabled{visibility:hidden}
 .treeCommit:hover,.treeCommit:focus-visible{background:var(--hover)}
 .treeCommit:hover .watchLabel,.treeCommit:focus-visible .watchLabel{color:var(--fg)}
 .treeCommit:hover .treeHash,.treeCommit:focus-visible .treeHash{text-decoration:underline;text-underline-offset:3px}
@@ -200,7 +201,7 @@ h1{font-size:29px;line-height:1.25;gap:12px;letter-spacing:-.7px}
   #appMenu:not([hidden]),#findBar:not([hidden]){animation:enter 130ms ease-out}
   dialog[open],#waitingPanel:not([hidden]){animation:rise 150ms ease-out}
   dialog[open]::backdrop,#toast:not([hidden]){animation:fade 140ms ease-out}
-  #repoList:not([hidden]),#watchList:not([hidden]),#stories:not([hidden]){animation:rise 160ms ease-out}
+  #repoList:not([hidden]),#stories:not([hidden]){animation:rise 160ms ease-out}
   button:active:not(:disabled){filter:brightness(.92)}
 }
 @media(max-width:1160px){

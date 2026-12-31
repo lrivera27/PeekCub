@@ -21,10 +21,11 @@ Find your work
   their linked Git worktrees.
 
   In Repositories, choose a project by name or path. Click the card for
-  Worktrees or its Commits button for history. Only the selected project
-  loads its checkouts. With one project and no saved tab, PeekCub opens
-  Worktrees directly. You can open a worktree while its counts and latest
-  commit title are loading. New worktrees appear automatically.
+  Worktrees or its Commits button for history. Hover over a card or focus
+  it with the keyboard to prepare its worktree list. With one project
+  and no saved tab, PeekCub opens Worktrees directly. You can open a
+  branch while Git loads commit titles and counts in the background.
+  New worktrees appear automatically, even during the initial checks.
 
   PeekCub remembers your last top-level tab. Turn on Menu > Start in Stories
   to open Stories at every launch. Turn it off to resume your last tab.
