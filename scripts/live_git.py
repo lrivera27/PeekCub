@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from copy import copy
 from typing import TYPE_CHECKING, Collection, Mapping, TypeAlias
 from dataclasses import dataclass
 import hashlib
@@ -16,8 +17,8 @@ import diff_data
 
 from file_content import new_file, read_page
 from local_git import Configuration, Repository, ReviewError, ReviewLimit, link, local_directory, safe_path
-from local_watch import ChangeHint, CountStamp, IndexStamp, PathInventory, Snapshot, directory_ids
-from snapshot import Changes, require
+from local_watch import ChangeHint, CountStamp, IndexStamp, PathInventory, Snapshot, directory_ids, user_git_files
+from snapshot import Change, Changes, require
 from diff_data import Index, Payload, Retained
 
 if TYPE_CHECKING:
@@ -30,11 +31,14 @@ PageRequest: TypeAlias = tuple[str, int]
 
 
 class Memo(Configuration, total=False):
+    head: str
     paths: PathInventory
     index: tuple[tuple[str, IndexStamp | None], float, Index]
     sent: tuple[str, Retained]
     ancestor: tuple[str, str]
     count_stamp: CountStamp
+    counted: diff_data.Counted
+    local_ignores: bool
     numstat: tuple[str | None, bytes]
 
 
@@ -138,9 +142,7 @@ def standard_excludes(repo: LiveRepo) -> str | None:
            value.lower().startswith(("core.excludesfile", "include.", "includeif."))
            for name, value in os.environ.items()):
         return None
-    home = Path(os.environ.get("HOME") or Path.home())
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "git"
-    for path in (home / ".gitconfig", xdg / "config", xdg / "ignore"):
+    for path in user_git_files():
         try:
             local_directory(path.parent)
             entry = path.lstat()
@@ -181,7 +183,7 @@ class LiveRepo(Repository):
             entry = (self.store / "index").stat()
         except FileNotFoundError:
             return None
-        return entry.st_ino, entry.st_mtime_ns, entry.st_size
+        return entry.st_ino, entry.st_mtime_ns, entry.st_size, entry.st_ctime_ns
 
     def guard_paths(self, base: str, memo: Memo) -> IndexStamp | None:
         """Git for Windows can follow a junction during diff. Inspect parents first."""
@@ -189,7 +191,7 @@ class LiveRepo(Repository):
         stamp = base, index_stamp
         cached = memo.get("paths")
         if not cached or cached.stamp != stamp or time.monotonic() >= cached.expires:
-            cached = self._inventory_paths(base, stamp)
+            cached = self._inventory_paths(base, stamp, memo)
             memo["paths"] = cached
         self.gitlinks = cached.gitlinks
         self.has_attributes = cached.indexed_attributes
@@ -197,12 +199,16 @@ class LiveRepo(Repository):
         self.recent_writes = self.check_paths(cached.paths, index_time)
         return index_stamp
 
-    def _inventory_paths(self, base: str, stamp: tuple[str, IndexStamp | None]) -> PathInventory:
-        raw = self.read_together(tracked=("ls-files", "--cached", "--stage", "-z"),
-                                 prior=("ls-tree", "-r", "-z", "--full-tree", "--name-only", base))
-        tracked, prior = raw["tracked"], raw["prior"]
-        require(tracked.count(b"\0")+prior.count(b"\0") <= 400_000, "Checkout is too large.")
-        paths = set()
+    def _inventory_paths(self, base: str, stamp: tuple[str, IndexStamp | None], memo: Memo) -> PathInventory:
+        # The index plus staged deletions covers every path in both trees.
+        # Read both without a worktree until their parents have been checked.
+        raw = self.read_together(objects_only=True, tracked=("ls-files", "--cached", "--stage", "-z"),
+                                 index=self.diff_args(base, "--raw", "-z", staged=True))
+        tracked = raw["tracked"]
+        index = self.index_changes(base, raw["index"])
+        paths = {name for name, fields in index.items() if fields[-1] == "D"}
+        added = sum(fields[-1] == "A" for fields in index.values())
+        require(2 * tracked.count(b"\0") + len(paths) - added <= 400_000, "Checkout is too large.")
         gitlinks = {}
         for item in tracked.split(b"\0"):
             if not item:
@@ -212,7 +218,6 @@ class LiveRepo(Repository):
             paths.add(os.fsdecode(path))
             if stage.startswith(b"160000 "):
                 gitlinks[path.decode("utf8")] = stage.split()[1].decode("ascii")
-        paths.update(os.fsdecode(p) for p in prior.split(b"\0") if p)
         directories = {""}
         for name in paths:
             safe_path(name)
@@ -225,7 +230,9 @@ class LiveRepo(Repository):
             paths.update((prefix+".gitattributes", prefix+".gitignore"))
         # Never cache the result of a filesystem check, only the names to examine.
         names = sorted(paths | (directories - {""}))
-        return PathInventory(stamp, time.monotonic()+60, names, gitlinks, b".gitattributes\0" in tracked)
+        expires = time.monotonic() + 60
+        memo["index"] = stamp, expires, index
+        return PathInventory(stamp, expires, names, gitlinks, b".gitattributes\0" in tracked)
 
     def check_paths(self, paths: Collection[str], index_time: int | None = None) -> list[str]:
         # Paths are validated and sorted so a linked parent is rejected
@@ -356,24 +363,42 @@ class LiveRepo(Repository):
         if count_only and len(self.recent_writes) < diff_data.MIN_PARALLEL_PATHS:
             queries["counts"] = self.diff_args(base, "-z", "--numstat")
         raw = self.read_together(**queries)
-        names = self.untracked(raw["names"]) if "names" in raw else []
+        names = self.untracked(raw["names"], memo=memo) if "names" in raw else []
         require(self.index_stamp() == index_stamp, "Index changed during refresh. Retrying.")
         if "index" in raw:
             table = self.index_changes(base, raw["index"])
             memo["index"] = stamp, time.monotonic() + 60, table
         return names, memo["index"][2], raw.get("counts")
 
-    def untracked(self, raw: bytes | None = None) -> list[str] | None:
+    def untracked(self, raw: bytes | None = None, *, path: str | None = None,
+                  memo: Memo | None = None) -> list[str] | None:
+        selection = ("--", path) if path is not None else ()
         if raw is None:
-            raw = self.read(*self.untracked_args)
+            raw = self.read(*self.untracked_args, *selection)
+        if memo is not None:
+            memo["local_ignores"] = not raw
         if not raw:
             return []
         excludes = standard_excludes(self)
         if excludes is None:
             return None
+        if memo is not None:
+            memo["local_ignores"] = excludes == os.devnull
         if excludes != os.devnull:
-            raw = self.read("-c", "core.excludesFile=" + excludes, *self.untracked_args)
+            raw = self.read("-c", "core.excludesFile=" + excludes, *self.untracked_args, *selection)
         return [value.decode("utf8") for value in raw.split(b"\0") if value]
+
+    def same_additions(self, base: str, memo: Memo, names: list[str], *, recheck: bool,
+                       full_patch: bool = False) -> bool:
+        if not names and memo.get("local_ignores"):
+            return True
+        # A save confined to known tracked files cannot change membership
+        # when both inventories use only the watched checkout's ignore rules.
+        local = not recheck and memo.get("local_ignores") and standard_excludes(self) == os.devnull
+        stamp = memo["index"][0][1]
+        if (full_patch or not local) and self.guard_paths(base, memo) != stamp:
+            return False
+        return bool(local) or self.untracked() == names
 
     def module_head(self, root: Path, indexed: str) -> tuple[str | None, bool]:
         """Inspect only a local Git checkout. Never let the parent diff run a nested Git command."""
@@ -481,6 +506,65 @@ class LiveChecks:
             return None
 
 
+def _paged_additions(repo: LiveRepo, prior: Retained, names: list[str], paths: set[str]) -> Changes | None:
+    """Recompute the inline boundary without reopening every unchanged addition."""
+    files = diff_data.tracked(repo, prior["base"])
+    # A partial model cannot move a staged-only entry into Git's path order.
+    if [*files, *names] != list(prior["files"]):
+        return None
+    for path in names:
+        old = prior["files"][path]
+        size = old.text_size
+        if size is None or path in paths:
+            files[path] = new_file(repo, path, detail=True)
+            continue
+        fits = size <= min(repo.source_limit, repo.remaining) and old.added <= repo.lines_left
+        if fits == old.paged:
+            # A longer or shorter patch moved this file across the boundary.
+            files[path] = new_file(repo, path, detail=True)
+            continue
+        if fits:
+            repo.remaining -= size
+            repo.lines_left -= old.added
+    if not files or any(item.get("blocked") for item in files.values()):
+        return None
+    return files
+
+
+def _edits(repo: LiveRepo, prior: Retained, scope: str, tracked: list[str], new: list[str]) -> Changes | None:
+    # Debit the remaining inline allowance conservatively. On exhaustion
+    # replan the combined patch with the normal limits and page selection.
+    repo.remaining, repo.lines_left = prior["budget"]
+    large = prior.get("large_patch", False)
+    # Every added or removed text line needs at least one patch line.
+    # Only retain paging when even the untouched files exceed the limit.
+    changed = sum(prior["files"][path].added + prior["files"][path].removed for path in tracked)
+    total = prior["summary"]["added"] + prior["summary"]["removed"]
+    if large and total - changed <= repo.lines_left:
+        return None
+    files = {}
+    if tracked:
+        try:
+            files = diff_data.tracked(repo, None if scope == "unstaged" else prior["base"], paths=tracked, paged=large)
+        except ReviewLimit:
+            return None
+    for path in new:
+        files[path] = new_file(repo, path, detail=True)
+    if files.keys() != set(tracked + new):
+        return None
+    if any(f["note"] != ("Large diff" if large else None) for f in files.values()):
+        return None
+    return files
+
+
+def _ordinary_edits(paths: set[str]) -> bool:
+    # Bound literal pathspecs on Windows. Ignore rules or attributes can
+    # change the interpretation of other files, even without a rename.
+    return (bool(paths) and len(paths) <= 64 and sum(map(len, paths)) <= 4096
+            and all(path.rpartition("/")[2].lower() not in (".gitignore", ".gitattributes", ".gitmodules")
+                    for path in paths))
+
+
 def refresh_files(record: Record | SliceReference, memo: Memo, known: str, scope: str,
                   paths: set[str]) -> Payload | None:
     """Update ordinary edits only within an exact, previously sent inventory."""
@@ -488,22 +572,27 @@ def refresh_files(record: Record | SliceReference, memo: Memo, known: str, scope
     summary = prior.get("summary")
     if not summary or token != known or scope != summary["scope"]:
         return None
-    # Limit the literal Git pathspec on Windows. Unknown names, including
-    # metadata, editor temporaries and short-name aliases, need discovery.
-    if len(paths) > 64 or sum(map(len, paths)) > 4096:
+    if not _ordinary_edits(paths):
         return None
     index = memo["index"][2]
+    additions = prior.get("paged_text", False)
+    if additions and (scope != "saved" or any(fields[-1] not in ("A", "M") for fields in index.values())):
+        return None
     tracked, new = [], []
     for path in paths:
         old = prior["files"].get(path)
-        if not old or path.rpartition("/")[2].lower() in (".gitignore", ".gitattributes", ".gitmodules"):
+        if not old:
             return None
         if old.untracked:
             new.append(path)
-        elif old.has_base and (path not in index or index[path][-1] == "M"):
-            tracked.append(path)
-        else:
+            continue
+        if not additions and old.paged and not prior.get("large_patch"):
             return None
+        if path in index and index[path][-1] not in ("A", "M"):
+            return None
+        # The combined bases may have been too large on open. Packing can
+        # load the edited file's base independently on its first save.
+        tracked.append(path)
 
     repo = open_repo(Path(record["root"]), record["identity"], memo)
     # Opening the repository invalidates the memo on any local config change.
@@ -515,30 +604,15 @@ def refresh_files(record: Record | SliceReference, memo: Memo, known: str, scope
     if repo.index_stamp() != prior["index"] or not repo.same_head(binding, tip):
         return None
     repo.guard_selection(paths)
-    # User ignores can change outside the watched checkout.
-    if summary["untracked"] and repo.guard_paths(base, memo) != prior["index"]:
-        return None
-    names = repo.untracked() if summary["untracked"] else []
-    if names is None:
-        return None
-    if summary["untracked"] and set(names) != {path for path, item in prior["files"].items() if item.untracked}:
+    names = [path for path, item in prior["files"].items() if item.untracked] if summary["untracked"] else []
+    if not repo.same_additions(base, memo, names, recheck=bool(new), full_patch=additions):
         return None
 
-    # Debit the remaining inline allowance conservatively. On exhaustion
-    # replan the combined patch with the normal limits and page selection.
-    repo.remaining, repo.lines_left = prior["budget"]
-    files = {}
-    if tracked:
-        try:
-            files = diff_data.tracked(repo, None if scope == "unstaged" else base, paths=tracked)
-        except ReviewLimit:
-            return None
-    for path in new:
-        files[path] = new_file(repo, path, detail=True)
-    if files.keys() != paths or any(f["note"] for f in files.values()):
+    files = _paged_additions(repo, prior, names, paths) if additions else _edits(repo, prior, scope, tracked, new)
+    if files is None:
         return None
     if scope == "saved":
-        for path in paths & index.keys():
+        for path in files.keys() & index.keys():
             files[path]["index"] = index[path]
     result, retained = comparison(repo, files, base, tip, binding, memo, known, scope,
                                   staged=summary["staged"], included=summary["untracked"], partial=prior,
@@ -548,16 +622,16 @@ def refresh_files(record: Record | SliceReference, memo: Memo, known: str, scope
         return None
     result["head"] = tip
     if retained:
-        remember(memo, result, retained, repo, prior["index"], files)
+        remember(memo, result, retained, repo, prior["index"])
     return result
 
 
 def remember(memo: Memo, result: Payload, retained: Retained, repo: LiveRepo,
-             index_stamp: IndexStamp | None, files: Changes) -> None:
+             index_stamp: IndexStamp | None) -> None:
     retained = retained.copy()
     # A shorter patch can bring a later new file back into the inline budget.
-    paged = any(change.get("view") == "text" for change in files.values())
-    if not (result["skipped"] or result["indexOnly"] or repo.gitlinks or paged):
+    retained["paged_text"] = any(state.untracked and state.paged for state in retained["files"].values())
+    if not (result["skipped"] or result["indexOnly"] or repo.gitlinks):
         retained["summary"] = {key: value for key, value in result.items() if key != "model"}
         retained["index"] = index_stamp
     memo["sent"] = result["version"], retained
@@ -589,6 +663,92 @@ def _include_staged(repo: LiveRepo, base: str, files: Changes, index: Index) -> 
     return combined
 
 
+def _file_version(change: Change, base: str, scope: str) -> str:
+    source = change["objects"][0] if scope == "unstaged" and "objects" in change else base
+    # Patch and new-file digests already cover the source bytes.
+    identity = change
+    if "patch" in change or "digest" in change or "encoding" in change:
+        identity = {k: v for k, v in change.items() if k not in ("hunks", "crlf", "decodedBase")}
+    return source + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+
+def _page_change(repo: LiveRepo, tip: str, path: str, state: diff_data.FileState,
+                 staged: list[str] | None) -> Change | None:
+    # Both page readers hash the entire new file as they read it. Check
+    # membership here and let that same pass verify the original bytes.
+    if state.page_digest and not staged and repo.untracked(path=path) == [path]:
+        return Change(path=path, kind="A", view="text" if state.paged else "bytes", digest=state.page_digest)
+    if state.untracked:
+        return None
+    if staged and staged[-1] not in ("A", "M"):
+        return None
+    try:
+        files = diff_data.tracked(repo, tip, paths=[path], paged=state.paged)
+    except ReviewLimit:
+        return None
+    change = files.get(path)
+    if change and staged:
+        change["index"] = staged
+    return change if change and _file_version(change, tip, "saved") == state.version else None
+
+
+def _selected_page(repo: LiveRepo, memo: Memo, binding: str, tip: str, page: PageRequest) -> Payload | None:
+    """Revalidate a single file from the open worktree's saved comparison."""
+    sent = memo.get("sent")
+    indexed = memo.get("index")
+    if not sent or not indexed:
+        return None
+    prior = sent[1]
+    summary = prior.get("summary")
+    if not summary or summary["scope"] != "saved" or prior["base"] != tip or summary["binding"] != binding:
+        return None
+    if indexed[0] != (tip, prior["index"]) or repo.index_stamp() != prior["index"]:
+        return None
+    path = next((name for name, state in prior["files"].items() if state.version == page[0]), None)
+    if not path:
+        return None
+
+    # A path hint alone never authorizes a read. Require the same file
+    # version from a fresh literal Git query, including partial staging.
+    repo.guard_selection([path])
+    selected = repo.root / path
+    try:
+        before = selected.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not stat.S_ISREG(before.st_mode) or link(before):
+        return None
+    change = _page_change(repo, tip, path, prior["files"][path], indexed[2].get(path))
+    if not change:
+        return None
+    result = read_page(repo, change, page[1], tip, staged=False, end=None)
+    repo.guard_selection([path])
+    after = selected.lstat()
+    require(os.path.samestat(before, after) and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
+            "File changed. Refresh the review.")
+    require(repo.index_stamp() == prior["index"] and repo.same_head(binding, tip),
+            "Checkout changed. Refresh the review.")
+    return result
+
+
+def _updated_summary(repo: LiveRepo, memo: Memo, binding: str, tip: str, prior: diff_data.Counted,
+                     changes: set[str]) -> Payload | None:
+    indexed = memo.get("index")
+    paths = prior.saved | changes
+    if not indexed or binding != prior.binding or not _ordinary_edits(paths):
+        return None
+    stamp, expires, index = indexed
+    if time.monotonic() >= expires or (tip, repo.index_stamp()) != stamp:
+        return None
+    result = diff_data.update_counts(repo, tip, index, memo, prior, paths)
+    if result is None:
+        return None
+    require(repo.index_stamp() == stamp[1], "Index changed during refresh. Retrying.")
+    result["head"] = tip
+    return result
+
+
 def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | None = None,
          known: str | None = None, scope: str = "saved", verify: bool = False,
          page: PageRequest | None = None, changes: set[str] | None = None) -> Payload:
@@ -607,9 +767,12 @@ def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | 
         require(isinstance(base, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", base),
                 "Invalid starting commit.")
     initial = record.get("initial", False)
+    # Reuse only a Git-resolved commit that still matches the live ref.
     repo, binding, tip = target(Path(record["root"]), identity=record["identity"], memo=memo,
-                                expected=None if initial else base)
+                                expected=memo.get("head") or (None if initial else base))
     require(str(repo.store) == record["store"], "Checkout changed. Refresh the worktree list.")
+    memo["head"] = tip
+    previous = memo.pop("counted", None)
     counted, numstat = memo.pop("numstat", (None, None))
     if base is None:
         initial = not tip
@@ -617,8 +780,14 @@ def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | 
     else:
         require(binding == record["branch"], "This worktree switched branches. Switch back to resume this slice.")
         _validate_base(repo, base, tip, initial, memo)
-    index_stamp = repo.guard_paths(base, memo)
     count_only = scope == "saved" and not detail and not verify and page is None
+    if page is not None and scope == "saved" and base == tip:
+        updated = _selected_page(copy(repo), memo, binding, tip, page)
+    elif count_only and previous and changes is not None and base == tip:
+        updated = _updated_summary(copy(repo), memo, binding, tip, previous, changes)
+    if updated is not None:
+        return updated
+    index_stamp = repo.guard_paths(base, memo)
     names, index, counts = repo.inventory(base, index_stamp, memo, scope, count_only)
     if names is None:
         return dict(state="unavailable", skipped=True,
@@ -631,8 +800,9 @@ def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | 
         return result
 
     index_only = scope == "staged"
-    if scope == "saved" and counted == base and changes == set() and detail and not verify and page is None:
-        files = diff_data.open_saved(repo, base, numstat)
+    if scope == "saved" and detail and not verify and page is None:
+        hint = numstat if counted == base and changes == set() else None
+        files = diff_data.open_saved(repo, base, hint, previous, memo.get("sent"))
     else:
         files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
     if scope == "saved":
@@ -654,7 +824,7 @@ def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | 
         require(repo.branch() == binding and repo.live_head() == tip, "Checkout changed during refresh. Retrying.")
     require(repo.guard_paths(base, memo) == index_stamp, "Index changed during refresh. Retrying.")
     if retained is not None:
-        remember(memo, result, retained, repo, index_stamp, files)
+        remember(memo, result, retained, repo, index_stamp)
     return result
 
 
@@ -675,13 +845,7 @@ def comparison(repo: LiveRepo, files: Changes, base: str, tip: str, binding: str
             added -= old.added
             removed -= old.removed
     for name, change in files.items():
-        source = change["objects"][0] if scope == "unstaged" and "objects" in change else base
-        # Raw patch and new-file digests already cover all source bytes.
-        # Avoid serializing the same potentially large text a second time.
-        identity = change
-        if "patch" in change or "digest" in change or "encoding" in change:
-            identity = {k: v for k, v in change.items() if k not in ("hunks", "crlf", "decodedBase")}
-        versions[name] = source + hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+        versions[name] = _file_version(change, base, scope)
         if page is not None and versions[name] == page[0]:
             start = None if scope == "unstaged" else base
             return read_page(repo, change, page[1], start, staged=index_only, end=end), None
@@ -718,6 +882,7 @@ def comparison(repo: LiveRepo, files: Changes, base: str, tip: str, binding: str
     if partial:
         model["partial"] = True
         retained["files"] = {**partial["files"], **retained["files"]}
+        retained["large_patch"] = partial.get("large_patch", False) and retained["large_patch"]
     if initial and scope != "unstaged":
         model["labels"][0] = "Empty tree"
     if end:

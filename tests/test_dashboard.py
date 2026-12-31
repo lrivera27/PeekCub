@@ -132,6 +132,27 @@ class GitSafetyTests(DashboardCase):
             read.assert_not_called()
         self.assertTrue((outside / "file.txt").exists())
 
+    def test_staged_deletion_keeps_its_original_parent_in_the_safety_check(self) -> None:
+        # Arrange
+        folder = self.repo / "removed"
+        folder.mkdir()
+        self.file("removed/file.txt", "tracked\n")
+        self.commit("Add folder")
+        self.git("rm", "-q", "removed/file.txt")
+        outside = self.home.parent / "outside"
+        outside.mkdir()
+        (outside / "file.txt").write_bytes(b"unrelated")
+        record = self.checkout()
+        sut = scan
+        with self._linked_directory(folder, outside), patch("live_git.LiveRepo.inventory") as inventory:
+
+            # Act
+            with self.assertRaisesRegex(ReviewError, "linked"):
+                sut(record, detail=True)
+
+            # Assert
+            inventory.assert_not_called()
+
     def test_final_newline_changes_the_review_version(self) -> None:
         # Arrange
         row = self.checkout()

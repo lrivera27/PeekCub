@@ -20,7 +20,7 @@ from review.repository_store import RepositoryStore
 UNAVAILABLE: Final = (OSError, ValueError, ReviewError)
 INVENTORY_SECONDS: Final = 15
 Titles: TypeAlias = dict[str, tuple[int, str]]
-Config: TypeAlias = dict[str, object]
+Config: TypeAlias = Memo
 Inventory: TypeAlias = Literal["names", "tips", "titles"]
 
 
@@ -57,6 +57,7 @@ class WorktreeRow(RepositoryRow, CommitLabel):
     primary: bool
     pendingTip: NotRequired[bool]
     stale: NotRequired[bool]
+    polling: NotRequired[bool]
     summary: NotRequired[dict[str, object]]
 
 
@@ -523,7 +524,12 @@ class Worktrees:
     def config(self, key: str) -> Config:
         with self.lock:
             tree = self.entries.get(key)
-            return dict(tree.config) if tree else {}
+            if not tree:
+                return {}
+            hints = tree.config.copy()
+            if tree.row["oid"]:
+                hints["head"] = tree.row["oid"]
+            return hints
 
     def get(self, key: str) -> Record | None:
         with self.lock:

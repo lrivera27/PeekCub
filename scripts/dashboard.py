@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import Checkout, LiveChecks, branch_name, pinned, pinned_counts, scan
+from live_git import Checkout, LiveChecks, Memo, branch_name, pinned, pinned_counts, scan
 from stories import StoryStore, StoryReader, StorySummaries, require_review, saved_checkout
 from local_watch import ChangeHint, ListActivity, count_current, wait_for_activity
 from worktrees import Record, RepositoryRow, WorktreeRow, Worktrees
@@ -109,8 +109,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
         self.waiters = threading.BoundedSemaphore(3)
         self.background_waiters = threading.BoundedSemaphore(2)
         self.cache: Counts = {}
-        self.hints: dict[str, Payload] = {}
-        self.in_flight: dict[str, Payload] = {}
+        self.hints: dict[str, Memo] = {}
+        self.in_flight: dict[str, Memo] = {}
         self.watches: dict[str, ChangeHint] = {}
         # Windows cancels a pending directory notification when its issuing
         # thread exits. All arms/rearms share a stable thread across HTTP calls.
@@ -152,7 +152,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
 
     def watch(self, key: str, record: Record) -> ChangeHint:
         if key not in self.watches:
-            self.watches[key] = self.notifications.submit(ChangeHint, record).result()
+            self.watches[key] = self.notifications.submit(ChangeHint, record, worktree=True).result()
         return self.watches[key]
 
     def _summary(self, row: WorktreeRow, *, start_watch: bool = True) -> Summary:
@@ -164,6 +164,11 @@ class Dashboard(ThreadingMixIn, TCPServer):
         # expensive directory watch when its first count or diff is requested.
         if not start_watch and key not in self.watches:
             return Summary(stale, True)
+        # A periodic poll without a directory watch isn't evidence of a
+        # new save. Let a busy list finish checking the other rows first.
+        watch = self.watches.get(key)
+        if watch is not None and not watch.handles:
+            stale["polling"] = True
         lane = self.worktree_lock(key)
         if not lane.acquire(blocking=False):
             return Summary(stale, not start_watch)
@@ -185,6 +190,13 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 return Summary(current, True)
 
             self.cache.pop(key, None)
+            # Discovery consumes notifications before the count request.
+            # Carry exact save names across that gap or discard the tally.
+            memo = self.hints.get(key)
+            if memo and (changes is None or moved or cached and not changes):
+                memo.pop("counted", None)
+            elif memo and changes and "counted" in memo:
+                memo["counted"].saved.update(changes)
             # Only Git metadata can invalidate the branch or tip.
             valid = (not moved and changes is not None
                      and all(path.partition("/")[0].lower() != ".git" for path in changes))
@@ -466,7 +478,14 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 return None
             if resolved.value.get("tip"):
                 return pinned(resolved.value, {}, page=page)
-            return scan(resolved.value, scope=scope, page=page)
+            if collection == "stories":
+                return scan(resolved.value, scope=scope, page=page)
+            # The previous model supplies an opaque version-to-path lookup.
+            # A concurrent poll owns its memo, so take only a shallow snapshot.
+            with self.worktree_lock(key):
+                hints = self.hints.get(key) or self.in_flight.get(key) or {}
+                memo = hints.copy()
+            return scan(resolved.value, scope=scope, page=page, memo=memo)
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -504,6 +523,13 @@ class Dashboard(ThreadingMixIn, TCPServer):
         keys = self.trees.registered_ids(group)
         watches = {key: watch for key in keys
                    if key not in self.in_flight and (watch := self.watches.get(key)) is not None}
+        if keys and not watches and sys.platform == "linux":
+            # Reuse the first tree's recursive watch while counts are pending.
+            # A second temporary watch would walk the same directories twice.
+            key = keys[0]
+            with self.worktree_lock(key):
+                record = self.trees.get(key)
+                watches = {key: self.watch(key, record)} if record else {}
         # While the first counts run, no completed tree may own an available
         # watch. A new linked checkout should still wake the selected list.
         early = self.trees.watch_directory(group) if keys and not watches else None
@@ -594,7 +620,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
             self.in_flight[identity] = memo
             self.cache.pop(identity, None)
 
-        incremental = not force and cached and (changes == set() or partial and cached.get("version") == known)
+        reusable = cached and (changes == set() or partial and cached.get("version") == known)
+        incremental = not force and (not detail or reusable)
         result: Payload | None = None
         try:
             with self.foreground if detail else self.readers:
@@ -612,7 +639,7 @@ class Dashboard(ThreadingMixIn, TCPServer):
             return None
         return result
 
-    def _finish_read(self, identity: str, memo: Payload, result: Payload | None) -> None:
+    def _finish_read(self, identity: str, memo: Memo, result: Payload | None) -> None:
         with self.worktree_lock(identity):
             if self.in_flight.get(identity) is not memo:
                 return

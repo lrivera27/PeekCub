@@ -363,6 +363,8 @@ const Diff=(()=>{
     const num=el('span','numstat');
     fileTotals(num,f.added,f.removed,withoutLineTotals(f));
     button.replaceChildren(glyph,name,num);
+    button.setAttribute('aria-description',[glyph.title,f.blocked?'Blocked':f.target?'Staged':'',
+      f.added+' additions',f.removed+' deletions'].filter(Boolean).join(', '));
   }
   function visibleAncestor(path){
     for(let dir=directory(path);dir;dir=directory(dir)){
@@ -405,11 +407,8 @@ const Diff=(()=>{
       return;
     }
     if(button.file!==node.file)fileDetails(button,node.file);
-    button.setAttribute('aria-current',String(node.start===fileIndex));
-    if(snapshot.browse)return;
-    const {added,removed,blocked,target}=node.file;
-    button.setAttribute('aria-description',[button.firstElementChild.title,blocked?'Blocked':target?'Staged':'',
-      added+' additions',removed+' deletions'].filter(Boolean).join(', '));
+    const selected=String(node.start===fileIndex);
+    if(button.getAttribute('aria-current')!==selected)button.setAttribute('aria-current',selected);
   }
   function treeButton(row){
     const {node}=row;
@@ -624,10 +623,6 @@ const Diff=(()=>{
       snapshot.browse(item.id,positions.get(item.path)?.sourcePage||0);
     }
     const f=source||item;
-    fileHeader();
-    // A partial update already repainted the affected rows in applyUpdates.
-    // It never changes the selection, folder order or keyboard cursor.
-    if(!partial)updateTreeSelection();
     if(doc?.file!==f)doc=prepareDocument(f);
     panes.replaceChildren();
     $('sideNames').replaceChildren();
@@ -640,11 +635,17 @@ const Diff=(()=>{
     $('readerControls').classList.toggle('paired',paired);
     panes.classList.toggle('wrap',wrap);
     $('sideNames').hidden=!paired;
+    // Start the selected page read before measuring the header and sidebar.
+    if(doc.note&&f.view&&!source){
+      const page=saved?.version===f.version?saved.page:null;
+      pagePosition=pagedFile(panes,f,loadPage,labels(),page);
+    }
+    fileHeader();
+    // A partial update already repainted the affected rows in applyUpdates.
+    if(!partial)updateTreeSelection();
     if(doc.note){
       closeSearch();
-      if(f.view&&!source){
-        const page=saved?.version===f.version?saved.page:null;
-        pagePosition=pagedFile(panes,f,loadPage,labels(),page);
+      if(pagePosition){
         updatePosition();
         return;
       }

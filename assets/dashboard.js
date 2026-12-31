@@ -107,7 +107,7 @@
       const items=await next.request;
       if(prepared!==next||repos.get(repo.id)!==repo)return;
       if(!items?.length){prepared=null;return}
-      const members=items.map(({summary,stale,...item})=>createRow(item));
+      const members=items.map(({summary,stale,polling,...item})=>createRow(item));
       next.inventory=repos.inventory(members);
       next.order=$('treeSort').value;
       next.rows=arrangeRows(members,next.order);
@@ -126,17 +126,19 @@
     return next;
   }
 
-  // Share a single wait per list. Coalesce bursts of editor writes, then
-  // let the normal refresh validate the checkout and read the actual changes.
+  // Check the first save immediately. Coalesce any burst that follows it
+  // while the normal refresh validates the checkout and reads the changes.
   function listListener(){
-    let waiting=false,retry=0;
+    let waiting=false,retry=0,nextChange=0;
     return async (path,ids=null)=>{
       if(waiting||stopped||document.hidden||Date.now()<retry)return;
       waiting=true;
       try{
         const signal=await readSelection(path,ids?'POST':'GET','',false,ids);
         if(!signal){retry=Date.now()+1000;return}
-        if(signal.changed)await new Promise(resolve=>setTimeout(resolve,60));
+        const delay=signal.changed?nextChange-performance.now():0;
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(signal.changed)nextChange=performance.now()+60;
         if(!stopped&&!document.hidden)return signal;
       }catch(error){if(error.name!=='AbortError')retry=Date.now()+1000}
       finally{waiting=false}
@@ -996,7 +998,12 @@
         if(!row.pendingTip&&row.oid===title.oid&&row.committed===title.committed&&row.subject===title.subject)continue;
         // The graph already read Git directly. Learning a tip for the first
         // time isn't a new commit and mustn't restart a pending search.
-        if(row.tipKnown&&row.oid!==title.oid)moved=true;
+        const changed=row.tipKnown&&row.oid!==title.oid;
+        if(changed)moved=true;
+        if((changed||row.summary.head!==undefined)&&row.summary.head!==title.oid){
+          row.lastCheck=0;
+          paintRow(row,{state:'checking'},true);
+        }
         row.tipKnown=true;
         row.pendingTip=false;
         Object.assign(row,title);
@@ -1014,10 +1021,10 @@
     }
   }
 
-  function syncRows(repo,items){
+  function syncRows(repo,items,force){
     const previous=new Map(repo.members.map(row=>[row.id,row])),members=[];
     let changed=!repo.loaded,countsChanged=disconnected;
-    for(const {summary:recent,stale,...item} of items){
+    for(const {summary:recent,stale,polling,...item} of items){
       let row=previous.get(item.id);
       previous.delete(item.id);
       if(!row){
@@ -1040,7 +1047,10 @@
       }
       if(!row.pendingTip||row.oid)row.tipKnown=true;
       members.push(row);
-      if((disconnected||stale)&&row.lastCheck){
+      // A slow batch can span many discovery polls. Keep the age of
+      // completed checks so untouched rows stay ahead of repeat reads.
+      const inProgress=polling&&checks&&!force;
+      if((disconnected||stale&&!inProgress)&&row.lastCheck){
         row.lastCheck=0;
         countsChanged=true;
       }
@@ -1095,7 +1105,7 @@
         text($('watchNotice'),'Repository unavailable. Check the checkout and its Git settings.');
         return;
       }
-      syncRows(repo,items);
+      syncRows(repo,items,force);
       if(current===pendingLanding)restoreLanding();
       if(active)return;
       state('Live','ok');

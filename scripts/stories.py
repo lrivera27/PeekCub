@@ -636,7 +636,7 @@ class StoryReader:
     def _select(self, item: str, ref: SliceReference) -> None:
         self.close()
         if not ref["tip"]:
-            self.watch = self.notifications.submit(ChangeHint, ref).result()
+            self.watch = self.notifications.submit(ChangeHint, ref, worktree=True).result()
         self.memo = self.hints(item, ref)
         self.item = item
         self.source = ref

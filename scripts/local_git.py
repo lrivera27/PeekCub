@@ -61,8 +61,12 @@ def local_directory(root: Path) -> None:
         raise ReviewError("Use an absolute local directory.")
     if os.name == "nt":
         _check_fixed_drive(root)
-    for path in [*reversed(root.parents), root]:
-        entry = path.lstat()
+    # Check from the anchor down without rebuilding every Path ancestor
+    # twice per new file. Never cache the result of a filesystem check.
+    prefix = ""
+    for part in root.parts:
+        prefix = os.path.join(prefix, part)
+        entry = os.lstat(prefix)
         if link(entry) or not stat.S_ISDIR(entry.st_mode):
             raise ReviewError("Use a local directory without links.")
 
@@ -233,12 +237,13 @@ class Repository:
         self.metadata_left -= len(data)
         return data
 
-    def read_together(self, **commands: Sequence[str]) -> dict[str, bytes]:
+    def read_together(self, *, objects_only: bool = False, **commands: Sequence[str]) -> dict[str, bytes]:
         # Independent, read-only Git queries can start together. Each writes
         # to its own bounded pipe. Drain in order against one shared budget
         # and check every exit code before the caller sees any results.
         with ExitStack() as stack:
-            outputs = {name: stack.enter_context(self.stream(*args)) for name, args in commands.items()}
+            outputs = {name: stack.enter_context(self.stream(*args, objects_only=objects_only))
+                       for name, args in commands.items()}
             return {name: self.metadata(stream) for name, stream in outputs.items()}
 
     def read(self, *args: str, stdin: int | BinaryIO = subprocess.DEVNULL, objects_only: bool = False,

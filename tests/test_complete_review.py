@@ -8,13 +8,106 @@ from test_dashboard import DashboardCase
 from test_portable import fetch, materialize, running
 from test_stories import post
 from dashboard import Dashboard
-from live_git import Checkout, pinned, scan
+from file_content import Page, read_page
+from live_git import Checkout, LiveRepo, Memo, pinned, scan
 from local_git import ReviewError
+from snapshot import Change
 from stories import Registration, reference
 from worktrees import Record
 
 
 class CompleteReviewTests(DashboardCase):
+    def test_a_save_between_version_validation_and_page_publication_is_rejected(self) -> None:
+        # Arrange
+        memo: Memo = {}
+        self.file("math.py", "first version\n" * 15)
+        record = self.checkout()
+
+        def read_then_save(repo: LiveRepo, change: Change, number: int, base: str | None, *,
+                           staged: bool, end: str | None) -> Page:
+            result = read_page(repo, change, number, base, staged=staged, end=end)
+            self.file("math.py", "next version\n" * 15)
+            return result
+
+        with patch("local_git.MAX_LINES", 10):
+            item, = scan(record, detail=True, memo=memo)["model"]["diff"]
+            sut = scan
+
+            # Act
+            with patch("live_git.read_page", read_then_save), self.assertRaises(ReviewError) as failure:
+                sut(record, memo=memo, page=(item["version"], 0))
+
+            # Assert
+            self.assertIn("File changed", str(failure.exception))
+
+    def test_paged_staged_addition_reads_only_the_requested_git_patch(self) -> None:
+        # Arrange
+        self.file("added.py", "original\n" * 32)
+        self.git("add", "added.py")
+        self.file("added.py", "saved\n" * 32)
+        with Dashboard(roots=[self.repo]) as app, patch("local_git.MAX_LINES", 10):
+            key = app.list_trees()[0]["id"]
+            first = app.current(key, True)
+            assert first is not None
+            added, = first["model"]["diff"]
+            page = added["version"], 0
+            expected = scan(self.checkout(), page=page)
+            sut = app.page
+
+            # Act
+            with patch.object(LiveRepo, "guard_paths", side_effect=AssertionError("Repeated inventory")):
+                result = sut("worktrees", key, "saved", page)
+
+            # Assert
+            self.assertEqual(result, expected)
+            self.assertIn("+saved", expected["text"])
+            self.assertNotIn("+original", expected["text"])
+
+    def test_paged_new_file_requires_current_contents_and_ignore_rules(self) -> None:
+        # Arrange
+        memo: Memo = {}
+        self.file("new[1].txt", "original\n" * 15)
+        record = self.checkout()
+        with patch("local_git.MAX_LINES", 10):
+            item, = scan(record, detail=True, memo=memo)["model"]["diff"]
+            page = item["version"], 0
+            sut = scan
+
+            # Act
+            with (patch.object(LiveRepo, "guard_paths", side_effect=AssertionError("Repeated inventory")),
+                  patch("live_git.new_file", side_effect=AssertionError("Repeated file read"))):
+                result = sut(record, memo=memo, page=page)
+
+            # Assert
+            self.assertEqual(result["text"], "original\n" * 15)
+            self.file("new[1].txt", "modified\n" * 15)
+            with self.assertRaisesRegex(ReviewError, "File changed"):
+                sut(record, memo=memo, page=page)
+            self.file("new[1].txt", "original\n" * 15)
+            self.file(".gitignore", "new*.txt\n")
+            with self.assertRaisesRegex(ReviewError, "File changed"):
+                sut(record, memo=memo, page=page)
+
+    def test_a_byte_page_checks_the_entire_new_file_even_for_changes_on_another_page(self) -> None:
+        # Arrange
+        memo: Memo = {}
+        file = self.repo / "image.bin"
+        file.write_bytes(b"\0" * 8192)
+        record = self.checkout()
+        item, = scan(record, detail=True, memo=memo)["model"]["diff"]
+        page = item["version"], 0
+        sut = scan
+
+        # Act
+        with patch("live_git.new_file", side_effect=AssertionError("Repeated file read")):
+            result = sut(record, memo=memo, page=page)
+
+        # Assert
+        self.assertEqual(result["after"], "00" * 4096)
+        file.write_bytes(b"\0" * 8191 + b"1")
+        with self.assertRaisesRegex(ReviewError, "File changed"):
+            sut(record, memo=memo, page=page)
+
     def test_only_line_endings_and_mode_changes_are_identifiable(self) -> None:
         # Arrange
         self.git("config", "core.autocrlf", "false")

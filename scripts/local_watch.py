@@ -9,10 +9,12 @@ import os
 from pathlib import Path
 import stat
 import struct
+import sys
 from threading import Lock
 import time
 from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias, TypedDict
 
+from linux_watch import LinuxWatch, Rewatch, ready
 from local_git import ReviewError, link, local_directory, safe_path
 
 if TYPE_CHECKING:
@@ -20,7 +22,7 @@ if TYPE_CHECKING:
 
 
 FileStamp: TypeAlias = tuple[int, int, int, int, int]
-IndexStamp: TypeAlias = tuple[int, int, int]
+IndexStamp: TypeAlias = tuple[int, int, int, int]
 Snapshot: TypeAlias = tuple[str, str]
 Notification: TypeAlias = tuple[int, str]
 MAX_WAIT_HANDLES: Final = 64  # Windows MAXIMUM_WAIT_OBJECTS
@@ -43,6 +45,7 @@ class ListActivity(TypedDict):
 class WatchTarget(TypedDict):
     root: str
     store: str
+    identity: list[list[int]]
 
 
 _kernel: ctypes.WinDLL | None = None
@@ -93,6 +96,29 @@ REMOVED: Final = 2
 MODIFIED: Final = 3
 RENAMED_FROM: Final = 4
 RENAMED_TO: Final = 5
+
+
+def user_git_files() -> tuple[Path, Path, Path]:
+    home = Path(os.environ.get("HOME") or Path.home())
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "git"
+    return home / ".gitconfig", xdg / "config", xdg / "ignore"
+
+
+def _ignore_stamp() -> list[FileStamp | None] | None:
+    # The default ignore file and the config keys that allow its use live
+    # outside the watched tree. A new file there can also reveal old paths.
+    result: list[FileStamp | None] = []
+    for path in user_git_files():
+        try:
+            local_directory(path.parent)
+            entry = path.lstat()
+        except FileNotFoundError:
+            result.append(None)
+            continue
+        except (OSError, ReviewError):
+            return None
+        result.append((entry.st_ino, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns, entry.st_nlink))
+    return result
 
 
 class CountStamp:
@@ -361,26 +387,43 @@ class DirectoryWatch:
 
 class ChangeHint:
     """Per-tree handles. Use the normal scan if watches are unavailable or unhealthy."""
-    def __init__(self, record: WatchTarget) -> None:
-        self.handles: list[DirectoryWatch] = []
+    def __init__(self, record: WatchTarget, *, worktree: bool = False) -> None:
+        self.handles: list[DirectoryWatch | LinuxWatch] = []
+        self._roots: list[tuple[Path, list[int]]] = []
+        self._watch_ignores = worktree
+        self._ignore = _ignore_stamp() if worktree else None
         self.waiting = Lock()
         self.listening = Lock()
         self.deadline = 0.0
         self.generation = object()
         self.verification: Future[Snapshot | None] | None = None
         self.versions: set[Snapshot | None] = set()
-        if not _kernel:
+        if not _kernel and not (worktree and sys.platform == "linux"):
             return
         root, store = Path(record["root"]), Path(record["store"])
         # Linked worktrees keep their index and refs outside the source directory.
         linked = store.parent.name == "worktrees"
         common = store.parent.parent if linked else store
+        if not _kernel and len(record["identity"]) != 3:
+            return
+        if not _kernel:
+            locations = [(root, record["identity"][0]), (common, record["identity"][2])]
+            self._roots = locations if linked else locations[:1]
+            self._watch_linux()
+            return
         prepare_directories(root, common)
         paths = [root, common] if linked else [root]
         try:
             for directory in paths:
                 self.handles.append(DirectoryWatch(directory))
         except (OSError, ReviewError):
+            self.close()
+
+    def _watch_linux(self) -> None:
+        try:
+            for directory, identity in self._roots:
+                self.handles.append(LinuxWatch(directory, identity))
+        except (ImportError, AttributeError, OSError, ReviewError):
             self.close()
 
     def changes(self, version: Snapshot | None = None,
@@ -392,9 +435,18 @@ class ChangeHint:
             names = self.handles[0].changes()
             if len(self.handles) > 1 and self.handles[1].changes() != set():
                 names = None
+        except Rewatch:
+            self.close()
+            self._watch_linux()
+            self.generation = object()
+            return None
         except OSError:
             self.close()
             return None
+        before = self._ignore
+        self._ignore = _ignore_stamp() if self._watch_ignores else None
+        if self._watch_ignores and (before is None or before != self._ignore):
+            names = None
         if not self._matches_verification(version):
             names = None
         fresh = time.monotonic() < self.deadline
@@ -435,8 +487,12 @@ class ChangeHint:
 
     def unchanged(self) -> bool:
         """Check a shared count without taking events away from the worktree reader."""
-        if not _kernel or not self.handles or self.verification or time.monotonic() >= self.deadline:
+        if not self.handles or self.verification or time.monotonic() >= self.deadline:
             return False
+        if self._watch_ignores and (self._ignore is None or self._ignore != _ignore_stamp()):
+            return False
+        if not _kernel:
+            return ready([watch.event for watch in self.handles if watch.event is not None], 0) is None
         events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
         return _kernel.WaitForMultipleObjects(len(events), events, False, 0) == WAIT_TIMEOUT
 
@@ -449,13 +505,16 @@ class ChangeHint:
         if not self.waiting.acquire(blocking=False):
             return None
         try:
-            if not _kernel or not self.handles:
+            if not self.handles:
                 return None
             delay = self.deadline - time.monotonic()
             if delay <= 0:
                 return True
+            timeout = min(WAIT_MILLISECONDS, int(delay * 1000))
+            if not _kernel:
+                return ready([watch.event for watch in self.handles if watch.event is not None], timeout) is not None
             events = (wintypes.HANDLE * len(self.handles))(*(watch.event for watch in self.handles))
-            state = _kernel.WaitForMultipleObjects(len(events), events, False, min(WAIT_MILLISECONDS, int(delay * 1000)))
+            state = _kernel.WaitForMultipleObjects(len(events), events, False, timeout)
             if state == WAIT_TIMEOUT:
                 return time.monotonic() >= self.deadline
             return True if state < len(events) else None
@@ -489,10 +548,8 @@ def _initial_event(directory: Path | None, held: ExitStack) -> dict[int, str]:
 
 def wait_for_activity(watches: Mapping[str, ChangeHint], early: Path | None = None) -> ListActivity | None:
     """Wake a list on its first save. Leave the event batches for the normal readers."""
-    if not _kernel:
-        return None
     with ExitStack() as held:
-        owners = _initial_event(early, held)
+        owners = _initial_event(early, held) if _kernel else {}
         for key, watch in watches.items():
             # A list can still be waiting when the user opens a diff. Never
             # borrow the foreground wait slot or consume a change notification.
@@ -507,6 +564,9 @@ def wait_for_activity(watches: Mapping[str, ChangeHint], early: Path | None = No
         if not owners:
             return None
         selected = list(owners)[:MAX_WAIT_HANDLES]
+        if not _kernel:
+            descriptor = ready(selected, WAIT_MILLISECONDS)
+            return ListActivity(changed=owners[descriptor] if descriptor is not None else None)
         events = (wintypes.HANDLE * len(selected))(*selected)
         index = _kernel.WaitForMultipleObjects(len(events), events, False, WAIT_MILLISECONDS)
         if index == WAIT_TIMEOUT:

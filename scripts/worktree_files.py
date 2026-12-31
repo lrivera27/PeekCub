@@ -12,6 +12,7 @@ from typing import BinaryIO, Final, NotRequired, TypeAlias, TypedDict
 from file_content import BYTE_PAGE, require_regular, saved_file
 from live_git import Checkout, LiveRepo
 from local_git import ReviewError, link, local_directory, safe_path
+from local_watch import IndexStamp
 from snapshot import require
 from encoded_text import encoding_name, decode_text, structured_file, wide_encoding
 
@@ -27,7 +28,7 @@ UNTRACKED_WARNING: Final = "Untracked files are unavailable because Git ignore r
 STALE_WARNING: Final = "This file is no longer available."
 
 
-InventoryStamp: TypeAlias = tuple[bytes, str, tuple[int, int, int] | None]
+InventoryStamp: TypeAlias = tuple[bytes, str, IndexStamp | None]
 SourceStamp: TypeAlias = tuple[str, int, int, int, int, int]
 
 

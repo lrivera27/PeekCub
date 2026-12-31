@@ -2,7 +2,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 import os
 import tempfile
@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Final, Iterable, Mapping, NamedTuple, Sequence
 from encoded_text import structured_file
 from file_content import encoded_changes, fingerprint, new_file
 from local_git import ReviewError, ReviewLimit, safe_path
-from local_watch import CountStamp
+from local_watch import CountStamp, IndexStamp
 from snapshot import Change, Changes, parse_inventory, parse_patch
 
 if TYPE_CHECKING:
@@ -24,8 +24,13 @@ Counts: TypeAlias = dict[str, tuple[int, int]]
 Payload: TypeAlias = dict[str, object]
 
 
-def open_saved(repo: LiveRepo, base: str, numstat: bytes | None) -> Changes:
+def open_saved(repo: LiveRepo, base: str, numstat: bytes | None, previous: Counted | None = None,
+               sent: tuple[str, Retained] | None = None) -> Changes:
     """Avoid a second Git line count when opening an unchanged worktree from the list."""
+    large = (previous and not previous.untracked
+             and sum(plus + minus for plus, minus in previous.files.values()) > repo.lines_left)
+    if large or sent and sent[1].get("large_patch"):
+        return _open_large(repo, base)
     if not numstat:
         return tracked(repo, base)
     # Only the NUL-delimited counts came from the list. Git supplies every
@@ -49,19 +54,43 @@ def open_saved(repo: LiveRepo, base: str, numstat: bytes | None) -> Changes:
     return tracked(repo, base)
 
 
+def _plain_pages(files: Changes) -> bool:
+    return all(change.get("view") == "patch" and "patch" not in change
+               and "target" not in change and change["kind"] in ("A", "M", "D") for change in files.values())
+
+
+def _open_large(repo: LiveRepo, base: str) -> Changes:
+    # The last count is only a hint. Ask Git for a fresh complete inventory.
+    # Every changed text line requires at least one line in a unified patch.
+    probe = copy(repo)
+    raw = probe.read(*repo.diff_args(base, "--raw", "-z", "--numstat"))
+    files = parse_inventory(raw, paged=True)
+    lines = sum(sum(line_counts(change)) for change in files.values())
+    if lines <= repo.lines_left or not _plain_pages(files):
+        return tracked(repo, base)
+    repo.metadata_left = probe.metadata_left
+    return _tracked_content(repo, files)
+
+
 def tracked(repo: LiveRepo, base: str | None, *, staged: bool = False, end: str | None = None,
-            index_file: str | None = None, paths: Iterable[str] = ()) -> Changes:
+            index_file: str | None = None, paths: Iterable[str] = (), paged: bool = False) -> Changes:
     """Keep all paths when a patch is too large to send as a single response."""
     try:
-        patch = repo.patch(base, staged=staged, end=end, index_file=index_file, paths=paths)
+        patch = None if paged else repo.patch(base, staged=staged, end=end, index_file=index_file, paths=paths)
     except ReviewLimit:
         if paths:
             raise  # Recompute the whole review's inline budget before paging.
+        patch = None
+    if patch is None:
         args = repo.diff_args(base, "--raw", "-z", "--numstat", staged=staged, end=end)
-        raw = repo.read(*args, objects_only=end is not None, index_file=index_file)
+        raw = repo.read(*args, *paths, objects_only=end is not None, index_file=index_file)
         changes = parse_inventory(raw, paged=True)
     else:
         changes = parse_patch(patch) if patch else {}
+    return _tracked_content(repo, changes)
+
+
+def _tracked_content(repo: LiveRepo, changes: Changes) -> Changes:
     # Raw live changes have no destination blob. A digest covers a paged
     # patch and verifies the file read by a later byte comparison.
     candidates = [item for name, item in changes.items() if item.get("view") == "bytes" and structured_file(name)]
@@ -397,6 +426,42 @@ def _tree_counts(repo: LiveRepo, pairs: Sequence[Comparison], *options: str) -> 
     return {key: totals(row.files) for key, row in counts.items()}
 
 
+@dataclass
+class Counted:
+    binding: str
+    files: Counts
+    untracked: list[str]
+    saved: set[str] = field(default_factory=set)
+
+
+def update_counts(repo: LiveRepo, tip: str, index: Index, memo: Memo, prior: Counted,
+                  paths: set[str]) -> Payload | None:
+    """Update known file totals only. Any change in membership needs the normal inventory."""
+    if not paths <= prior.files.keys() or paths & index.keys():
+        return None
+    repo.guard_selection(paths)
+    new = paths.intersection(prior.untracked)
+    if not repo.same_additions(tip, memo, prior.untracked, recheck=bool(new)):
+        return None
+    tracked = paths - new
+    updated: Counts = {}
+    if tracked:
+        args = repo.diff_args(tip, "-z", "--numstat")
+        updated = _counts(repo, tip, raw=repo.read(*args, *sorted(tracked)))
+    if updated.keys() != tracked:
+        return None
+    files = prior.files | updated
+    for name in new:
+        change = new_file(repo, name, detail=False)
+        if change.get("blocked"):
+            return None
+        files[name] = line_counts(change)
+    repo.guard_selection(paths)
+    if not repo.same_head(prior.binding, tip):
+        return None
+    return _total_files(repo, tip, prior.binding, index, prior.untracked, memo, files, False, 0)
+
+
 def summary(repo: LiveRepo, tip: str, binding: str, index: Index, names: list[str], links: Changes,
             memo: Memo | None = None, raw: bytes | None = None) -> Payload:
     """Count changes without building a patch, decoding context or rendering source."""
@@ -422,8 +487,15 @@ def summary(repo: LiveRepo, tip: str, binding: str, index: Index, names: list[st
         counts[path] = staged[path]
     if repo.branch() != binding:
         raise ReviewError("Branch changed during refresh. Retrying.")
+    return _total_files(repo, tip, binding, index, names, memo, counts, index_only, blocked)
+
+
+def _total_files(repo: LiveRepo, tip: str, binding: str, index: Index, names: list[str], memo: Memo | None,
+                 counts: Counts, index_only: bool, blocked: int) -> Payload:
     if memo is not None and not blocked:
         memo["count_stamp"] = CountStamp(repo.root, counts, memo.get("paths"))
+    if memo is not None and counts and not (blocked or repo.gitlinks or index_only):
+        memo["counted"] = Counted(binding, counts, names)
     # A list fingerprint must never be mistaken for a full-source version.
     stamp = sha256(repr((tip, binding, counts, index, index_only, names)).encode()).hexdigest()
     return dict(totals(counts), tip=tip[:10], version="summary-" + stamp,
@@ -437,6 +509,9 @@ class FileState(NamedTuple):
     added: int
     removed: int
     untracked: bool
+    paged: bool
+    text_size: int | None
+    page_digest: str | None
 
 
 class Model(TypedDict, total=False):
@@ -450,8 +525,10 @@ class Retained(TypedDict, total=False):
     base: str
     files: dict[str, FileState]
     budget: tuple[int, int]
-    index: tuple[int, int, int] | None
+    index: IndexStamp | None
     summary: Payload
+    paged_text: bool
+    large_patch: bool
 
 
 def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], previous: Retained,
@@ -488,7 +565,16 @@ def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], pr
             # Deletions and additions are fully represented by the patch.
             item["edits"] = [[a, b, len(old) if modified else old, new]
                              for (a, b), (old, new) in hunks]
-        retained[path] = FileState(version, modified, added, removed, bool(change.get("untracked")))
+        untracked = bool(change.get("untracked"))
+        # Only text additions can move across the inline budget. Binary
+        # additions always use the byte viewer, regardless of patch size.
+        paged = change.get("view") == "text" if untracked else "view" in change and "patch" not in change
+        # For ordinary UTF-8 additions, Git order, bytes and lines determine
+        # exactly which files fit inline. Other encodings need a fresh read.
+        text = untracked and "encoding" not in change and (not change["note"] or change.get("view") == "text")
+        digest = change.get("digest") if untracked and "view" in change else None
+        retained[path] = FileState(version, modified, added, removed, untracked, paged,
+                                   change.get("size") if text else None, digest)
         diff.append(item)
 
     try:
@@ -509,4 +595,5 @@ def pack(repo: LiveRepo, base: str, files: Changes, versions: dict[str, str], pr
                 raise ReviewError("Source differs from Git diff.")
         item["base"] = lines
     model = Model(labels=["Index" if unstaged else base[:10], "Index" if index_only else "Worktree"], diff=diff)
-    return model, Retained(base=base, files=retained)
+    # Only plain Git text records give a lower bound on the combined patch.
+    return model, Retained(base=base, files=retained, large_patch=_plain_pages(files))

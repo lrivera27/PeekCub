@@ -3,6 +3,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import os
 import shutil
 import struct
+import sys
 from threading import Event
 import unittest
 from unittest.mock import Mock, patch
@@ -10,9 +11,10 @@ from unittest.mock import Mock, patch
 from test_dashboard import DashboardCase
 from test_portable import Versions, fetch, materialize, running
 from dashboard import Dashboard
+from file_content import new_file
 from live_git import Checkout, scan, target
 from local_git import ReviewError
-from local_watch import modified_paths
+from local_watch import ChangeHint, modified_paths, wait_for_activity
 
 
 class Notifications(unittest.TestCase):
@@ -64,6 +66,89 @@ class Notifications(unittest.TestCase):
                 self.assertIsNone(modified_paths(batch[:step] + struct.pack("<III", 0, action, len(first)) + first))
 
 
+@unittest.skipUnless(sys.platform == "linux", "Linux directory notifications")
+class WorktreeNotifications(DashboardCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.watch = ChangeHint(self.checkout(), worktree=True)
+        self.addCleanup(self.watch.close)
+        if not self.watch.handles:
+            self.skipTest("Local filesystem does not support inotify")
+        self.watch.changes()
+
+    def test_list_and_open_review_can_observe_the_same_save(self) -> None:
+        # Arrange
+        self.file("math.py", "new contents\n")
+        sut = wait_for_activity
+
+        # Act
+        signal = sut({"tree": self.watch})
+
+        # Assert
+        self.assertEqual(signal, {"changed": "tree"})
+        self.assertTrue(self.watch.wait())
+        self.assertEqual(self.watch.changes(), {"math.py"})
+        self.assertEqual(self.watch.changes(), set())
+
+    def test_new_directories_are_watched_after_rediscovery(self) -> None:
+        # Arrange
+        (self.repo / "added").mkdir()
+        self.file("added/example.py", "before\n")
+        self.assertIsNone(self.watch.changes())
+        self.file("added/example.py", "after\n")
+        sut = self.watch.changes
+
+        # Act
+        changed = sut()
+
+        # Assert
+        self.assertEqual(changed, {"added/example.py"})
+
+    def test_renaming_an_existing_file_needs_a_full_inventory(self) -> None:
+        # Arrange
+        self.file("draft.py", "before\n")
+        self.assertIsNone(self.watch.changes())
+        (self.repo / "draft.py").replace(self.repo / "math.py")
+        sut = self.watch.changes
+
+        # Act
+        changed = sut()
+
+        # Assert
+        self.assertIsNone(changed)
+        self.assertEqual(self.watch.changes(), set())
+
+    def test_user_ignore_change_invalidates_an_idle_checkout(self) -> None:
+        # Arrange
+        user = self.home.parent / "git"
+        user.mkdir()
+        (user / "ignore").write_text("ignored/\n", encoding="utf-8")
+        self.assertFalse(self.watch.unchanged())
+        sut = self.watch.changes
+
+        # Act
+        changed = sut()
+
+        # Assert
+        self.assertIsNone(changed)
+        self.assertEqual(self.watch.changes(), set())
+
+    def test_exhausted_watch_limit_falls_back_to_full_reads(self) -> None:
+        # Arrange
+        record = self.checkout()
+        with patch("linux_watch._MAX_DIRECTORIES", 1):
+            sut = ChangeHint
+
+            # Act
+            fallback = sut(record, worktree=True)
+
+            # Assert
+            self.addCleanup(fallback.close)
+            self.assertFalse(fallback.handles)
+            self.assertIsNone(fallback.changes())
+            self.assertIsNone(fallback.wait())
+
+
 class LiveRefresh(DashboardCase):
     def setUp(self) -> None:
         super().setUp()
@@ -96,6 +181,61 @@ class LiveRefresh(DashboardCase):
 
         # Assert
         self.assertEqual([warm for warm, _ in comparisons], [cold for _, cold in comparisons])
+
+    def test_discovery_passes_saves_to_the_next_list_count(self) -> None:
+        # Arrange
+        with Dashboard(roots=[self.repo]) as app:
+            key = app.list_trees()[0]["id"]
+            app.current(key, False)
+            self.file("math.py", "first\nsecond\n")
+            watch = app.watches[key]
+            with patch.object(watch, "changes", return_value={"math.py"}):
+                app.list_trees(compact=True, force=True)
+            self.file("util.py", "another\nline\n")
+            sut = app.current
+
+            # Act
+            with (patch.object(watch, "changes", return_value={"util.py"}),
+                  patch("live_git.LiveRepo.guard_paths", side_effect=AssertionError("Repeated inventory"))):
+                listed = sut(key, False)
+
+            # Assert
+            self.assertEqual(listed, scan(self.record))
+
+    def test_saved_count_refreshes_an_import_without_rereading_unchanged_files(self) -> None:
+        # Arrange
+        self.file("new.py", "imported file\n")
+        with Dashboard(roots=[self.repo]) as app:
+            key = app.list_trees()[0]["id"]
+            app.current(key, False)
+            self.file("math.py", "first\nsecond\n")
+            sut = app.current
+
+            # Act
+            with (patch.object(app.watches[key], "changes", return_value={"math.py"}),
+                  patch("diff_data.new_file", side_effect=AssertionError("Repeated read"))):
+                listed = sut(key, False)
+
+            # Assert
+            self.assertEqual(listed, scan(self.record))
+            self.file("new.py", "new contents\nchanged\n")
+            with patch.object(app.watches[key], "changes", return_value=set()):
+                self.assertEqual(sut(key, False, force=True), scan(self.record))
+
+    def test_revert_during_a_list_count_discovers_the_new_inventory(self) -> None:
+        # Arrange
+        with Dashboard(roots=[self.repo]) as app:
+            key = app.list_trees()[0]["id"]
+            app.current(key, False)
+            self.git("restore", "math.py")
+            sut = app.current
+
+            # Act
+            with patch.object(app.watches[key], "changes", return_value={"math.py"}):
+                listed = sut(key, False)
+
+            # Assert
+            self.assertEqual(listed, scan(self.record))
 
     def test_multiple_saves_match_full_reviews_without_resending_other_files(self) -> None:
         # Arrange
@@ -287,6 +427,158 @@ class LiveRefresh(DashboardCase):
             self.assertNotIn("partial", large["model"])
             self.complete(large, materialize(first["model"]))
 
+    def test_edits_can_move_unchanged_additions_in_and_out_of_the_inline_budget(self) -> None:
+        # Arrange
+        repo, _, head = target(self.repo)
+        limit = repo.patch(head).count(b"\n") + 6
+        self.file("a.txt", "one\n" * 3)
+        self.file("b.txt", "two\n" * 3)
+        self.file("c.txt", "three\n" * 10)
+        with patch("local_git.MAX_LINES", limit):
+            first = self.view()
+            self.file("math.py", "first version\nnew line\n")
+            sut = self.view
+
+            # Act
+            with patch("live_git.new_file", wraps=new_file) as read:
+                longer = sut(first, {"math.py"})
+
+            # Assert
+            self.assertTrue(longer["model"]["partial"])
+            read.assert_called_once()
+            self.assertEqual(read.call_args.args[1], "b.txt")
+            files = self.complete(longer, materialize(first["model"]))
+            self.assertEqual(files["b.txt"], (None, None))
+            self.file("math.py", "shorter\n")
+            shorter = self.view(longer, {"math.py"})
+            self.assertTrue(shorter["model"]["partial"])
+            self.assertEqual(self.complete(shorter, files)["b.txt"][1], ["two"] * 3)
+
+    def test_a_paged_import_keeps_staged_versions_without_reopening_unchanged_additions(self) -> None:
+        # Arrange
+        self.file("index.txt", "staged addition\n")
+        self.git("add", "index.txt")
+        self.file("import.txt", "long import\n" * 200)
+        with patch("local_git.MAX_LINES", 60):
+            first = self.view()
+            self.file("math.py", "second edit\n")
+            sut = self.view
+
+            # Act
+            with patch("live_git.new_file", side_effect=AssertionError("Repeated import")):
+                saved = sut(first, {"math.py"})
+
+            # Assert
+            self.assertTrue(saved["model"]["partial"])
+            files = self.complete(saved, materialize(first["model"]))
+            self.assertEqual(files["index.txt"][1], ["staged addition"])
+
+    def test_a_shorter_patch_can_bring_a_utf16_addition_back_inline(self) -> None:
+        # Arrange
+        self.file("math.py", "first edit\n" * 20)
+        repo, _, head = target(self.repo)
+        limit = repo.patch(head).count(b"\n") + 50
+        (self.repo / "notes.sql").write_bytes(("select 1;\n" * 51).encode("utf-16"))
+        with patch("local_git.MAX_LINES", limit):
+            first = self.view()
+            self.assertEqual(materialize(first["model"])["notes.sql"], (None, None))
+            self.file("math.py", "")
+            sut = self.view
+
+            # Act
+            shorter = sut(first, {"math.py"})
+
+            # Assert
+            files = self.complete(shorter, materialize(first["model"]))
+            self.assertEqual(files["notes.sql"][1], ["select 1;"] * 51)
+
+    def test_a_large_list_count_skips_a_patch_only_after_git_confirms_the_current_size(self) -> None:
+        # Arrange
+        self.file("bulk.txt", "large addition\n" * 80)
+        self.git("add", "bulk.txt")
+        with patch("local_git.MAX_LINES", 48):
+            scan(self.record, memo=self.memo)
+            self.file("math.py", "saved since the count\n")
+            sut = self.view
+
+            # Act
+            with patch("live_git.LiveRepo.patch", side_effect=AssertionError("Oversized patch")):
+                opened = sut()
+
+            # Assert
+            self.assertEqual(opened, scan(self.record, detail=True))
+            self.file("bulk.txt", "now small\n")
+            smaller = self.view()
+            self.assertEqual(smaller, scan(self.record, detail=True))
+            self.assertEqual(materialize(smaller["model"])["bulk.txt"][1], ["now small"])
+
+    def test_editing_one_staged_addition_keeps_the_other_large_patch_pages(self) -> None:
+        # Arrange
+        self.file("a.txt", "first\n" * 80)
+        self.file("b.txt", "second\n" * 80)
+        self.git("add", "a.txt", "b.txt")
+        with patch("local_git.MAX_LINES", 48):
+            first = self.view()
+            self.file("a.txt", "updated after staging\n")
+            sut = self.view
+
+            # Act
+            saved = sut(first, {"a.txt"})
+
+            # Assert
+            self.assertTrue(saved["model"]["partial"])
+            changed, = saved["model"]["diff"]
+            self.assertEqual((changed["path"], changed["view"]), ("a.txt", "patch"))
+            self.complete(saved, materialize(first["model"]))
+            page = scan(self.record, memo=self.memo, page=(changed["version"], 0))
+            self.assertIn("+updated after staging", page["text"])
+
+    def test_large_staged_patch_keeps_paging_only_while_other_files_still_exceed_the_limit(self) -> None:
+        # Arrange
+        self.file("bulk.txt", "large addition\n" * 80)
+        self.git("add", "bulk.txt")
+        with patch("local_git.MAX_LINES", 48):
+            first = self.view()
+            self.file("math.py", "edited again\n")
+            sut = self.view
+
+            # Act
+            saved = sut(first, {"math.py"})
+
+            # Assert
+            self.assertTrue(saved["model"]["partial"])
+            changed, = saved["model"]["diff"]
+            self.assertEqual((changed["path"], changed["view"]), ("math.py", "patch"))
+            files = self.complete(saved, materialize(first["model"]))
+            self.file("bulk.txt", "shorter addition\n")
+            smaller = self.view(saved, {"bulk.txt"})
+            self.assertNotIn("partial", smaller["model"])
+            self.assertEqual(self.complete(smaller, files)["bulk.txt"][1], ["shorter addition"])
+
+    def test_first_save_loads_one_complete_base_when_the_combined_bases_were_too_large(self) -> None:
+        # Arrange
+        original = "unchanged line\n" * 80
+        self.file("math.py", original)
+        self.file("util.py", original)
+        self.commit("Two long files")
+        self.file("math.py", original + "first edit\n")
+        self.file("util.py", original + "other edit\n")
+        with patch("local_git.MAX_LINES", 120):
+            first = self.view()
+            self.assertEqual(first["model"]["diff"][0]["view"], "patch")
+            self.file("math.py", original + "second edit\n")
+            sut = self.view
+
+            # Act
+            saved = sut(first, {"math.py"})
+
+            # Assert
+            self.assertTrue(saved["model"]["partial"])
+            self.assertEqual(saved["version"], scan(self.record, detail=True)["version"])
+            edited, = saved["model"]["diff"]
+            self.assertEqual(edited["base"], original.splitlines())
+            self.assertEqual(materialize(saved["model"])["math.py"][1], original.splitlines() + ["second edit"])
+
     def test_first_save_does_not_pay_for_bases_already_sent_at_the_line_limit(self) -> None:
         # Arrange
         repo, _, base = target(self.repo)
@@ -412,7 +704,7 @@ class LiveRefresh(DashboardCase):
                     finish.set()
                 self.assertEqual(result.result(), (200, True))
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
     def test_hidden_worktree_needs_no_counts_but_still_notices_a_branch_switch(self) -> None:
         # Arrange
         other = self.home.parent / "second"
@@ -439,8 +731,8 @@ class LiveRefresh(DashboardCase):
             self.assertEqual(hidden["binding"], "hidden-change")
             self.assertTrue(hidden["stale"])
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
-    def test_windows_save_over_http_and_recovery_without_a_watcher(self) -> None:
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
+    def test_native_save_over_http_and_recovery_without_a_watcher(self) -> None:
         # Arrange
         (self.repo / "src").mkdir()
         self.file("src/nested.py", "original\n")

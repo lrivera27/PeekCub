@@ -5,9 +5,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import os
+import sys
 from pathlib import Path
 import shutil
-from threading import Event
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Final
 import unittest
 from unittest.mock import patch
@@ -313,6 +314,54 @@ class InventoryBrowserTests(InventoryCase):
     def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
 
+    def _slow_counts(self, requests: list[str], started: list[Event], release: list[Event]) -> None:
+        for number in range(4):
+            self.git("worktree", "add", "-q", "-b", f"feature-{number}", str(self.home.parent / f"tree-{number}"))
+        self.page.add_init_script("window.setInterval=()=>0")
+        self.page.reload()
+        current, lock = self.app.current, Lock()
+
+        def delayed(identity: str, detail: bool, known: str | None = None, *, force: bool = False,
+                    scope: str = "saved", partial: bool = False) -> dict[str, object] | None:
+            with lock:
+                index = len(requests)
+                requests.append(identity)
+            if index < len(started):
+                started[index].set()
+                release[index].wait(10)
+            return current(identity, detail, known, force=force, scope=scope, partial=partial)
+
+        self.enterContext(patch.object(self.app, "current", delayed))
+        for event in release:
+            self.addCleanup(event.set)
+        self.card.click()
+        self.assertTrue(started[2].wait(5))
+        release[0].set()
+        self.assertTrue(started[3].wait(5))
+
+    def test_discovery_during_a_slow_poll_does_not_starve_unchecked_branches(self) -> None:
+        # Arrange
+        requests: list[str] = []
+        started = [Event(), Event(), Event(), Event(), Event()]
+        release = [Event(), Event(), Event(), Event(), Event()]
+        with patch("local_watch._kernel", None), patch("local_watch.LinuxWatch", side_effect=OSError):
+            self._slow_counts(requests, started, release)
+            with self.page.expect_response("**/api/repositories/*/worktrees") as refreshed:
+                self.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            refreshed.value.json()
+            sut = release[1].set
+
+            # Act
+            sut()
+
+            # Assert
+            self.assertTrue(started[4].wait(5))
+            self.assertEqual(len(set(requests)), 5)
+            release[2].set()
+            release[3].set()
+            release[4].set()
+            self.expect(self.find(".watchRow[data-state=clean]")).to_have_count(5)
+
     def test_branch_appears_when_git_finishes_attaching_a_visible_checkout(self) -> None:
         # Arrange
         self.git("worktree", "add", "-q", "--detach", str(self.linked))
@@ -416,7 +465,7 @@ class InventoryBrowserTests(InventoryCase):
         self.expect(self.find(".treeCommit:visible")).to_have_count(2)
         self.assertEqual(second.evaluate("row=>row.getBoundingClientRect().top"), top)
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
     def test_spawn_is_visible_without_polling_while_every_title_and_count_is_pending(self) -> None:
         # Arrange
         self.page.add_init_script("window.setInterval=()=>0")

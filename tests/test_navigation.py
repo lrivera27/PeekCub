@@ -2,6 +2,7 @@
 from __future__ import annotations
 from contextlib import ExitStack
 import os
+import sys
 import shutil
 import unittest
 from typing import TYPE_CHECKING
@@ -67,7 +68,7 @@ class NavigationTests(DashboardCase):
         self.page.reload()
         self.expect(self.find(".repoCard")).to_have_count(2)
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
     def test_successive_saves_refresh_the_worktree_list_without_polling(self) -> None:
         # Arrange
         self._without_periodic_checks()
@@ -86,7 +87,7 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#treeDelta .added")).to_have_text("+4")
         self.expect(self.find(".watchRow .added")).to_have_text("+4")
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
     def test_new_linked_worktree_appears_without_polling(self) -> None:
         # Arrange
         self._without_periodic_checks()
@@ -106,7 +107,7 @@ class NavigationTests(DashboardCase):
         self.expect(self.find("#liveBranch")).to_have_text("live-checkout")
         self.expect(self.find("#waitingPanel")).to_contain_text("No changes")
 
-    @unittest.skipUnless(os.name == "nt", "Native directory notifications require Windows")
+    @unittest.skipUnless(os.name == "nt" or sys.platform == "linux", "Requires native directory notifications")
     def test_new_commit_refreshes_history_without_polling(self) -> None:
         # Arrange
         self._without_periodic_checks()

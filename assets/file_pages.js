@@ -174,6 +174,7 @@ function pagedFile(panes,file,load,labels,saved){
     else body.textContent=data.text;
   }
   async function show(number,position){
+    const switching=current!==undefined;
     current=number;
     const navigating=bar.contains(document.activeElement);
     viewer.setAttribute('aria-busy','true');
@@ -185,8 +186,10 @@ function pagedFile(panes,file,load,labels,saved){
       if(!data||data.reason)throw Error(data?.reason||'File unavailable. Refresh the review.');
       controls(data);
       contents(data);
-      body.scrollTop=position?.top||0;
-      body.scrollLeft=position?.left||0;
+      // A fresh page body starts at the origin. Writing scroll offsets
+      // unconditionally would force layout before the first paint.
+      if(switching||position?.top)body.scrollTop=position?.top||0;
+      if(switching||position?.left)body.scrollLeft=position?.left||0;
     }catch(error){
       if(!viewer.isConnected)return;
       body.textContent=error.message;
