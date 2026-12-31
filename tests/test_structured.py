@@ -564,6 +564,136 @@ class SqlBrowserTests(SqlCase, StructuredBrowserCase):
         self.expect(rows.locator(".comment")).to_have_text("-- literal")
         self.expect(rows.locator("img")).to_have_count(0)
 
+    def _expect_green(self, comments: Locator) -> None:
+        self.expect(comments.first).to_be_visible()
+        other_colors: list[str] = comments.evaluate_all("""nodes=>nodes.filter(node=>{
+            const [red,green,blue]=getComputedStyle(node).color.match(/[0-9]+/g).map(Number);
+            return green<=red||green<=blue;
+        }).map(node=>node.textContent)""")
+        self.assertEqual(other_colors, [])
+
+    def test_comments_stay_green_in_both_themes_including_changed_words(self) -> None:
+        # Arrange
+        self._save("/*\r\nSELECT 1;\r\n*/ SELECT 2; -- active\r\n")
+        self.commit("Old note")
+        self._save("/*\r\nSELECT 3;\r\n*/ SELECT 2; -- active\r\n")
+        self._open_changes()
+        self.find("#sideBySide").click()
+        comments = self.find(".sourceLine .comment")
+        self.expect(self.find(".delta .comment")).to_have_text(["1", "3"])
+        self._expect_green(comments)
+        self.find("#menuButton").click()
+        sut = self.find("#theme")
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find("html")).to_have_attribute("data-theme", "light")
+        self.expect(self.find(".sourceLine.after .comment")).to_have_text([
+            "/*", "SELECT ", "3", ";", "*/", "-- active"
+        ])
+        self._expect_green(comments)
+        self.expect(self.find(".sourceLine.after .keyword")).to_have_text("SELECT")
+
+    def test_sql_routine_highlights_inner_comments_but_keeps_dollar_literals_intact(self) -> None:
+        # Arrange
+        self._save(
+            "CREATE FUNCTION report() RETURNS int AS\n"
+            "$body$\nBEGIN\n/* inactive\nRETURN 2;\n*/\nRETURN 1; -- current\nEND;\n"
+            "$body$ LANGUAGE plpgsql;\n"
+            "DO $$ /* anonymous */ BEGIN NULL; END; $$;\n"
+            "DELIMITER $$\nCREATE PROCEDURE work() BEGIN /* note */ SELECT 1; END$$\nDELIMITER ;\n"
+            "SELECT $$/* literal */$$, '/* text */';\n", "utf-8"
+        )
+        sut = self._checkout()
+
+        # Act
+        sut.click()
+
+        # Assert
+        comments = self.find(".sourceLine .comment")
+        self.expect(comments).to_have_text([
+            "/* inactive", "RETURN 2;", "*/", "-- current", "/* anonymous */", "/* note */"
+        ])
+        self._expect_green(comments)
+        self.expect(self.find(".sourceLine .string").filter(has_text="literal")).to_have_text("$$/* literal */$$")
+        self.expect(self.find(".sourceLine .string").filter(has_text="text")).to_have_text("'/* text */'")
+
+    def test_long_sql_rows_preserve_the_entire_block_and_trailing_comments(self) -> None:
+        # Arrange
+        body = "disabled " * 600
+        code = "SELECT " + "1," * 2000 + "2; "
+        self._save("/*\n" + body + "\n*/\n" + code + "-- result\n", "utf-8")
+        sut = self._checkout()
+
+        # Act
+        sut.click()
+
+        # Assert
+        comments = self.find(".sourceLine .comment")
+        self.expect(comments).to_have_text(["/*", body, "*/", "-- result"])
+        self._expect_green(comments)
+        self.expect(self.find(".sourceLine code").last).to_have_text(code + "-- result")
+
+    def test_all_files_jump_into_an_offscreen_block_keeps_its_comment_color(self) -> None:
+        # Arrange
+        self._save("SELECT 1;\n" * 300 + "/* disabled\n" + "SELECT 2;\n" * 400 + "*/\nSELECT 3;\n")
+        self._open_changes()
+        self.find("#allFiles").click()
+        self.find(f'#changedFiles .fileItem[aria-label="{SCRIPT}"]').click()
+        self.expect(self.find(".reader .keyword").first).to_have_text("SELECT")
+        self.page.keyboard.press("Control+g")
+        sut = self.find("#jumpNumber")
+        sut.fill("500")
+
+        # Act
+        sut.press("Enter")
+
+        # Assert
+        selected = self.find(".sourceLine.current .comment")
+        self.expect(selected).to_have_text("SELECT 2;")
+        self._expect_green(selected)
+
+    def test_large_sql_preview_carries_block_state_for_each_side_separately(self) -> None:
+        # Arrange
+        padding = "x" * (BYTE_PAGE // 2 - 4) + "\n"
+        self._save("--" + padding + "SELECT 1;\n--\nGO\n")
+        self.commit("Line comment before page break")
+        self._save("/*" + padding + "SELECT 1;\n*/\nGO\n")
+        self.enterContext(patch.object(LiveRepo, "source_limit", 500))
+        self._open_changes()
+        sut = self.page.get_by_role("button", name="Next page")
+
+        # Act
+        sut.click()
+
+        # Assert
+        self.expect(self.find(".previewPages .before .keyword")).to_have_text(["SELECT", "GO"])
+        self.expect(self.find(".previewPages .after .keyword")).to_have_text("GO")
+        self.expect(self.find(".previewPages .after .comment").first).to_have_text("SELECT 1;")
+        self._expect_green(self.find(".previewPages .after .comment"))
+
+    def test_all_files_keeps_a_comment_across_pages_until_the_script_changes(self) -> None:
+        # Arrange
+        padding = "Repeating text.\n" * (TEXT_PAGE // 32)
+        self._save("/*\n" + padding + "\nSELECT 2;\n*/\nGO\n")
+        self._open_changes()
+        self.find("#allFiles").click()
+        self.find(f'#changedFiles .fileItem[aria-label="{SCRIPT}"]').click()
+        sut = self.find("#sourceNext")
+
+        # Act
+        sut.click()
+
+        # Assert
+        row = self.find(".sourceLine code").filter(has_text="SELECT 2;")
+        self.expect(row.locator(".comment")).to_have_text("SELECT 2;")
+        self._expect_green(row.locator(".comment"))
+        self._save("--\n" + padding + "\nSELECT 3;\n--\nGO\n")
+        updated = self.find(".sourceLine code").filter(has_text="SELECT 3;")
+        self.expect(updated.locator(".keyword")).to_have_text("SELECT", timeout=10000)
+
     def test_multiline_comments_have_independent_state_in_each_pane(self) -> None:
         # Arrange
         self._save("/* disabled /* nested */\nSELECT 10;\n*/\nGO\n")

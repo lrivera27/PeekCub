@@ -91,22 +91,27 @@ const structuredSyntax=(()=>{
     }
     return depth||quote?{depth,quote}:null;
   }
-  function reader(language,lines){
+  function reader(language,lines,initial=null){
     const scan=language==='sql'?sqlSyntax.scan:
       (value,state,tokens)=>config(value,state,tokens,language==='toml');
     // Each pane has independent multiline state. Allocate token ranges
     // only for visible rows, even when jumping to the middle of a file.
-    const states=[null];
-    return index=>{
+    const states=[initial];
+    function stateAt(index){
       while(states.length<=index){
         const n=states.length-1;
         states.push(scan(lines[n],states[n],null));
       }
+      return states[index];
+    }
+    function read(index){
       const tokens=[];
-      const next=scan(lines[index],states[index],tokens);
+      const next=scan(lines[index],stateAt(index),tokens);
       if(states.length===index+1)states.push(next);
       return tokens;
-    };
+    }
+    read.end=()=>stateAt(lines.length);
+    return read;
   }
   return {language,reader};
 })();

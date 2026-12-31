@@ -8,7 +8,7 @@
   --plus:#73e6a5;--minus:#ff99a6;--gold:#ffd08b;--info:#a6c8ff;--purple:#c6a7ff;
   --code-bg:#1e1e1e;--code:#d4d4d4;--gutter:#989898;--code-select:#264f78;
   --str:#ce9178;--symbol:#9cdcfe;--key:#569cd6;--control:#c586c0;--function:#dcdcaa;--literal:#b5cea8;
-  --comment:#83ab69;--type:#4ec9b0;--variable:#9cdcfe;
+  --comment:#83ab69;--sql-comment:#74cd81;--type:#4ec9b0;--variable:#9cdcfe;
   --add:#373d29;--add-gutter:#262d20;--add-word:#54652e;--add-text:#f0f0f0;
   --del:#4b1818;--del-gutter:#381f1f;--del-word:#791d1d;--del-text:#ffefeb;
   --found:#ffdb84;--found-ink:#331f01;--shadow:0 16px 52px #0006,0 3px 12px #0003;
@@ -27,7 +27,7 @@
   --plus:#00653b;--minus:#ad233e;--gold:#83500b;--info:#1e54a8;--purple:#6d3bb5;
   --code-bg:#fff;--code:#1d2b3c;--gutter:#536782;--code-select:#e5edfa;
   --str:#884500;--symbol:#164b9c;--key:#713ea5;--control:#713ea5;--function:#005c88;--literal:#ae284e;
-  --comment:#53657a;--type:#005e50;--variable:#263e60;
+  --comment:#53657a;--sql-comment:#126828;--type:#005e50;--variable:#263e60;
   --add:#e5f8ee;--add-gutter:#cef2df;--add-word:#a0e6bc;--add-text:#023b20;
   --del:#fff0f2;--del-gutter:#ffdee1;--del-word:#ffbac4;--del-text:#631221;
   --found:#ffe489;--shadow:0 16px 52px #1e325426,0 3px 12px #1e325416;

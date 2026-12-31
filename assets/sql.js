@@ -46,20 +46,35 @@ const sqlSyntax=(()=>{
   // A number counts nested block comments. A string identifies a quoted
   // value or identifier that spans physical lines.
   const quoteKind=state=>state==="'"||state==="E'"||state[0]==='$'?'string':'property';
-  function scan(value,state,tokens){
-    // Fast-forward virtualized rows that cannot open a multiline token.
-    if(!tokens&&!state&&!/['"\x60\[$]|\/\*/.test(value))return null;
+  const delimiters=/['"\x60\[$]|\/\*|--|#\s|\b(?:AS|DO|DELIMITER)\b/i;
+  const blockMarker=/\/\*|\*\//g;
+  const bodyPrefix=/^(?:AS|DO|DELIMITER)$/i;
+  function scan(value,context,tokens){
+    const longLine=value.length>3500;
+    // Long generated rows still need comment ranges and their ending state.
+    // Skip scanning only when nothing can start a comment or change that state.
+    if(!context&&(!tokens||longLine)&&!delimiters.test(value)){
+      if(tokens&&value.length)tokens.push({end:value.length,kind:''});
+      return null;
+    }
+    let state=context?.token??null,body=context?.body||'',expectBody=context?.expectBody||false;
     let i=0,start=0;
     function emit(end,kind=''){
-      if(tokens&&end>start)tokens.push({end,kind});
+      if(tokens&&end>start){
+        if(longLine&&(kind!=='comment'||tokens.length>=2048))kind='';
+        if(longLine&&tokens.at(-1)?.kind===kind)tokens[tokens.length-1].end=end;
+        else tokens.push({end,kind});
+      }
       i=start=end;
     }
     while(i<value.length){
       if(typeof state==='number'){
-        while(i<value.length&&state){
-          if(value.startsWith('/*',i)){state++;i+=2}
-          else if(value.startsWith('*/',i)){state--;i+=2}
-          else i++;
+        blockMarker.lastIndex=i;
+        while(state){
+          const marker=blockMarker.exec(value);
+          if(!marker){i=value.length;break}
+          state+=marker[0]==='/*'?1:-1;
+          i=blockMarker.lastIndex;
         }
         if(!state)state=null;
         emit(i,'comment');
@@ -90,6 +105,13 @@ const sqlSyntax=(()=>{
         break;
       }
       if(value.startsWith('/*',i)){state=1;i+=2;continue}
+      if(/\s/.test(ch)){
+        do{i++}while(i<value.length&&/\s/.test(value[i]));
+        emit(i);
+        continue;
+      }
+      const opening=expectBody;
+      expectBody=false;
       if((ch==='E'||ch==='e')&&next==="'"){state="E'";i+=2;continue}
       if((ch==='N'||ch==='n')&&next==="'"){state="'";i+=2;continue}
       if(ch==="'"||ch==='"'||ch==='['||ch==='\x60'){
@@ -100,13 +122,23 @@ const sqlSyntax=(()=>{
       if(ch==='$'){
         quotes.lastIndex=i;
         const tag=quotes.exec(value);
+        // AS $tag$ and DO $$ introduce code. An ordinary dollar-quoted
+        // value remains a string, including any apparent comment markers.
+        if(tag&&(body===tag[0]||opening&&!body)){
+          body=body?'':tag[0];
+          emit(quotes.lastIndex,'string');
+          continue;
+        }
         if(tag){state=tag[0];i=quotes.lastIndex;continue}
       }
       identifiers.lastIndex=i;
       const name=identifiers.exec(value);
       if(name){
-        const end=identifiers.lastIndex;
-        emit(end,tokens?wordKind(name[0],value,end):'');
+        // MySQL procedures often end with END$$, without a space.
+        const word=body&&name[0].endsWith(body)?name[0].slice(0,-body.length):name[0];
+        const end=i+word.length;
+        expectBody=!body&&bodyPrefix.test(word);
+        emit(end,tokens&&!longLine?wordKind(word,value,end):'');
         continue;
       }
       numbers.lastIndex=i;
@@ -116,7 +148,8 @@ const sqlSyntax=(()=>{
       emit(i+(ch===':'&&next===':'||value.codePointAt(i)>0xffff?2:1));
     }
     if(start<i)emit(i,typeof state==='number'?'comment':quoteKind(state));
-    return state;
+    if(context&&context.token===state&&context.body===body&&context.expectBody===expectBody)return context;
+    return state||body||expectBody?{token:state,body,expectBody}:null;
   }
 
   return {scan};

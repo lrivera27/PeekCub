@@ -46,6 +46,7 @@ class FileSource(TypedDict):
     page: int
     pages: int
     view: str
+    revision: NotRequired[str]
     encoding: NotRequired[str]
     note: NotRequired[str]
 
@@ -345,6 +346,9 @@ def read_source(repo: LiveRepo, selected: FileRow, number: int, binary_hint: obj
         version.update(data)
         result = FileSource(id=selected["id"], path=selected["path"], version=version.hexdigest(),
                             size=size, lines=lines, page=number, pages=pages, view=view)
+        # Adjacent text pages share a revision, but keep distinct content versions.
+        if view == "text" and pages > 1:
+            result["revision"] = sha256(_encoded(stamp)).hexdigest()
         if view == "text" and codec:
             result["encoding"] = encoding_name(codec)
         if not size:

@@ -264,6 +264,12 @@ const Diff=(()=>{
     if(!data.source&&source?.note==='File unavailable')return;
     const focused=readers.includes(document.activeElement)||document.activeElement===$('fileName');
     remember();
+    // Carry only lexical state from a verified adjacent page, never its source.
+    if(data.source?.revision&&data.source.revision===source?.revision&&doc?.language==='sql'&&doc.tokens){
+      const states=source.pageStates||new Map();
+      if(data.source.page===source.page+1)states.set(data.source.page,doc.tokens[1].end());
+      data.source.pageStates=states;
+    }
     source=data.source||{id:now().id,path:now().path,note:'File unavailable'};
     drawFile('resume',{partial:true});
     if(focused)readers[0]?.focus({preventScroll:true});
@@ -634,6 +640,8 @@ const Diff=(()=>{
     $('readerControls').classList.toggle('paired',paired);
     panes.classList.toggle('wrap',wrap);
     $('sideNames').hidden=!paired;
+    doc.language=source?.view==='bytes'?'plain':syntaxOf(f.path);
+    panes.dataset.language=doc.language;
     if(doc.note){
       closeSearch();
       if(f.view&&!source){
@@ -651,9 +659,9 @@ const Diff=(()=>{
     }
     layout=layoutDocument(doc,paired);
     changedRows=layout.sections.map(h=>h.start);
-    doc.language=source?.view==='bytes'?'plain':syntaxOf(f.path);
     if(doc.language!=='plain'&&structuredSyntax.language(f.path)){
-      doc.tokens??=doc.lines.map(lines=>structuredSyntax.reader(doc.language,lines));
+      const initial=source?.pageStates?.get(source.page);
+      doc.tokens??=doc.lines.map(lines=>structuredSyntax.reader(doc.language,lines,initial));
     }
     const sides=paired?[0,1]:[f.kind==='D'?0:1];
     for(const side of sides){

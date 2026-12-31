@@ -4,6 +4,8 @@
 function pagedFile(panes,file,load,labels,saved){
   let current,hex=saved?.hex||false;
   const language=structuredSyntax.language(file.path),format=language?.toUpperCase();
+  // Each side can enter a different block. Never reuse states across file versions.
+  const pageStates=[new Map(),new Map()];
   const viewer=el('section','pageViewer'),bar=el('div','pageBar'),body=el('pre','pageBody');
   body.tabIndex=0;
   body.setAttribute('aria-label',file.path);
@@ -94,9 +96,10 @@ function pagedFile(panes,file,load,labels,saved){
     }
     body.append(el('div','byteLegend','− '+labels[0]+'    + '+labels[1]),lines);
   }
-  function previewPage(value,changes=[]){
+  function previewPage(value,changes=[],side=0){
     const code=el('code','previewPage');
-    const rows=value.split('\n'),read=structuredSyntax.reader(language,rows);
+    const rows=value.split('\n'),states=pageStates[side];
+    const read=structuredSyntax.reader(language,rows,states.get(current));
     // New files may contain an entire page of tiny tokens. Bound the
     // number of spans just as the regular reader bounds its visible rows.
     let budget=4096,start=0,index=0;
@@ -120,6 +123,7 @@ function pagedFile(panes,file,load,labels,saved){
         return ranges;
       });
     }
+    if(language==='sql')states.set(current+1,read.end());
     return code;
   }
   function contents(data){
@@ -131,7 +135,7 @@ function pagedFile(panes,file,load,labels,saved){
         if(!encoding)return;
         const pane=el('section',side?'after':'before');
         const heading=[side?'After':'Before',labels[side],encoding].join(' · ');
-        pane.append(el('strong','',heading),previewPage(text,edits[side]));
+        pane.append(el('strong','',heading),previewPage(text,edits[side],side));
         pair.append(pane);
       });
       body.append(pair);

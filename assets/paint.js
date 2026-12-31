@@ -33,10 +33,10 @@ function textMatches(value,regex,selected){
 function renderCode(code,value,language,changes,regex,selected,readTokens){
   const hits=regex?textMatches(value,regex,selected):[];
   const limit=language==='json'?65536:3500;
-  const plainLine=language==='plain'||value.length>limit;
+  const plainLine=language==='plain'||language!=='sql'&&value.length>limit;
   const structured=!plainLine&&!!readTokens;
   let tokens=plainLine?[value]:structured?readTokens():value.match(syntax)||[];
-  if(structured&&value.length>3500&&tokens.length>2048)tokens=[{end:value.length,kind:''}];
+  if(language==='json'&&value.length>3500&&tokens.length>2048)tokens=[{end:value.length,kind:''}];
   let at=0,c=0,h=0,prev='',container=code,lastStyle='',plain='';
   function flush(){
     if(plain){container.append(plain);plain=''}
