@@ -683,7 +683,7 @@ def _page_change(repo: LiveRepo, tip: str, path: str, state: diff_data.FileState
     if staged and staged[-1] not in ("A", "M"):
         return None
     try:
-        files = diff_data.tracked(repo, tip, paths=[path], paged=state.paged)
+        files = diff_data.tracked(repo, tip, paths=[path], paged=state.paged, identity_only=True)
     except ReviewLimit:
         return None
     change = files.get(path)

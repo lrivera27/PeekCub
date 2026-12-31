@@ -17,6 +17,55 @@ from worktrees import Record
 
 
 class CompleteReviewTests(DashboardCase):
+    def test_a_patch_page_verifies_content_without_decoding_the_hunks_twice(self) -> None:
+        # Arrange
+        memo: Memo = {}
+        rows = "unchanged\n" * 500
+        self.file("rows.csv", "old\n" + rows + "end\n")
+        self.commit("Long base")
+        self.file("rows.csv", "new\n" + rows + "last\n")
+        record = self.checkout()
+        with patch("local_git.MAX_LINES", 50):
+            item, = scan(record, detail=True, memo=memo)["model"]["diff"]
+            page = item["version"], 0
+            expected = scan(record, page=page)
+            sut = scan
+
+            # Act
+            with patch("snapshot.parse_text", side_effect=AssertionError("Repeated hunk decoding")):
+                result = sut(record, memo=memo, page=page)
+
+            # Assert
+            self.assertEqual(item["view"], "patch")
+            self.assertEqual(result, expected)
+            self.assertIn("+last", result["text"])
+            self.file("rows.csv", "new\n" + rows + "next\n")
+            with self.assertRaisesRegex(ReviewError, "File changed"):
+                sut(record, memo=memo, page=page)
+
+    def test_a_patch_page_keeps_the_missing_newline_in_its_file_version(self) -> None:
+        # Arrange
+        memo: Memo = {}
+        rows = "unchanged\n" * 500
+        self.file("rows.csv", rows + "end\n")
+        self.commit("Long base with a final newline")
+        self.file("rows.csv", rows + "last")
+        record = self.checkout()
+        with patch("local_git.MAX_LINES", 50):
+            item, = scan(record, detail=True, memo=memo)["model"]["diff"]
+            page = item["version"], 0
+            expected = scan(record, page=page)
+            sut = scan
+
+            # Act
+            with patch.object(LiveRepo, "guard_paths", side_effect=AssertionError("Repeated inventory")):
+                result = sut(record, memo=memo, page=page)
+
+            # Assert
+            self.assertEqual(item["noNewline"], [False, True])
+            self.assertEqual(result, expected)
+            self.assertIn("No newline at end of file", result["text"])
+
     def test_a_save_between_version_validation_and_page_publication_is_rejected(self) -> None:
         # Arrange
         memo: Memo = {}

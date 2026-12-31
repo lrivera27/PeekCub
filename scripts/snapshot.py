@@ -86,7 +86,7 @@ def parse_inventory(raw: bytes, *, paged: bool = False) -> Changes:
     return files
 
 
-def parse_patch(raw: bytes, *, numstat: bytes | None = None) -> Changes:
+def parse_patch(raw: bytes, *, numstat: bytes | None = None, identity_only: bool = False) -> Changes:
     require(raw, "The two commits have no differences.")
     metadata, sep, patch = raw.partition(b"\0\0")
     if numstat:
@@ -118,6 +118,11 @@ def parse_patch(raw: bytes, *, numstat: bytes | None = None) -> Changes:
             part.decode("utf-8")
         except UnicodeDecodeError:
             change.update(note="Non-UTF-8 file", view="bytes")
+            continue
+        # A page reader checks the full patch digest against an already
+        # validated version. Only a missing final newline adds identity
+        # metadata inside a text hunk. Leave mode-only records to parse_text.
+        if identity_only and b"\n@@ " in part and b"\n\\ " not in part:
             continue
         files[change["path"]] = parse_text(change, part)
     return files

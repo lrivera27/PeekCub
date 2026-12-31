@@ -68,7 +68,8 @@ def open_large(repo: LiveRepo, base: str) -> Changes:
 
 
 def tracked(repo: LiveRepo, base: str | None, *, staged: bool = False, end: str | None = None,
-            index_file: str | None = None, paths: Iterable[str] = (), paged: bool = False) -> Changes:
+            index_file: str | None = None, paths: Iterable[str] = (), paged: bool = False,
+            identity_only: bool = False) -> Changes:
     """Keep all paths when a patch is too large to send as a single response."""
     try:
         patch = None if paged else repo.patch(base, staged=staged, end=end, index_file=index_file, paths=paths)
@@ -81,7 +82,7 @@ def tracked(repo: LiveRepo, base: str | None, *, staged: bool = False, end: str 
         raw = repo.read(*args, *paths, objects_only=end is not None, index_file=index_file)
         changes = parse_inventory(raw, paged=True)
     else:
-        changes = parse_patch(patch) if patch else {}
+        changes = parse_patch(patch, identity_only=identity_only) if patch else {}
     return _tracked_content(repo, changes)
 
 
