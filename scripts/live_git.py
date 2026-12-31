@@ -56,6 +56,7 @@ def branch_name(store: Path) -> str:
             "Invalid checkout HEAD.")
     head = path.read_text(encoding="utf-8").strip()
     if re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+        require(head.strip("0"), "Checkout HEAD is still being initialized.")
         return ""
     require(head.startswith("ref: refs/heads/") and "\n" not in head, "Cannot identify the checked out branch.")
     return head.removeprefix("ref: refs/heads/")

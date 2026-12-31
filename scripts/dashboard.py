@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from live_git import Checkout, LiveChecks, pinned, pinned_counts, scan
+from live_git import Checkout, LiveChecks, branch_name, pinned, pinned_counts, scan
 from stories import StoryStore, StoryReader, StorySummaries, require_review, saved_checkout
 from local_watch import ChangeHint, ListActivity, count_current, wait_for_activity
 from worktrees import Record, RepositoryRow, WorktreeRow, Worktrees
@@ -200,18 +200,23 @@ class Dashboard(ThreadingMixIn, TCPServer):
         for row in recent:
             if row.get("pendingTip") and not names_only:
                 return None
-            # A move can keep the same administrative folder. Until the
-            # first count installs a watch, verify the reciprocal pointers.
-            if group is not None and row["id"] not in self.watches:
-                try:
-                    self.trees.checkout(row["id"])
-                except (OSError, ValueError, ReviewError):
-                    return None
+            # A new checkout can finish linking its branch while the first
+            # count is pending. No completed watch can invalidate that label.
+            pending = row["id"] not in self.watches or row["id"] in self.in_flight
+            if group is not None and pending and not self._current_checkout(row):
+                return None
             summary = self._summary(row, start_watch=group is None)
             if not summary.valid:
                 return None
             rows.append(summary.row)
         return rows
+
+    def _current_checkout(self, row: WorktreeRow) -> bool:
+        try:
+            checkout = self.trees.checkout(row["id"])
+            return branch_name(checkout.store) == row["binding"]
+        except (OSError, ValueError, ReviewError):
+            return False
 
     def repositories(self) -> list[RepositoryRow]:
         projects = self.trees.repositories()

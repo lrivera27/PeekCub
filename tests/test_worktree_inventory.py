@@ -51,6 +51,41 @@ class InventoryCase(DashboardCase):
 
 
 class InventoryTests(InventoryCase):
+    def test_branch_attached_before_the_first_count_replaces_the_detached_label(self) -> None:
+        # Arrange
+        self.git("worktree", "add", "-q", "--detach", str(self.linked))
+        _, prior = self._names()
+        self.assertEqual(prior["label"], "Detached HEAD")
+        self.git("-C", str(self.linked), "switch", "-q", "-c", "fresh-branch")
+        git = self.enterContext(patch("worktrees.LiveRepo"))
+        sut = self._names
+
+        # Act
+        _, current = sut()
+
+        # Assert
+        self.assertEqual(current["id"], prior["id"])
+        self.assertEqual(current["label"], "fresh-branch")
+        self.assertEqual(current["binding"], "fresh-branch")
+        self.assertFalse(self.app.watches)
+        git.assert_not_called()
+
+    def test_initial_head_placeholder_is_not_a_detached_checkout(self) -> None:
+        # Arrange
+        self.git("worktree", "add", "-q", "-b", "fresh-branch", str(self.linked))
+        head = Checkout.locate(self.linked).store / "HEAD"
+        ready = head.read_bytes()
+        self.addCleanup(head.write_bytes, ready)
+        head.write_bytes(b"0" * 40 + b"\n")
+        sut = self._names
+
+        # Act
+        rows = sut()
+
+        # Assert
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["primary"])
+
     def test_names_only_request_registers_actionable_ids_without_git_or_watches(self) -> None:
         # Arrange
         self.git("worktree", "add", "-q", "-b", "next", str(self.linked))
@@ -277,6 +312,28 @@ class InventoryBrowserTests(InventoryCase):
 
     def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
+
+    def test_branch_appears_when_git_finishes_attaching_a_visible_checkout(self) -> None:
+        # Arrange
+        self.git("worktree", "add", "-q", "--detach", str(self.linked))
+        held: list[Route] = []
+        self.page.route("**/api/repositories/*/titles", held.append)
+        self.page.route("**/api/worktrees/*", held.append)
+        self.card.click()
+        self.expect(self.find(".watchRow").filter(has_text="Detached HEAD")).to_be_visible()
+        sut = self.git
+
+        # Act
+        sut("-C", str(self.linked), "switch", "-q", "-c", "attached")
+
+        # Assert
+        row = self.find(".watchRow").filter(has_text="attached")
+        self.expect(row).to_be_visible()
+        self.expect(row.locator(".watchHint")).to_have_text(str(self.linked))
+        self.expect(self.find(".watchRow")).to_have_count(2)
+        self.assertGreaterEqual(len(held), 2)
+        row.click()
+        self.expect(self.find("#liveBranch")).to_have_text("attached")
 
     def test_direct_click_can_open_the_diff_before_git_lists_the_tips(self) -> None:
         # Arrange
