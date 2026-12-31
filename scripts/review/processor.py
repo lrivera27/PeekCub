@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 MAX_ACTION_BYTES: Final = 8192
 MAX_FOLDER_ACTION_BYTES: Final = 256 * 1024  # A full folder preview sends one opaque ID per selection.
+MAX_ORDER_BYTES: Final = 2 * MAX_FOLDER_ACTION_BYTES  # Current and proposed repository IDs.
 SCOPES: Final = ("saved", "staged", "unstaged")
 FILE_VERSION: Final = re.compile(r"[0-9a-f]{64}(?:\.[0-9a-f]{64})?")
 PAGE_VERSION: Final = re.compile(r"[0-9a-f]{104}(?:[0-9a-f]{24})?")
@@ -56,6 +57,9 @@ class ReviewProcessor:
         if request.command == "GET" and path == "/api/repositories":
             return self._repositories(request)
 
+        if request.command == "POST" and path == "/api/repositories/order":
+            return self._arrange(request)
+
         if request.command == "GET" and path == "/api/repositories/saved":
             try:
                 return request.reply(200, request.server.trees.saved())
@@ -90,8 +94,19 @@ class ReviewProcessor:
         projects = request.server.repositories()
         if request.headers.get("X-PeekCub-Catalog") == "1":
             trees = request.server.trees
-            return request.reply(200, dict(repositories=projects, saved=trees.saved_groups(), warning=trees.warning))
+            layout = trees.layout.visible({project["group"] for project in projects})
+            return request.reply(200, dict(repositories=projects, saved=trees.saved_groups(),
+                                           layout=layout, warning=trees.warning))
         return request.reply(200, projects)
+
+    def _arrange(self, request: Request) -> None:
+        try:
+            data = _action(request, "repository order", MAX_ORDER_BYTES)
+            return request.reply(200, request.server.trees.arrange(data))
+        except ReviewError as error:
+            return request.reply(400, dict(error=str(error)))
+        except (ValueError, RecursionError):
+            return request.reply(400, dict(error="Choose repositories from the list."))
 
     def _folders(self, request: Request) -> None:
         server = request.server

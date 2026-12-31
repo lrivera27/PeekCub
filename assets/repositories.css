@@ -26,13 +26,33 @@ body:not([data-mode=home]) #browseNav{display:none}
 #repoWarning,#watchNotice{overflow-wrap:anywhere}
 #repoWarning{color:var(--gold);margin-bottom:14px}
 #dashboard[data-view=repos] .watchHeading{margin-bottom:24px}
-#repoList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+#repoList{display:grid;gap:27px}
+#repoList section{min-width:0}
+.repoGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
 .repoEntry{position:relative;min-width:0;border-radius:14px;border:1px solid var(--line);background:var(--panel);box-shadow:var(--surface-shadow)}
 .repoEntry:is(:hover,:focus-within){border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
 .repoCard{width:100%;display:block;text-align:left;border-radius:inherit}
 .repoHeading{gap:14px;min-width:0;padding:20px 22px}
-.repoHeading>i{color:var(--dim)}
-.repoCard:is(:hover,:focus-visible) .repoHeading>i{color:var(--accent)}
+.repoHeading::after{content:"";flex:none;width:56px}
+.repoEntry:has(.repoMove[hidden]) .repoHeading::after{width:22px}
+.repoEntry .tool{position:absolute;top:27px;color:var(--muted)}
+.repoFavorite{right:45px}
+.repoEntry:has(.repoMove[hidden]) .repoFavorite{right:11px}
+.repoFavorite i svg{width:19px;height:19px}
+.repoEntry .repoFavorite[aria-pressed=true]{background:none;color:var(--gold)}
+.repoEntry .repoFavorite[aria-pressed=true] svg{fill:currentColor}
+.repoEntry .repoFavorite:hover:not(:disabled){background:color-mix(in srgb,var(--gold) 12%,transparent);color:var(--gold)}
+.repoMove{right:11px;cursor:grab}
+.repoMove i svg{stroke-width:3.6}
+.repoMove:active{cursor:grabbing}
+.repoEntry.dragging{opacity:.45}
+.repoEntry[data-drop]{border-color:var(--accent)}
+.repoEntry[data-drop]::after{content:"";position:absolute;top:6px;bottom:6px;width:3px;border-radius:4px;background:var(--accent);pointer-events:none}
+.repoEntry[data-drop=before]::after{left:-9px}
+.repoEntry[data-drop=after]::after{right:-9px}
+#repoMoveMenu{position:fixed;z-index:101;width:min(224px,94vw);max-height:calc(100dvh - 16px)}
+#repoMoveMenu kbd{margin-left:auto}
+#repoMoveMenu hr{margin:5px 6px;border:0;border-top:1px solid var(--line2)}
 .repoLabels{display:grid;gap:4px;min-width:0;flex:1}
 .repoTitle{display:flex;align-items:center;gap:7px;min-width:0}
 .repoTitle i{color:var(--accent)}
@@ -59,7 +79,10 @@ body:not([data-mode=home]) #browseNav{display:none}
 }
 @media(max-width:980px){
   .repoHeading{padding:17px 16px}
-  #repoList{gap:12px}
+  .repoEntry .tool{top:24px}
+  .repoGrid{gap:12px}
+  .repoEntry[data-drop=before]::after{left:-7px}
+  .repoEntry[data-drop=after]::after{right:-7px}
 }
 @media(max-width:935px){
   #savedRepos{padding-inline:10px}
@@ -73,7 +96,10 @@ body:not([data-mode=home]) #browseNav{display:none}
   body[data-mode=home] .identity{height:50px}
 }
 @media(max-width:819px){
-  #repoList{grid-template-columns:minmax(0,1fr)}
+  .repoGrid{grid-template-columns:minmax(0,1fr)}
+  .repoEntry[data-drop]::after{left:6px;right:6px;height:3px;width:auto}
+  .repoEntry[data-drop=before]::after{top:-8px;bottom:auto}
+  .repoEntry[data-drop=after]::after{bottom:-8px;top:auto}
 }
 @media(max-width:675px){
   #browseNav button{font-size:13px;gap:5px;padding-inline:4px}
@@ -81,6 +107,7 @@ body:not([data-mode=home]) #browseNav{display:none}
   #dashboard[data-view=repos] .watchHeading{margin-bottom:17px;gap:15px}
   #listTitle{font-size:24px}
   .repoHeading{gap:10px}
+  .repoEntry .tool{top:21px}
   .repoGlyph{width:37px;height:37px;border-radius:10px}
   .repoGlyph i svg{width:21px;height:21px}
   .repoName{font-size:17.5px}
@@ -92,7 +119,8 @@ body:not([data-mode=home]) #browseNav{display:none}
   .repoLabels{display:contents}
   .repoHeading .repoTitle{grid-area:1/2}
   .repoHeading .repoLocation{grid-area:2/1/3/4}
-  .repoHeading>i{grid-area:1/3}
+  .repoHeading::after{grid-area:1/3}
+  .repoEntry .tool{top:18px}
 }
 @media(max-width:390px){
   #browseNav button{padding-inline:2px;font-size:12px}
@@ -101,6 +129,7 @@ body:not([data-mode=home]) #browseNav{display:none}
 @media(max-width:350px){
   #browseNav button{font-size:11.5px}
   .repoHeading{padding:14px 12px}
+  .repoEntry .tool{top:15px}
 }
 @media(prefers-reduced-motion:no-preference) and (hover:hover){
   .repoEntry{transition:border-color .15s,box-shadow .15s,transform .15s}

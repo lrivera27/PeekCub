@@ -1,15 +1,10 @@
 'use strict';
 // The catalog contains only repository identities. A visit fills in that
 // project's worktrees and keeps the controls available for Back and Forward.
-function repositoryIndex(open){
+function repositoryIndex(open,saveOrder){
   const cards=new Map(),list=$('repoList');
   let saved=new Set();
-  const collator=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
-
-  function ordered(){
-    return [...cards.values()].sort((a,b)=>
-      collator.compare(a.name,b.name)||collator.compare(a.location,b.location));
-  }
+  const layout=repositoryOrder(cards,saveOrder);
 
   function card({group:id,project:name,location}){
     const entry=el('div','repoEntry'),node=el('button','repoCard'),heading=el('span','repoHeading');
@@ -20,7 +15,7 @@ function repositoryIndex(open){
     bookmark.title='Saved repository';
     title.append(el('span','repoName',name),bookmark);
     labels.append(title,el('span','repoLocation',location));
-    heading.append(glyph,labels,icon('right'));
+    heading.append(glyph,labels);
     worktrees.append(icon('branch'),'Worktrees');
     commits.append(icon('commit'),'Commits');
     node.type=commits.type='button';
@@ -31,32 +26,36 @@ function repositoryIndex(open){
     node.onclick=()=>open(id,'trees',node);
     commits.onclick=()=>open(id,'commits',commits);
     entry.append(node,commits);
-    return {id,entry,node,bookmark,name,location,search:(name+' '+location).toLowerCase(),members:[],loaded:false};
+    const repo={id,entry,node,bookmark,name,location,search:(name+' '+location).toLowerCase(),members:[],loaded:false};
+    layout.attach(repo,heading);
+    return repo;
   }
 
   function include(item,remember){
     const repo=cards.get(item.group)||card(item);
     if(remember)saved.add(item.group);
-    repo.bookmark.hidden=!saved.has(item.group);
+    const hidden=!saved.has(item.group);
+    if(repo.bookmark.hidden!==hidden)repo.bookmark.hidden=hidden;
     cards.set(repo.id,repo);
     return repo;
   }
 
-  function sync(items,remembered){
+  function sync(items,remembered,order){
+    let changed=layout.sync(order);
     saved=new Set(remembered);
     const present=new Set(items.map(item=>item.group));
     for(const [id,repo] of cards)if(!present.has(id)){
       cards.delete(id);
       repo.entry.remove();
+      changed=true;
     }
-    merge(items,false);
+    merge(items,false,changed);
   }
 
-  function merge(items,remember=true){
+  function merge(items,remember=true,changed=false){
+    const size=cards.size;
     items.forEach(item=>include(item,remember));
-    ordered().forEach((repo,i)=>{
-      if(list.children[i]!==repo.entry)list.insertBefore(repo.entry,list.children[i]||null);
-    });
+    if(changed||size!==cards.size)layout.render();
   }
 
   // The compact list only needs the shortest unique folder suffix. Keep
@@ -94,10 +93,11 @@ function repositoryIndex(open){
       if(repo.entry.hidden!==hidden)repo.entry.hidden=hidden;
       if(!hidden)shown++;
     }
+    layout.counts();
     return shown;
   }
 
-  return {sync,merge,update,filter,all:ordered,
+  return {sync,merge,update,filter,all:layout.ordered,
     get hasSaved(){return !!saved.size},
     get:id=>cards.get(id),get size(){return cards.size},
     results:()=>list.querySelectorAll('.repoEntry:not([hidden]) .repoCard')};

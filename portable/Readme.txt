@@ -39,6 +39,13 @@ Find your work
   open dialog or clears a search first. Back and Forward remember each
   visit's search and scroll position within the open window.
 
+  Click a repository's star to keep it in Favorites at the top. Click
+  again to return it to its previous place. Drag the six-dot handle to
+  reorder cards within either section or click it for move and sort
+  options. Alt+Up and Alt+Down move the focused card one place. While
+  searching, only matching cards move. PeekCub remembers this order
+  across launches and uses it in New story and Git graph.
+
   Choose Repositories > Add repositories or press Ctrl+O if Python includes
   the Windows folder dialog. Choose a checkout to save and open it. Picking
   a linked worktree saves its main repository.

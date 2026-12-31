@@ -24,13 +24,17 @@ Pass one or more checkout folders to limit that launch to those projects and the
 
 **Repositories** lists local projects by name and path. Select a card to open **Worktrees** or choose **Commits** on that card to go straight to its history. With a single project and no saved tab, PeekCub opens that project’s worktrees. The list of repositories loads without running Git in each project.
 
+Click the star on a card to keep it in **Favorites** at the top. Click again to return it to its place in the regular list. Drag the six-dot handle to reorder cards within either section, or click it to move a card or sort the section A–Z. With a card focused, **Alt+↑** and **Alt+↓** move it one place. During a search, only matching cards change places.
+
+PeekCub remembers both sections across launches and uses the same order in **New story** and **Git graph**. A star changes where a project appears. The bookmark shows which folders PeekCub will reopen.
+
 On Windows, choose **Repositories → Add repositories** or press **Ctrl+O** with the folder picker available.
 
 - Choose a Git checkout to save and open it. A linked worktree saves the main repository, so removing that worktree leaves the project available.
 - Choose a parent folder to add several projects at once. PeekCub checks direct children and one more level of grouping folders. It skips links and stops at each repository. Filter by name or path, adjust the checkboxes and choose **Add**. Only the selected repositories are saved.
 - A bookmark marks a saved project. Open **Saved** to forget selected folders. This keeps files and Stories intact. Automatically discovered repositories still appear. An unavailable folder stays in **Saved** and reappears in the main list when it returns.
 
-PeekCub stores the chosen paths in `repositories.sqlite3` beside its settings. The folder picker requires Python’s standard Tk support.
+PeekCub stores the chosen paths, favorites and order in `repositories.sqlite3` beside its settings. The folder picker requires Python’s standard Tk support.
 
 **Worktrees** shows the selected repository’s checkouts, newest first. You can open a branch while its change count and latest commit title are loading. New checkouts appear automatically, including clean ones. Turn on **Hide clean** to hide checkouts once PeekCub confirms they have no changes. PeekCub remembers this choice. Click the latest commit below a branch to review that revision.
 

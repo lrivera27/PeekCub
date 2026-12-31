@@ -15,7 +15,7 @@
   const repos=repositoryIndex((id,mode,origin)=>{
     repoModes.set(id,mode);
     browse(id,'push',origin);
-  });
+  },saveRepositoryOrder);
   const dashboard=$('dashboard'),searchBox=$('searchReviews');
   let view=null,landing=null,catalogRequest=null,catalogRevision=0;
   let preparedStories=false;
@@ -67,11 +67,15 @@
     const picking=path==='open'||path==='repositories/add';
     const timeout=picking?undefined:AbortSignal.timeout(35000);
     const signal=reading&&AbortSignal.any?AbortSignal.any([timeout,reading]):timeout;
+    const body=payload?JSON.stringify(payload):undefined;
+    // Keepalive requests share a 64 KiB browser budget. A large order has
+    // two lists of IDs, so send those as ordinary requests.
+    const largeOrder=path==='repositories/order'&&body?.length>60000;
     const response = await fetch('/api/' + path, {
       method, mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
       referrerPolicy: 'same-origin',
-      headers, body:payload?JSON.stringify(payload):undefined, signal,
-      keepalive:method==='POST'&&!reading&&!picking&&!path.endsWith('/wait')&&path!=='repositories/forget'
+      headers, body, signal,
+      keepalive:method==='POST'&&!reading&&!picking&&!largeOrder&&!path.endsWith('/wait')&&path!=='repositories/forget'
     });
     if (response.status === 404) return null;
     if(path.startsWith('repositories/')&&response.status===409)throw Error('Finish the other folder selection first.');
@@ -206,6 +210,18 @@
   function savePreference(field,value){
     saving=saving.then(()=>request('preferences/'+field+'/'+value,'POST')).catch(preferenceWarning);
     return saving;
+  }
+  function saveRepositoryOrder(change){
+    // Serialize rapid clicks with settings writes. Discard catalog reads
+    // that started before the edit or while it was still being written.
+    catalogRevision++;
+    const write=saving.then(()=>request('repositories/order','POST','',false,change))
+      .finally(()=>{catalogRevision++});
+    saving=write.catch(()=>{
+      // A conflicting edit in another window needs the latest catalog.
+      if(view==='repos')poll();
+    });
+    return write;
   }
 
   // Browser history only carries opaque IDs. A fresh visit can reuse a tab's
@@ -1044,7 +1060,7 @@
     try{
       const data=await catalogRequest;
       if(stopped||active||current!==origin||catalogRevision!==revision)return;
-      repos.sync(data.repositories||data,data.saved);
+      repos.sync(data.repositories||data,data.saved,data.layout);
       text($('repoWarning'),data.warning||'');
       $('repoWarning').hidden=!data.warning;
       disconnected=false;
@@ -1141,18 +1157,32 @@
     if(showingCommits())return orderedRows.length?commitResults().map(row=>row.node):[];
     return $('watchList').querySelectorAll('.watchRow:not([hidden])');
   }
+  function adjacentCard(items,index,step){
+    // Favorites can leave a partial row above the next grid. Stay in the
+    // same column when it exists and otherwise use the nearest card.
+    const origin=items[index].parentElement;
+    let next=index+step;
+    while(items[next]?.parentElement.offsetTop===origin.offsetTop)next+=step;
+    if(!items[next])return step<0?searchBox:items[index];
+    const row=items[next].parentElement.offsetTop;
+    for(let i=next;items[i]?.parentElement.offsetTop===row;i+=step){
+      if(items[i].parentElement.offsetLeft===origin.offsetLeft)return items[i];
+    }
+    return items[next];
+  }
   function moveResult(e){
     if(e.shiftKey||!e.target.matches('.repoCard,.watchRow,.sliceOpen,.commitRow'))return;
     if(!['Home','End','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
     if(view!=='repos'&&['ArrowLeft','ArrowRight'].includes(e.key))return;
     const items=Array.from(results()),index=items.indexOf(e.target);
     if(index<0)return;
-    const twoColumns=view==='repos'&&items.length>1&&
-      items[0].parentElement.offsetTop===items[1].parentElement.offsetTop;
-    const columns=twoColumns?2:1;
-    const next={Home:0,End:items.length-1,ArrowLeft:index-1,ArrowRight:index+1,
-      ArrowUp:index-columns,ArrowDown:Math.min(items.length-1,index+columns)};
     e.preventDefault();
+    if(view==='repos'&&['ArrowUp','ArrowDown'].includes(e.key)){
+      adjacentCard(items,index,e.key==='ArrowUp'?-1:1).focus();
+      return;
+    }
+    const next={Home:0,End:items.length-1,ArrowLeft:index-1,ArrowRight:index+1,
+      ArrowUp:index-1,ArrowDown:Math.min(items.length-1,index+1)};
     const target=next[e.key]<0?searchBox:items[next[e.key]];
     target?.focus();
   }

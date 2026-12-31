@@ -16,6 +16,10 @@ const glyphs={
   layers:'m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5',
   plus:'M12 5v14M5 12h14',
   bookmark:'M5 20V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15l-7-4z',
+  star:'m12 2.4 3 6.2 6.8 1-4.9 4.8 1.2 6.8-6.1-3.3-6.1 3.3 1.2-6.8-4.9-4.8 6.8-1z',
+  grip:'M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1',
+  first:'M5 4h14m-7 16V8m-5 5 5-5 5 5',
+  last:'M5 20h14M12 4v12m-5-5 5 5 5-5',
   addStory:'M5 20V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v15l-7-4zM9 9h6m-3-3v6',
   back:'M19 12H4m7-7-7 7 7 7',
   left:'m15 5-7 7 7 7', right:'m9 5 7 7-7 7', up:'m5 15 7-7 7 7', down:'m5 9 7 7 7-7',
@@ -120,7 +124,7 @@ function applicationMenu(){
   const commands={menuOpen:'openRepo',menuFind:'findBtn',menuJump:'fileRange',
     menuCopy:'copyPath',menuUpdate:'updateBtn'};
   for(const [id,target] of Object.entries(commands))$(id).onclick=()=>$(target).click();
-  const items=bindMenu(menu,close,trigger.parentElement);
+  const items=bindMenu(menu,close,()=>trigger.parentElement);
   function open(last=false){
     const home=document.body.dataset.mode==='home';
     const reading=!$('diff').hidden&&!$('fileBar').hidden;
@@ -150,7 +154,7 @@ function applicationMenu(){
   };
   return menu;
 }
-function bindMenu(menu,close,anchor=menu){
+function bindMenu(menu,close,anchor=()=>null){
   const items=()=>Array.from(menu.querySelectorAll('button:not([hidden]):not(:disabled)'));
   menu.onkeydown=e=>{
     e.stopPropagation();
@@ -179,7 +183,7 @@ function bindMenu(menu,close,anchor=menu){
     if(e.target.closest('button'))close(true);
   },{capture:true});
   function outside(e){
-    if(!menu.hidden&&!anchor.contains(e.target))close();
+    if(!menu.hidden&&!menu.contains(e.target)&&!anchor()?.contains(e.target))close();
   }
   document.addEventListener('pointerdown',outside);
   document.addEventListener('focusin',outside);

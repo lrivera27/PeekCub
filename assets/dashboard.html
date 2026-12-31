@@ -106,7 +106,17 @@
         <button id="storyStart">Create your first story</button>
       </div>
     </section>
-    <div id="repoList" aria-label="Repositories" hidden></div>
+    <div id="repoList" aria-label="Repositories" hidden>
+      <section id="favoriteSection" aria-labelledby="favoritesTitle" hidden>
+        <div class="sectionHeading"><h2 id="favoritesTitle">Favorites <span class="sectionCount" id="favoriteCount"></span></h2></div>
+        <div id="favoriteCards" class="repoGrid"></div>
+      </section>
+      <section id="regularSection" aria-label="Other repositories" hidden>
+        <div class="sectionHeading" id="regularHeading" hidden><h2>Other repositories <span class="sectionCount" id="regularCount"></span></h2></div>
+        <div id="regularCards" class="repoGrid"></div>
+      </section>
+      <span class="srOnly" id="orderStatus" role="status"></span>
+    </div>
     <div id="liveHeading" class="sectionHeading" hidden>
       <h2>Uncommitted changes <span class="sectionCount" id="liveCount"></span></h2>
       <span class="liveTools"><span id="liveStatus" role="status"></span>
@@ -269,6 +279,14 @@
   <p id="stopHint">All windows connected to this session will disconnect. Your Git files, stories and settings stay on this computer.</p>
   <div class="storyActions"><button data-close autofocus>Cancel</button><button id="confirmStop">Stop session</button></div>
 </dialog>
+<div id="repoMoveMenu" class="commandMenu" role="menu" aria-label="Reorder repository" hidden>
+  <button id="repoFirst" role="menuitem" tabindex="-1"><i data-icon="first"></i>Move to top</button>
+  <button id="repoEarlier" role="menuitem" tabindex="-1"><i data-icon="up"></i>Move up <kbd>Alt ↑</kbd></button>
+  <button id="repoLater" role="menuitem" tabindex="-1"><i data-icon="down"></i>Move down <kbd>Alt ↓</kbd></button>
+  <button id="repoLast" role="menuitem" tabindex="-1"><i data-icon="last"></i>Move to bottom</button>
+  <hr>
+  <button id="repoAlphabetize" role="menuitem" tabindex="-1"><i data-icon="sort"></i><span>Sort A–Z</span></button>
+</div>
 <dialog id="repositoryDialog" aria-labelledby="repositoryTitle" aria-describedby="repositoryHelp">
   <div class="dialogHead">
     <h2 id="repositoryTitle">Add repositories</h2>
@@ -372,6 +390,7 @@
     <section>
       <h3>Navigation</h3>
       <div><span>Search this list</span><kbd>/</kbd></div>
+      <div><span>Move repository up or down</span><kbd>Alt</kbd><kbd>↑</kbd><kbd>↓</kbd></div>
       <div id="openKey" hidden><span>Open folder</span><kbd>Ctrl</kbd><kbd>O</kbd></div>
       <div><span>Refresh</span><kbd>R</kbd></div>
       <div><span>Close or go back</span><kbd>Esc</kbd></div>

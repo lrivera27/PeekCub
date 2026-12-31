@@ -14,6 +14,7 @@ from typing import Final, NotRequired, TypedDict, TypeAlias
 
 from live_git import Checkout, LiveRepo, Memo, pointer
 from local_git import ReviewError, link, local_directory
+from review.repository_order import Favorite, RepositoryOrder, VisibleOrder, order_change
 from review.repository_store import RepositoryStore
 
 UNAVAILABLE: Final = (OSError, ValueError, ReviewError)
@@ -207,6 +208,7 @@ class Worktrees:
         self.store = store or RepositoryStore(None)
         self.restore = restore
         self.selected: set[Path] = set()
+        self.layout = RepositoryOrder()
         self.warning = ""
         self.projects: dict[str, Project] = {}
         self.entries: dict[str, DiscoveredTree] = {}
@@ -239,10 +241,22 @@ class Worktrees:
         with self.discovery:
             return [project_id(root / ".git") for root in self.selected]
 
+    def arrange(self, data: object) -> VisibleOrder:
+        change = order_change(data)
+        groups = {change.group} if isinstance(change, Favorite) else set(change.groups)
+        with self.discovery:
+            with self.lock:
+                registered = set(self.projects)
+            if not groups <= registered:
+                raise ReviewError("Choose repositories from the current list.")
+            self.layout = self.store.arrange(change)
+            return self.layout.visible(registered)
+
     def forget(self, groups: list[str]) -> None:
         with self.discovery:
             self.store.forget(groups)
             self.selected = {root for root in self.selected if project_id(root / ".git") not in groups}
+            self.layout = self.layout.without(set(groups))
 
     def repositories(self) -> list[RepositoryRow]:
         """Only identify local repositories here. Opening one pays for its Git reads."""
@@ -257,13 +271,15 @@ class Worktrees:
                 return [self.projects.setdefault(key, Project(path)).description() for key, path in projects.items()]
 
     def _locations(self) -> tuple[Path, ...]:
-        if self.restore:
-            try:
-                self.selected = set(self.store.read().values())
-                self.warning = ""
-            except ReviewError as exc:
-                # Keep the last known folders and let automatic discovery continue.
-                self.warning = str(exc)
+        try:
+            snapshot = self.store.snapshot()
+            self.layout = snapshot.layout
+            if self.restore:
+                self.selected = set(snapshot.folders.values())
+            self.warning = ""
+        except ReviewError as exc:
+            # Keep the last known folders and let automatic discovery continue.
+            self.warning = str(exc)
         return tuple(dict.fromkeys((*self.roots(), *sorted(self.selected))))
 
     def _common_directories(self, locations: Iterable[Path]) -> Iterator[Path]:
