@@ -16,13 +16,13 @@ Use Python 3.11 or newer, Git on your PATH, and a browser. The app uses Python's
 python -I -S -B scripts/server.py
 ```
 
-Pass one or more checkout folders to limit that launch to those projects and their linked worktrees. Launch without paths to see your saved repositories alongside automatically discovered ones. On Windows, PeekCub can open its own window in Edge or Chrome. Pass `--browser` to use a normal tab. Keep local session links private.
+Saved repositories appear on every launch. Pass one or more checkout folders to show those projects alongside your saved repositories. Launch without paths to include automatically discovered projects. On Windows, PeekCub can open its own window in Edge or Chrome. Pass `--browser` to use a normal tab. Keep local session links private.
 
 ## Find your way around
 
 **Stories** is the first tab. To open it every time you start PeekCub, turn on **Menu → Start in Stories**. Turn it off to resume the last tab you chose. Reloading a page or going back keeps your current place.
 
-**Repositories** lists local projects by name and path. Select a card to open **Worktrees** or choose **Commits** on that card to go straight to its history. With a single project and no saved tab, PeekCub opens that project’s worktrees. The list of repositories loads without running Git in each project.
+**Repositories** lists local projects by name and path. Select a card to open **Worktrees** or choose **Commits** on that card to go straight to its history. With a single unsaved project and no saved tab, PeekCub opens that project’s worktrees. The list of repositories loads without running Git in each project.
 
 Click the star on a card to keep it in **Favorites** at the top. Click again to return it to its place in the regular list. Drag the six-dot handle to reorder cards within either section, or click it to move a card or sort the section A–Z. With a card focused, **Alt+↑** and **Alt+↓** move it one place. During a search, only matching cards change places.
 
@@ -32,7 +32,7 @@ On Windows, choose **Repositories → Add repositories** or press **Ctrl+O** wit
 
 - Choose a Git checkout to save and open it. A linked worktree saves the main repository, so removing that worktree leaves the project available.
 - Choose a parent folder to add several projects at once. PeekCub checks direct children and one more level of grouping folders. It skips links and stops at each repository. Filter by name or path, adjust the checkboxes and choose **Add**. Only the selected repositories are saved.
-- A bookmark marks a saved project. Open **Saved** to forget selected folders. This keeps files and Stories intact. Automatically discovered repositories still appear. An unavailable folder stays in **Saved** and reappears in the main list when it returns.
+- A bookmark marks a saved project. Open **Saved** to forget selected folders. This keeps files and Stories intact. Automatically discovered repositories still appear. An unavailable folder keeps its card, star and position in **Repositories**. Its actions return automatically when the folder is available.
 
 PeekCub stores the chosen paths, favorites and order in `repositories.sqlite3` beside its settings. The folder picker requires Python’s standard Tk support.
 

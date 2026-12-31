@@ -342,7 +342,7 @@
     $('emptyOpen').hidden=!folderDialog;
     $('watchList').hidden=index||story;
     $('tableHead').hidden=$('cleanFilter').hidden=$('worktreeSort').hidden=index||story||history||!repo?.loaded;
-    $('searchBox').hidden=!repos.size&&!story;
+    $('searchBox').hidden=!repos.count&&!story;
     searchBox.maxLength=history?200:524288;
     searchBox.placeholder=story?'Find stories or slices':index?'Find repositories':history?'Find commits or files':
       'Find branches, commits or paths';
@@ -373,7 +373,7 @@
     if(history)commits.show(repo,searchBox.value.trim());
     const preview=history&&!query&&!expandedLive.has(view);
     let shown=0,checking=0,matched=0;
-    const size=index?repos.size:orderedRows.length;
+    const size=index?repos.count:orderedRows.length;
     if(index)shown=repos.filter(terms);
     else for(const row of orderedRows){
       const matches=terms.every(word=>row.search.includes(word));
@@ -1134,7 +1134,7 @@
       disconnected=false;
       if(!view){
         const preferred=resume?.view;
-        const initial=repos.size===1?repos.all()[0].id:'repos';
+        const initial=repos.count===1&&repos.size&&!repos.hasSaved?repos.all()[0].id:'repos';
         view=preferred?(preferred==='stories'||repos.get(preferred)?preferred:'repos'):landing||initial;
         if(view==='stories')await stories.refresh();
         restoreLanding();

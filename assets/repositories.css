@@ -32,6 +32,8 @@ body:not([data-mode=home]) #browseNav{display:none}
 .repoEntry{position:relative;min-width:0;border-radius:14px;border:1px solid var(--line);background:var(--panel);box-shadow:var(--surface-shadow)}
 .repoEntry:is(:hover,:focus-within){border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
 .repoCard{width:100%;display:block;text-align:left;border-radius:inherit}
+.repoCard:disabled{opacity:1;cursor:default}
+.repoCard:disabled .repoWorktrees,.repoCard:disabled .repoWorktrees i{color:var(--gold)}
 .repoHeading{gap:14px;min-width:0;padding:20px 22px}
 .repoHeading::after{content:"";flex:none;width:56px}
 .repoEntry:has(.repoMove[hidden]) .repoHeading::after{width:22px}

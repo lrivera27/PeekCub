@@ -22,7 +22,7 @@ Find your work
 
   In Repositories, choose a project by name or path. Click the card for
   Worktrees or its Commits button for history. Hover over a card or focus
-  it with the keyboard to prepare its worktree list. With one project
+  it with the keyboard to prepare its worktree list. With one unsaved project
   and no saved tab, PeekCub opens Worktrees directly. You can open a
   branch while Git loads commit titles and counts in the background.
   New worktrees appear automatically, even during the initial checks.
@@ -58,11 +58,12 @@ Find your work
 
   A bookmark marks saved repositories. Open Saved to forget selected
   folders without deleting files or Stories. Automatically discovered
-  projects still appear. Missing folders return when available again.
+  projects still appear. Missing folders keep their cards and become
+  available automatically when they return.
 
-  Pass a repository or worktree path after PeekCub.pyzw to limit that
-  launch to the specified project. Launch without paths to include saved
-  folders again. The repository search matches
+  Pass a repository or worktree path after PeekCub.pyzw to see it
+  alongside your saved projects. Launch without paths to include
+  automatically discovered projects. The repository search matches
   names and paths. In a worktree list, search matches the latest commit
   title, branch, short hash, project and path. Turn on Hide clean to hide
   checkouts with no edits. PeekCub remembers this setting. Click a branch

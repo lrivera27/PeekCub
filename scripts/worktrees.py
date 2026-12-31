@@ -40,6 +40,7 @@ class RepositoryRow(TypedDict):
     group: str
     project: str
     location: str
+    unavailable: NotRequired[bool]
 
 
 class CommitLabel(TypedDict):
@@ -248,12 +249,21 @@ class Worktrees:
         with self.discovery:
             return [project_id(root / ".git") for root in self.selected]
 
+    def catalog(self, available: list[RepositoryRow]) -> list[RepositoryRow]:
+        """Keep saved folders visible without registering an unverified checkout."""
+        present = {row["group"] for row in available}
+        with self.discovery:
+            saved = [repository_row(root / ".git") for root in sorted(self.selected)]
+        missing: list[RepositoryRow] = [{**row, "unavailable": True} for row in saved if row["group"] not in present]
+        return [*available, *missing]
+
     def arrange(self, data: object) -> VisibleOrder:
         change = order_change(data)
         groups = {change.group} if isinstance(change, Favorite) else set(change.groups)
         with self.discovery:
             with self.lock:
                 registered = set(self.projects)
+            registered.update(project_id(root / ".git") for root in self.selected)
             if not groups <= registered:
                 raise ReviewError("Choose repositories from the current list.")
             self.layout = self.store.arrange(change)

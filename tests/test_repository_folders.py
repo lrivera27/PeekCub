@@ -341,6 +341,31 @@ class RepositoryFolderTests(DashboardCase):
             self.assertCountEqual([row["group"] for row in first.repositories()], [self.first, self.second])
             self.assertEqual(first.repositories(), second.repositories())
 
+    def test_saved_cards_stay_visible_and_reconnect_in_place(self) -> None:
+        # Arrange
+        with self._session(self.one) as first:
+            self._open(first)
+            first.trees.arrange(dict(group=self.first, favorite=True))
+        moved = self.folder / "Offline"
+        self.one.rename(moved)
+        with self._session(self.two) as app, self._browser(app) as page:
+            card = page.locator("#favoriteCards .repoCard")
+            self.expect(card).to_contain_text("First")
+            self.expect(card).to_contain_text("Unavailable")
+            self.expect(card).to_be_disabled()
+            self.assertFalse(app.trees.contains(self.first))
+            sut = moved.rename
+
+            # Act
+            sut(self.one)
+
+            # Assert
+            self.expect(card).to_be_enabled(timeout=10000)
+            self.expect(card).to_contain_text("Worktrees")
+            self.expect(page.locator(".repoCard")).to_have_count(1)
+            card.click()
+            self.expect(page.locator(".watchRow")).to_be_visible()
+
     def test_unavailable_saved_root_can_return_without_readding_it(self) -> None:
         # Arrange
         with self._session(self.one) as app:

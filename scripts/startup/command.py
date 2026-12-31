@@ -20,7 +20,7 @@ def _absolute(value: str) -> Path:
 
 def _arguments(argv: list[str]) -> argparse.Namespace:
     cli = argparse.ArgumentParser(description=__doc__, epilog="Use story --help to track worktrees and commits.")
-    cli.add_argument("repos", nargs="*", type=_absolute, help="Limit discovery to these local repositories")
+    cli.add_argument("repos", nargs="*", type=_absolute, help="Open these local repositories alongside saved ones")
     cli.add_argument("--port", type=port_number, default=0)
     cli.add_argument("--no-update-check", action="store_true", help="Disable PeekCub network checks for this session")
     mode = cli.add_mutually_exclusive_group()
@@ -45,8 +45,7 @@ class ViewerCommand:
         folders: list[Path] = args.repos
         timer = None
         try:
-            with Dashboard(port=args.port, roots=folders or discover, preferences=self.settings,
-                           restore_repositories=not folders) as server:
+            with Dashboard(port=args.port, roots=folders or discover, preferences=self.settings) as server:
                 if not self._configure(server, args, folders):
                     return 1
                 timer = self._open(server, args)

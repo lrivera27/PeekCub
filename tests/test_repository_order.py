@@ -116,7 +116,7 @@ class RepositoryOrderTests(RepositoryOrderCase):
             result = sut(dict(favorites=False, previous=[self.b, self.a], groups=[self.a, self.b]))
 
             # Assert
-            self.assertEqual(result, {"favorites": [self.d], "order": [self.d, self.a, self.b]})
+            self.assertEqual(result, {"favorites": [self.c, self.d], "order": [self.d, self.a, self.c, self.b]})
         (self.home.parent / "Offline").rename(self.cedar)
         with Dashboard(preferences=self.preferences) as reopened:
             reopened.repositories()

@@ -2,7 +2,7 @@
 // The catalog contains only repository identities. A visit fills in that
 // project's worktrees and keeps the controls available for Back and Forward.
 function repositoryIndex(open,saveOrder,prepare){
-  const cards=new Map(),list=$('repoList');
+  const cards=new Map(),offline=new Set(),list=$('repoList');
   let saved=new Set();
   const layout=repositoryOrder(cards,saveOrder);
 
@@ -26,7 +26,7 @@ function repositoryIndex(open,saveOrder,prepare){
     node.onclick=()=>open(id,'trees',node);
     commits.onclick=()=>open(id,'commits',commits);
     entry.append(node,commits);
-    const repo={id,entry,node,bookmark,name,location,search:(name+' '+location).toLowerCase(),members:[],loaded:false};
+    const repo={id,entry,node,bookmark,commits,worktrees,name,location,search:(name+' '+location).toLowerCase(),members:[],loaded:false};
     // Ignore the pointer passing through a card on its way down the list.
     // A press or keyboard focus is already an explicit target.
     let hover;
@@ -40,6 +40,17 @@ function repositoryIndex(open,saveOrder,prepare){
   function include(item,remember){
     const repo=cards.get(item.group)||card(item);
     if(remember)saved.add(item.group);
+    const unavailable=!!item.unavailable;
+    if(repo.node.disabled!==unavailable){
+      if(unavailable)offline.add(repo.id);
+      else offline.delete(repo.id);
+      repo.node.disabled=repo.commits.disabled=unavailable;
+      repo.worktrees.replaceChildren(icon('branch'),unavailable?'Unavailable':'Worktrees');
+      repo.node.setAttribute('aria-label',(unavailable?'Unavailable':'Worktrees')+' · '+repo.name+' · '+repo.location);
+      repo.node.title=unavailable?'This saved folder is unavailable. PeekCub will check again.':repo.location;
+      repo.members=[];
+      repo.loaded=false;
+    }
     const hidden=!saved.has(item.group);
     if(repo.bookmark.hidden!==hidden)repo.bookmark.hidden=hidden;
     cards.set(repo.id,repo);
@@ -52,6 +63,7 @@ function repositoryIndex(open,saveOrder,prepare){
     const present=new Set(items.map(item=>item.group));
     for(const [id,repo] of cards)if(!present.has(id)){
       cards.delete(id);
+      offline.delete(id);
       repo.entry.remove();
       changed=true;
     }
@@ -106,10 +118,12 @@ function repositoryIndex(open,saveOrder,prepare){
     return shown;
   }
 
-  return {sync,merge,inventory,signature,filter,all:layout.ordered,
+  const all=()=>layout.ordered().filter(repo=>!repo.node.disabled);
+  return {sync,merge,inventory,signature,filter,all,
     get hasSaved(){return !!saved.size},
-    get:id=>cards.get(id),get size(){return cards.size},
-    results:()=>list.querySelectorAll('.repoEntry:not([hidden]) .repoCard')};
+    get:id=>offline.has(id)?undefined:cards.get(id),
+    get size(){return cards.size-offline.size},get count(){return cards.size},
+    results:()=>list.querySelectorAll('.repoEntry:not([hidden]) .repoCard:enabled')};
 }
 
 
