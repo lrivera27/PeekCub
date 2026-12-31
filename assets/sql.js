@@ -50,21 +50,14 @@ const sqlSyntax=(()=>{
   const blockMarker=/\/\*|\*\//g;
   const bodyPrefix=/^(?:AS|DO|DELIMITER)$/i;
   function scan(value,context,tokens){
-    const longLine=value.length>3500;
+    const longLine=tokens?.compact;
     // Long generated rows still need comment ranges and their ending state.
     // Skip scanning only when nothing can start a comment or change that state.
-    if(!context&&(!tokens||longLine)&&!delimiters.test(value)){
-      if(tokens&&value.length)tokens.push({end:value.length,kind:''});
-      return null;
-    }
+    if(!context&&(!tokens||longLine)&&!delimiters.test(value))return null;
     let state=context?.token??null,body=context?.body||'',expectBody=context?.expectBody||false;
     let i=0,start=0;
     function emit(end,kind=''){
-      if(tokens&&end>start){
-        if(longLine&&(kind!=='comment'||tokens.length>=2048))kind='';
-        if(longLine&&tokens.at(-1)?.kind===kind)tokens[tokens.length-1].end=end;
-        else tokens.push({end,kind});
-      }
+      if(tokens&&end>start)tokens.add(end,kind);
       i=start=end;
     }
     while(i<value.length){

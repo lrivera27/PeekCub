@@ -160,19 +160,18 @@
 :is(.sourceLine,.previewPage) .method{color:var(--function)}
 :is(.sourceLine,.previewPage) .type{color:var(--type)}
 :is(.sourceLine,.previewPage) .property{color:var(--symbol)}
-:is(.sourceLine,.previewPage) .comment{color:var(--comment)}
-#diffPanes[data-language=sql] .comment{color:var(--sql-comment)}
+:is(.sourceLine,.pageBody) .comment{color:var(--comment)}
 /* Keep syntax legible over the stronger backgrounds inside changed words. */
 :root[data-theme=dark] .sourceLine.change{
-  --key:#80bffd;--control:#e4a4df;--comment:#acd58b;--str:#f5b299
+  --key:#80bffd;--control:#e4a4df;--str:#f5b299
 }
 :root[data-theme=dark] :is(.sourceLine,.previewPage) .delta{
   --str:#ffd5be;--key:#c7e3ff;--control:#f8ceef;--literal:#edf8d1;
-  --symbol:#bfeaff;--type:#a6f9d7;--comment:#d0edb4;--sql-comment:#9aefa7
+  --symbol:#bfeaff;--type:#a6f9d7;--comment:#9aefa7
 }
 :root[data-theme=light] :is(.sourceLine,.previewPage) .delta{
   --str:#731512;--key:#281374;--control:#60036f;--literal:#073b22;
-  --symbol:#001064;--type:#113849;--comment:#003f15;--sql-comment:#00521b;--function:#4e330e
+  --symbol:#001064;--type:#113849;--comment:#00521b;--function:#4e330e
 }
 .sourceLine ::selection{background:#426ca7;color:#fff}
 #rail{position:relative;flex:none;width:15px;background:var(--panel);border-left:1px solid var(--line);cursor:pointer;touch-action:none;user-select:none}

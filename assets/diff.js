@@ -265,7 +265,7 @@ const Diff=(()=>{
     const focused=readers.includes(document.activeElement)||document.activeElement===$('fileName');
     remember();
     // Carry only lexical state from a verified adjacent page, never its source.
-    if(data.source?.revision&&data.source.revision===source?.revision&&doc?.language==='sql'&&doc.tokens){
+    if(data.source?.revision&&data.source.revision===source?.revision&&doc?.tokens){
       const states=source.pageStates||new Map();
       if(data.source.page===source.page+1)states.set(data.source.page,doc.tokens[1].end());
       data.source.pageStates=states;
@@ -640,8 +640,6 @@ const Diff=(()=>{
     $('readerControls').classList.toggle('paired',paired);
     panes.classList.toggle('wrap',wrap);
     $('sideNames').hidden=!paired;
-    doc.language=source?.view==='bytes'?'plain':syntaxOf(f.path);
-    panes.dataset.language=doc.language;
     if(doc.note){
       closeSearch();
       if(f.view&&!source){
@@ -659,9 +657,10 @@ const Diff=(()=>{
     }
     layout=layoutDocument(doc,paired);
     changedRows=layout.sections.map(h=>h.start);
-    if(doc.language!=='plain'&&structuredSyntax.language(f.path)){
+    const language=source?.view==='bytes'?'plain':sourceSyntax.language(f.path);
+    if(language!=='plain'){
       const initial=source?.pageStates?.get(source.page);
-      doc.tokens??=doc.lines.map(lines=>structuredSyntax.reader(doc.language,lines,initial));
+      doc.tokens??=doc.lines.map(lines=>sourceSyntax.reader(language,lines,initial));
     }
     const sides=paired?[0,1]:[f.kind==='D'?0:1];
     for(const side of sides){
@@ -794,9 +793,9 @@ const Diff=(()=>{
     gutter.append(el('b','',change?(side?'+':'−'):''));
     const code=el('code');
     const target=hit?.row===n&&(hit.side===side||!change)?hit.start:-1;
-    const readTokens=doc.tokens?()=>doc.tokens[side](number-1):null;
-    renderCode(code,doc.lines[side][number-1],doc.language,
-      change?wordRanges(doc,side,number):[],search?.regex,target,readTokens);
+    const tokens=doc.tokens?.[side](number-1);
+    renderCode(code,doc.lines[side][number-1],tokens,
+      change?wordRanges(doc,side,number):[],search?.regex,target);
     if(change&&doc.crlf){
       const cr=doc.crlf[side].has(number);
       const final=doc.file.noNewline?.[side]&&number===doc.lines[side].length;

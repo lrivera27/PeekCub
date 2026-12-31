@@ -3,7 +3,8 @@
 // Keep the sidebar and file navigation live while reading one bounded page.
 function pagedFile(panes,file,load,labels,saved){
   let current,hex=saved?.hex||false;
-  const language=structuredSyntax.language(file.path),format=language?.toUpperCase();
+  const language=sourceSyntax.language(file.path),format=language.toUpperCase();
+  const styleLimit=4096,pageLimit=styleLimit*2;
   // Each side can enter a different block. Never reuse states across file versions.
   const pageStates=[new Map(),new Map()];
   const viewer=el('section','pageViewer'),bar=el('div','pageBar'),body=el('pre','pageBody');
@@ -47,19 +48,47 @@ function pagedFile(panes,file,load,labels,saved){
     if(data.nextChange!=null)button('Next difference',data.nextChange);
   }
   function patch(value){
+    // A patch interleaves two source streams. Hunk headers skip unknown
+    // lines, so a block from an earlier hunk must not color the next one.
+    const scan=language==='plain'?null:sourceSyntax.scanner(language);
+    const states=pageStates.map(pages=>pages.get(current)??null);
+    let group=el('span'),start=0,comments=0,inHunk=current>0;
+    function row(offset,end,sign){
+      const line=value.slice(offset,end);
+      const side=sign==='-'?0:1;
+      if(sign===' ')states[0]=scan(line,states[0],null);
+      let cursor=0;
+      function add(stop,kind){
+        const left=cursor;
+        cursor=stop;
+        if(kind!=='comment'||comments>=styleLimit)return;
+        group.append(value.slice(start,offset+left),el('span','comment',line.slice(left,stop)));
+        start=offset+stop;
+        comments++;
+      }
+      states[side]=scan(line,states[side],{compact:true,add});
+    }
     // Group adjacent lines so a page of single-character additions stays cheap.
-    let prior='',start=0;
     for(let n=0;n<value.length;){
-      const kind=value[n]==='+'?'added':value[n]==='-'?'removed':value[n]==='@'?'range':'';
-      if(kind!==prior){
-        body.append(el('span',prior,value.slice(start,n)));
-        prior=kind;start=n;
+      const sign=value[n],kind=sign==='+'?'added':sign==='-'?'removed':sign==='@'?'range':'';
+      if(kind!==group.className){
+        group.append(value.slice(start,n));
+        body.append(group);
+        group=el('span',kind);
+        start=n;
       }
       const end=value.indexOf('\n',n);
+      if(sign==='@'){
+        inHunk=true;
+        states.fill(null);
+      }
+      if(scan&&inHunk&&' +-'.includes(sign))row(n+1,end<0?value.length:end,sign);
       if(end<0)break;
       n=end+1;
     }
-    body.append(el('span',prior,value.slice(start)));
+    group.append(value.slice(start));
+    body.append(group);
+    pageStates.forEach((pages,side)=>pages.set(current+1,states[side]));
   }
   function bytes(data){
     const sides=[data.before,data.after];
@@ -99,31 +128,31 @@ function pagedFile(panes,file,load,labels,saved){
   function previewPage(value,changes=[],side=0){
     const code=el('code','previewPage');
     const rows=value.split('\n'),states=pageStates[side];
-    const read=structuredSyntax.reader(language,rows,states.get(current));
-    // New files may contain an entire page of tiny tokens. Bound the
-    // number of spans just as the regular reader bounds its visible rows.
-    let budget=4096,start=0,index=0;
-    for(let n=0;n<rows.length;n++){
-      if(n)code.append('\n');
-      if(budget<=0){
-        code.append(rows.slice(n).join('\n'));
-        break;
+    const read=sourceSyntax.reader(language,rows,states.get(current));
+    // Offsets for both syntax and word changes refer to the original page.
+    // Reserve space for comments after a dense run of ordinary tokens.
+    const ranges=[];
+    let start=0;
+    for(let n=0;n<rows.length&&ranges.length<pageLimit;n++){
+      const compact=ranges.length>=styleLimit;
+      let cursor=start;
+      for(const {end,kind} of read(n,compact)){
+        if(!kind){cursor=start+end;continue}
+        const prior=ranges.at(-1);
+        if(compact&&prior?.kind===kind&&cursor===start&&prior.end===start-1){
+          prior.end=start+end;
+          cursor=prior.end;
+          continue;
+        }
+        if(cursor>(prior?.end||0))ranges.push({end:cursor,kind:''});
+        cursor=start+end;
+        ranges.push({end:cursor,kind});
       }
-      // Page-wide changes use character offsets. Clip each one to this
-      // source line so syntax and changed fragments can share their spans.
-      const end=start+rows[n].length,edits=[];
-      while(changes[index]&&changes[index][1]<=start)index++;
-      for(let i=index;changes[i]&&changes[i][0]<end;i++){
-        edits.push([Math.max(0,changes[i][0]-start),Math.min(end,changes[i][1])-start]);
-      }
-      start=end+1;
-      renderCode(code,rows[n],language,edits,null,-1,()=>{
-        const ranges=read(n);
-        budget-=ranges.length+1;
-        return ranges;
-      });
+      start+=rows[n].length+1;
     }
-    if(language==='sql')states.set(current+1,read.end());
+    if(value.length>(ranges.at(-1)?.end||0))ranges.push({end:value.length,kind:''});
+    renderCode(code,value,ranges,changes,null,-1);
+    states.set(current+1,read.end());
     return code;
   }
   function contents(data){
@@ -141,7 +170,7 @@ function pagedFile(panes,file,load,labels,saved){
       body.append(pair);
     }else if(data.view==='bytes')bytes(data);
     else if(data.view==='patch')patch(data.text.replaceAll('\r','␍'));
-    else if(language)body.append(previewPage(data.text));
+    else if(language!=='plain')body.append(previewPage(data.text));
     else body.textContent=data.text;
   }
   async function show(number,position){

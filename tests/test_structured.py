@@ -537,6 +537,14 @@ class StructuredBrowserCase(DashboardCase):
         self.page.goto(self.app.origin + "/#" + self.app.token)
         return self.find(".watchRow")
 
+    def _expect_green(self, comments: Locator) -> None:
+        self.expect(comments.first).to_be_visible()
+        other_colors: list[str] = comments.evaluate_all("""nodes=>nodes.filter(node=>{
+            const [red,green,blue]=getComputedStyle(node).color.match(/[0-9]+/g).map(Number);
+            return green<=red||green<=blue;
+        }).map(node=>node.textContent)""")
+        self.assertEqual(other_colors, [])
+
 
 class SqlBrowserTests(SqlCase, StructuredBrowserCase):
     def _open_changes(self) -> None:
@@ -563,14 +571,6 @@ class SqlBrowserTests(SqlCase, StructuredBrowserCase):
         self.expect(rows.locator(".string")).to_have_text("N'O''Brien -- <img>'")
         self.expect(rows.locator(".comment")).to_have_text("-- literal")
         self.expect(rows.locator("img")).to_have_count(0)
-
-    def _expect_green(self, comments: Locator) -> None:
-        self.expect(comments.first).to_be_visible()
-        other_colors: list[str] = comments.evaluate_all("""nodes=>nodes.filter(node=>{
-            const [red,green,blue]=getComputedStyle(node).color.match(/[0-9]+/g).map(Number);
-            return green<=red||green<=blue;
-        }).map(node=>node.textContent)""")
-        self.assertEqual(other_colors, [])
 
     def test_comments_stay_green_in_both_themes_including_changed_words(self) -> None:
         # Arrange

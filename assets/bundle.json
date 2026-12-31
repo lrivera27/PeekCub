@@ -11,7 +11,7 @@
   ],
   "css": ["dashboard", "repositories", "commits", "diff", "stories", "graph", "worktree_files"],
   "js": [
-    "ui", "diff_model", "sql", "structured", "paint", "file_tree", "file_pages", "worktree_files", "diff", "repository_order", "repositories",
+    "ui", "diff_model", "code", "sql", "structured", "paint", "file_tree", "file_pages", "worktree_files", "diff", "repository_order", "repositories",
     "updates", "stories", "graph", "commits", "dashboard"
   ]
 }

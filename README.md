@@ -84,6 +84,8 @@ On Windows, PeekCub listens for changes in the selected repository, visible live
 
 **Changes** and **All files** highlight SQL, JSON and TOML. SQL highlighting distinguishes keywords, types, quoted identifiers and comments. JSON keys and values keep their original spelling and order, including in JSONC and JSON Lines. TOML highlighting distinguishes table headers, dotted keys, dates and multiline strings. Use **Inline** or **Split** to compare the original text. PeekCub never runs SQL or connects to a database.
 
+Comments are green in both themes. In C#, this includes `//`, `///` documentation and every line of a `/* … */` block. **Split** follows each side independently, so commenting out code on one side leaves the other side’s highlighting intact.
+
 PeekCub reads UTF-8 and recognizes UTF-16 SQL, JSON and TOML files with a byte order mark or a clear byte pattern. Large files and patches open in pages. Enter a page number and press Enter to jump. Tracked UTF-16 files over the inline limit have a text preview with **Show hex** for the original bytes. **Paged** marks files compared by byte offset and excluded from line totals. Binary files and unsupported encodings show bytes before and after. Use **Next difference** to jump past unchanged pages. Press **?** to see shortcuts.
 
 PeekCub keeps the path list separate from the inline text budget. A blocked file stays in the list with the reason. If PeekCub cannot verify the inventory or Git ignore rules, the review pauses. An incomplete slice cannot be marked reviewed. Git-ignored new files remain private. A submodule entry shows commit changes, removal, or uncommitted work. Review files inside the submodule separately.
