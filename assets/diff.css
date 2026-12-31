@@ -303,6 +303,8 @@ dialog::backdrop{background:#060c14a3}
     &.editableRange:not(.paired) :is(#meta span:not(.fileKind),#meta i[data-icon=arrow]){display:flex}
     #meta i[data-icon=commit]{display:none}
     .changeButtons{grid-area:jump;justify-self:end;border:0;padding:0}
+    /* Split the last row independently of the two filter labels above it. */
+    &.editableRange:not(.paired) :is(#meta,.changeButtons){grid-column:1/-1;max-width:calc(50% - 3px)}
   }
 }
 @container(max-width:385px){
