@@ -800,9 +800,14 @@ def scan(record: Record | SliceReference, *, detail: bool = False, memo: Memo | 
         return result
 
     index_only = scope == "staged"
-    if scope == "saved" and detail and not verify and page is None:
-        hint = numstat if counted == base and changes == set() else None
-        files = diff_data.open_saved(repo, base, hint, previous, memo.get("sent"))
+    saved_view = scope == "saved" and detail and not verify and page is None
+    sent = memo.get("sent")
+    large = (previous and not previous.untracked
+             and sum(plus + minus for plus, minus in previous.files.values()) > repo.lines_left)
+    if saved_view and "baseline" not in record and (large or sent and sent[1].get("large_patch")):
+        files = diff_data.open_large(repo, base)
+    elif saved_view and counted == base and changes == set():
+        files = diff_data.open_saved(repo, base, numstat)
     else:
         files = diff_data.tracked(repo, None if scope == "unstaged" else base, staged=index_only)
     if scope == "saved":

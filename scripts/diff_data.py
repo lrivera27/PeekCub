@@ -24,13 +24,8 @@ Counts: TypeAlias = dict[str, tuple[int, int]]
 Payload: TypeAlias = dict[str, object]
 
 
-def open_saved(repo: LiveRepo, base: str, numstat: bytes | None, previous: Counted | None = None,
-               sent: tuple[str, Retained] | None = None) -> Changes:
+def open_saved(repo: LiveRepo, base: str, numstat: bytes | None) -> Changes:
     """Avoid a second Git line count when opening an unchanged worktree from the list."""
-    large = (previous and not previous.untracked
-             and sum(plus + minus for plus, minus in previous.files.values()) > repo.lines_left)
-    if large or sent and sent[1].get("large_patch"):
-        return _open_large(repo, base)
     if not numstat:
         return tracked(repo, base)
     # Only the NUL-delimited counts came from the list. Git supplies every
@@ -59,7 +54,7 @@ def _plain_pages(files: Changes) -> bool:
                and "target" not in change and change["kind"] in ("A", "M", "D") for change in files.values())
 
 
-def _open_large(repo: LiveRepo, base: str) -> Changes:
+def open_large(repo: LiveRepo, base: str) -> Changes:
     # The last count is only a hint. Ask Git for a fresh complete inventory.
     # Every changed text line requires at least one line in a unified patch.
     probe = copy(repo)
