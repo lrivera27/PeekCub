@@ -622,6 +622,8 @@ class Dashboard(ThreadingMixIn, TCPServer):
 
         reusable = cached and (changes == set() or partial and cached.get("version") == known)
         incremental = not force and (not detail or reusable)
+        full_read = detail and scope == "saved" and (force or not known)
+        started = time.monotonic() if full_read else None
         result: Payload | None = None
         try:
             with self.foreground if detail else self.readers:
@@ -634,12 +636,12 @@ class Dashboard(ThreadingMixIn, TCPServer):
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             result = dict(state="unavailable", reason="Checkout or revision unavailable.")
         finally:
-            self._finish_read(identity, memo, result)
+            self._finish_read(identity, memo, result, started)
         if self.trees.get(identity) != record:
             return None
         return result
 
-    def _finish_read(self, identity: str, memo: Memo, result: Payload | None) -> None:
+    def _finish_read(self, identity: str, memo: Memo, result: Payload | None, started: float | None) -> None:
         with self.worktree_lock(identity):
             if self.in_flight.get(identity) is not memo:
                 return
@@ -648,6 +650,15 @@ class Dashboard(ThreadingMixIn, TCPServer):
                 return
             self.hints[identity] = memo
             self.cache[identity] = {key: value for key, value in result.items() if key != "model"}
+
+            # Opening a saved diff or forcing it to refresh checks every file.
+            # Schedule verification from the start of that read. A long scan
+            # must not extend the interval or consume saves that arrived during it.
+            if started is None or result.get("skipped") or result.get("state") not in ("clean", "changed"):
+                return
+            watch = self.watches.get(identity)
+            if watch is not None:
+                watch.schedule_check(started)
 
     @staticmethod
     def _matches(cached: Payload, detail: bool, known: str | None, scope: str) -> bool:

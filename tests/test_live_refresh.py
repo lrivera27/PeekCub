@@ -599,6 +599,56 @@ class LiveRefresh(DashboardCase):
             self.assertTrue(update["model"]["partial"])
             self.complete(update, materialize(first["model"]))
 
+    def test_a_complete_open_starts_a_new_verification_interval_but_partial_saves_do_not(self) -> None:
+        # Arrange
+        with Dashboard(roots=[self.repo]) as app:
+            key = app.list_trees()[0]["id"]
+            app.current(key, False)
+            watch = app.watches[key]
+            watch.deadline = 115.0
+            clock, directory = Mock(), Mock()
+            directory.changes.return_value = set()
+            clock.monotonic.return_value = 110.0
+            with (patch.object(watch, "handles", [directory]), patch("local_watch.time", clock),
+                  patch("dashboard.time", clock), patch.object(app.checks, "start", return_value=None) as verify):
+                sut = app.current
+
+                # Act
+                opened = sut(key, True)
+                clock.monotonic.return_value = 117.0
+                self.file("math.py", "live save\n")
+                directory.changes.return_value = {"math.py"}
+                saved = sut(key, True, opened["version"], partial=True)
+
+                # Assert
+                verify.assert_not_called()
+                self.assertTrue(saved["model"]["partial"])
+                clock.monotonic.return_value = 125.0
+                directory.changes.return_value = set()
+                sut(key, True, saved["version"], partial=True)
+                verify.assert_called_once()
+
+    def test_failed_forced_refresh_cannot_postpone_verification(self) -> None:
+        # Arrange
+        with Dashboard(roots=[self.repo]) as app:
+            key = app.list_trees()[0]["id"]
+            first = app.current(key, True)
+            watch = app.watches[key]
+            watch.deadline = 115.0
+            clock, directory = Mock(), Mock()
+            directory.changes.return_value = set()
+            clock.monotonic.return_value = 110.0
+            with (patch.object(watch, "handles", [directory]), patch("local_watch.time", clock),
+                  patch("dashboard.time", clock), patch("dashboard.scan", side_effect=ReviewError("Unavailable"))):
+                sut = app.current
+
+                # Act
+                result = sut(key, True, first["version"], force=True)
+
+                # Assert
+                self.assertEqual(result["state"], "unavailable")
+                self.assertEqual(watch.deadline, 115.0)
+
     def test_saves_continue_while_a_periodic_check_verifies_an_intermediate_version(self) -> None:
         # Arrange
         with Dashboard(roots=[self.repo]) as app:

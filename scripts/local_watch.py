@@ -28,6 +28,7 @@ Notification: TypeAlias = tuple[int, str]
 MAX_WAIT_HANDLES: Final = 64  # Windows MAXIMUM_WAIT_OBJECTS
 WAIT_MILLISECONDS: Final = 2000  # Bound abandoned requests after a tab change
 WAIT_TIMEOUT: Final = 258
+VERIFICATION_SECONDS: Final = 15
 
 
 class PathInventory(NamedTuple):
@@ -457,7 +458,7 @@ class ChangeHint:
 
         # A lost notification, ambiguous event, unavailable worker or
         # overdue verification requires an authoritative foreground scan.
-        self.deadline = time.monotonic() + 15
+        self.schedule_check(time.monotonic())
         self.versions.clear()
         if names is None or not verify or self.verification:
             self.verification = None
@@ -467,6 +468,9 @@ class ChangeHint:
             return None
         self.versions.add(version)
         return names
+
+    def schedule_check(self, started: float) -> None:
+        self.deadline = started + VERIFICATION_SECONDS
 
     def _matches_verification(self, version: Snapshot | None) -> bool:
         # A full scan can overlap several saves. It must match one of
